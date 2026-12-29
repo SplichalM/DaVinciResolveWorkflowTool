@@ -13,6 +13,8 @@
   <SolidColorBrush x:Key="ButtonTextBrush" Color="{StaticResource ButtonTextColor}"/>
   <Color x:Key="ButtonTopHighlightColor">#49FFFFFF</Color>
   <SolidColorBrush x:Key="ButtonTopHighlightBrush" Color="{StaticResource ButtonTopHighlightColor}"/>
+  <Color x:Key="CapacityOtherUsedColor">#71818C</Color>
+  <SolidColorBrush x:Key="CapacityOtherUsedBrush" Color="{StaticResource CapacityOtherUsedColor}"/>
   <Color x:Key="CapacityFreeColor">#72D69D</Color>
   <SolidColorBrush x:Key="CapacityFreeBrush" Color="{StaticResource CapacityFreeColor}"/>
   <Color x:Key="CapacityAccentColor">#D94E3C</Color>
