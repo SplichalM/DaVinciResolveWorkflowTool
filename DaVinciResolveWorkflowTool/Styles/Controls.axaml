@@ -59,6 +59,9 @@
  </Style>
  <Style Selector="Button.primary /template/ Border#TopEdge"><Setter Property="Background" Value="{DynamicResource PrimaryButtonHighlightBrush}"/></Style>
  <Style Selector="Button.primary:pointerover /template/ Border#Surface"><Setter Property="Background" Value="{DynamicResource PrimaryButtonHoverBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource PrimaryButtonHoverBorderBrush}"/></Style>
+ <Style Selector="Button:pressed /template/ Border#TopEdge, Button.active /template/ Border#TopEdge">
+   <Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/>
+ </Style>
  <Style Selector="Button.open"><Setter Property="MinHeight" Value="26"/><Setter Property="MinWidth" Value="68"/></Style>
  <Style Selector="ToggleButton.option">
    <Setter Property="Background" Value="{DynamicResource OptionSurfaceBrush}"/>

@@ -133,6 +133,39 @@ public sealed class ProjectCatalogTests
     }
 
     [TestMethod]
+    public async Task PanelSeparatesCardSelectionFromDetailsAndClearsOnRefresh()
+    {
+        var model = new ProjectArchiverViewModel();
+        var first = new ProjectArchiverDataModel("Edit", "a", [Root], 1, 0, 1, null);
+        var second = first with { Name = "Color", Id = "b" };
+        Assert.IsFalse(model.HasSelection);
+        model.SelectCard(first);
+        Assert.IsTrue(model.ShowArchiveSettings);
+        Assert.IsFalse(model.ShowDetails);
+        model.ToggleDetails(first);
+        Assert.IsTrue(first.DetailsActive);
+        Assert.IsFalse(model.ShowArchiveSettings);
+        model.ToggleDetails(second);
+        Assert.IsFalse(first.DetailsActive);
+        Assert.IsTrue(second.DetailsActive);
+        Assert.AreSame(second, model.SelectedProject);
+        model.SelectCard(second);
+        Assert.IsFalse(second.DetailsActive);
+        Assert.IsTrue(model.ShowArchiveSettings);
+        model.ClosePanel();
+        Assert.IsNull(model.SelectedProject);
+        model.ToggleDetails(first);
+        model.ToggleDetails(first);
+        Assert.IsFalse(model.HasSelection);
+        model.ToggleDetails(second);
+        await model.RefreshAsync();
+        Assert.IsFalse(second.DetailsActive);
+        Assert.IsFalse(model.HasSelection);
+        Assert.IsFalse(model.ShowArchiveSettings);
+        Assert.IsFalse(model.ShowDetails);
+    }
+
+    [TestMethod]
     public async Task CatalogReportsSingularAndPluralProjectCounts()
     {
         var settings = new Features.Settings.Services.SettingsService(
@@ -231,13 +264,13 @@ public sealed class ProjectCatalogTests
     }
 
     [TestMethod]
-    public void SharedFolderTitlesKeepSeparateResolveIdentitiesAndAmbiguousNamesFallBack()
+    public void SharedAndAmbiguousRootsPreserveResolveNamesAndIdentities()
     {
         Fixture("First edit", Clip);
         Execute(Fixture("Second edit", Clip), "UPDATE SM_Project SET SM_Project_id='p2'");
         Fixture("2026_01_02 Conflict", Clip, Path.Combine(Work, "Other", "b.mov"));
         var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
-        var shared = projects.Where(p => p.DisplayName == "Černý les").OrderBy(p => p.Id).ToArray();
+        var shared = projects.Where(p => p.Roots.Length == 1 && p.Roots[0] == Root).OrderBy(p => p.Id).ToArray();
         Assert.HasCount(2, shared);
         Assert.IsTrue(shared.All(p => p.Shared && p.CardFolderLabel == "Shared"));
         Assert.AreEqual(("First edit", "p1"), (shared[0].Name, shared[0].Id));
@@ -246,23 +279,23 @@ public sealed class ProjectCatalogTests
         Assert.AreEqual("Shared", conflict.CardFolderLabel);
         Assert.AreEqual("Ambiguous", conflict.Size);
         Assert.AreEqual("Ambiguous folders · Shared", conflict.FolderLabel);
-        Assert.AreEqual("2026_01_02 Conflict", conflict.DisplayName);
+        Assert.AreEqual("2026_01_02 Conflict", conflict.Name);
         Assert.AreEqual(new DateOnly(2026, 1, 2), conflict.NameDate);
     }
 
     [TestMethod]
-    public void UsesFolderDatesAndNamesForAllSortModesEvenWhenMissing()
+    public void SortsByResolveNamesAndDatesRegardlessOfFolderNames()
     {
-        Fixture("2020_01_01 A", Path.Combine(Work, "2025_03_04 Later", "a.mov"));
-        Fixture("Z", Path.Combine(Work, "2024_02_29 Earlier", "a.mov"));
-        Fixture("2019_01_01 B", Path.Combine(Work, "2023_02_29 Invalid", "a.mov"));
+        Fixture("2025_03_04 Later", Path.Combine(Work, "2020_01_01 A", "a.mov"));
+        Fixture("2024_02_29 Earlier", Path.Combine(Work, "Z", "a.mov"));
+        Fixture("2023_02_29 Invalid", Path.Combine(Work, "2019_01_01 B", "a.mov"));
         var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
         string[] Sorted(int mode) => ProjectArchiverViewModel.Sort(projects, mode)
-            .Select(p => p.DisplayName).ToArray();
+            .Select(p => p.Name).ToArray();
         CollectionAssert.AreEqual(new[] { "2024_02_29 Earlier", "2025_03_04 Later", "2023_02_29 Invalid" }, Sorted(0));
         CollectionAssert.AreEqual(new[] { "2023_02_29 Invalid", "2024_02_29 Earlier", "2025_03_04 Later" }, Sorted(1));
         CollectionAssert.AreEqual(new[] { "2025_03_04 Later", "2024_02_29 Earlier", "2023_02_29 Invalid" }, Sorted(2));
-        Assert.IsNull(projects.Single(p => p.Name == "2019_01_01 B").NameDate);
+        Assert.IsNull(projects.Single(p => p.Name == "2023_02_29 Invalid").NameDate);
     }
 
     [TestMethod]

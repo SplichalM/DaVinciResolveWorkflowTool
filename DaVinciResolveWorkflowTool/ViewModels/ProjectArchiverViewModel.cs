@@ -15,6 +15,40 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
     public event PropertyChangedEventHandler? PropertyChanged;
     public string Status { get; private set; } = "";
     public Project[] Projects { get; private set; } = [];
+    private Project? selected;
+    public Project? SelectedProject
+    {
+        get => selected;
+        set
+        {
+            if (!ReferenceEquals(selected, value)) ShowPanel(value, false);
+        }
+    }
+
+    public bool HasSelection => selected != null;
+    public bool ShowDetails => selected?.DetailsActive == true;
+    public bool ShowArchiveSettings => HasSelection && !ShowDetails;
+
+    public void SelectCard(Project project) => ShowPanel(project, false);
+    public void ClosePanel() => ShowPanel(null, false);
+
+    public void ToggleDetails(Project project)
+    {
+        if (ReferenceEquals(selected, project) && ShowDetails) ClosePanel();
+        else ShowPanel(project, true);
+    }
+
+    private void ShowPanel(Project? project, bool details)
+    {
+        if (selected != null) selected.DetailsActive = false;
+        selected = project;
+        if (selected != null) selected.DetailsActive = details;
+        PropertyChanged?.Invoke(this, new(nameof(SelectedProject)));
+        PropertyChanged?.Invoke(this, new(nameof(HasSelection)));
+        PropertyChanged?.Invoke(this, new(nameof(ShowDetails)));
+        PropertyChanged?.Invoke(this, new(nameof(ShowArchiveSettings)));
+    }
+
     public int SortIndex
     {
         get;
@@ -32,10 +66,10 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         var names = StringComparer.CurrentCultureIgnoreCase;
         return (index switch
         {
-            1 => projects.OrderBy(p => p.DisplayName, names),
-            2 => projects.OrderByDescending(p => p.DisplayName, names),
+            1 => projects.OrderBy(p => p.Name, names),
+            2 => projects.OrderByDescending(p => p.Name, names),
             _ => projects.OrderBy(p => p.NameDate == null).ThenBy(p => p.NameDate)
-                .ThenBy(p => p.DisplayName, names)
+                .ThenBy(p => p.Name, names)
         }).ToArray();
     }
 
@@ -54,6 +88,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         using var request = new CancellationTokenSource();
         active = request;
         var token = request.Token;
+        ClosePanel();
         Projects = [];
         Status = "Loading saved projects…";
         PropertyChanged?.Invoke(this, new(null));
