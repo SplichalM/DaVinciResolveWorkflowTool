@@ -1,14 +1,15 @@
+using DaVinciResolveWorkflowTool.Features.Settings.Services;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 
 namespace DaVinciResolveWorkflowTool.ViewModels;
 
-public sealed class ShellViewModel : INotifyPropertyChanged
+public sealed class ShellViewModel(SettingsService? service = null) : INotifyPropertyChanged
 {
     private int selectedIndex;
     public ProjectStarterViewModel ProjectStarter { get; } = new();
     public ProjectArchiverViewModel ProjectArchiver { get; } = new();
-    public SettingsViewModel Settings { get; } = new();
+    public SettingsViewModel Settings { get; } = new(service);
 
     public int SelectedIndex
     {
