@@ -210,6 +210,10 @@ public sealed class ProjectCatalogTests
         Assert.IsTrue(cancelled.All(p => p.Size == "-- B"));
         Assert.HasCount(2, model.Projects);
         Assert.IsTrue(model.Projects.All(p => p.Size == "128 B"));
+        Assert.AreEqual(128L, model.Capacity.Projects);
+        Assert.IsFalse(model.Capacity.Pending);
+        Assert.IsFalse(model.Capacity.Incomplete);
+        Assert.IsTrue(model.Capacity.Ready);
     }
 
     [TestMethod]
@@ -401,5 +405,53 @@ public sealed class ProjectCatalogTests
         var project = ReadSetup(blob);
         Assert.IsNull(project.Created);
         Assert.IsNull(project.MonitoringBits);
+    }
+
+    [TestMethod]
+    public void CapacitySharesRespectPhysicalDiskBounds()
+    {
+        var capacity = new DiskCapacity(100, 25, 20, false, false);
+        Assert.AreEqual(0.75, capacity.UsedShare);
+        Assert.AreEqual(0.20, capacity.ProjectShare);
+        var sparse = capacity with { Projects = 90 };
+        Assert.AreEqual(0d, sparse.ProjectShare);
+        StringAssert.Contains(sparse.ProjectsText, "Logical only");
+        Assert.IsFalse((capacity with { Free = 101 }).Ready);
+        Assert.IsFalse(ProjectVolume.Read(Path.Combine(Work, "Missing")).Capacity.Ready);
+        var mounts = new ProjectVolume(capacity, [Path.Combine(Root, "mounted")]);
+        Assert.IsTrue(mounts.HasNestedMount(Root));
+        Assert.IsFalse(mounts.HasNestedMount(Root + "2"));
+    }
+
+    [TestMethod]
+    public async Task DashboardReportsProgressAndPartialResultsWithoutCountingAmbiguousRoots()
+    {
+        File.WriteAllBytes(Clip, new byte[256]);
+        Fixture("Edit", Clip);
+        Fixture("Offline", Path.Combine(Work, "Missing", "clip.mov"));
+        Fixture("Ambiguous", Clip, Path.Combine(Work, "Other", "clip.mov"));
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        {
+            ProjectFolder = Work,
+            ResolveProjectFilesFolder = Library
+        };
+        var model = new ProjectArchiverViewModel(settings);
+        var updates = new List<DiskCapacity>();
+        model.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(model.Capacity)) updates.Add(model.Capacity);
+        };
+        await model.RefreshAsync();
+        Assert.IsTrue(updates.Any(c => c.Pending && c.Projects == 256));
+        Assert.IsFalse(model.Capacity.Pending);
+        Assert.AreEqual(256L, model.Capacity.Projects);
+        StringAssert.Contains(model.Capacity.ProjectsText, "Incomplete");
+        model.ToggleDetails(model.Projects[0]);
+        await model.RefreshAsync();
+        Assert.IsFalse(model.HasSelection);
+        Directory.Delete(Root, true);
+        await model.RefreshAsync();
+        Assert.AreEqual("Incomplete", model.Capacity.ProjectsText);
     }
 }

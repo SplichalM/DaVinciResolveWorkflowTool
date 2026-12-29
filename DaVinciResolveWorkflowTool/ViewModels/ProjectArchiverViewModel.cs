@@ -1,3 +1,4 @@
+using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 using System;
 using System.ComponentModel;
 using System.Linq;
@@ -13,6 +14,16 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
 {
     private CancellationTokenSource? active;
     public event PropertyChangedEventHandler? PropertyChanged;
+    public DiskCapacity Capacity
+    {
+        get;
+        private set
+        {
+            field = value;
+            PropertyChanged?.Invoke(this, new(nameof(Capacity)));
+        }
+    } = DiskCapacity.Loading;
+
     public string Status { get; private set; } = "";
     public Project[] Projects { get; private set; } = [];
     private Project? selected;
@@ -90,12 +101,17 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         var token = request.Token;
         ClosePanel();
         Projects = [];
+        Capacity = DiskCapacity.Loading;
         Status = "Loading saved projects…";
         PropertyChanged?.Invoke(this, new(null));
         try
         {
+            var work = await Task.Run(() => settings?.ProjectFolder ?? "", token);
+            var volume = await Task.Run(() => ProjectVolume.Read(work), token);
+            token.ThrowIfCancellationRequested();
+            Capacity = volume.Capacity;
             var result = await Task.Run(() => new ProjectArchiverService().Scan(
-                settings?.ResolveProjectFilesFolder ?? "", settings?.ProjectFolder ?? "", token), token);
+                settings?.ResolveProjectFilesFolder ?? "", work, token), token);
             token.ThrowIfCancellationRequested();
             Projects = Sort(result.Projects, SortIndex);
             Status = Projects.Length switch
@@ -107,17 +123,26 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
             if (result.Warnings > 0) Status += $" · Skipped or incomplete entries: {result.Warnings}";
             PropertyChanged?.Invoke(this, new(null));
 
+            bool incomplete = result.Warnings > 0 || Projects.Any(p => p.Roots.Length != 1);
+            long sum = 0;
             foreach (var group in ProjectArchiverService.SizeGroups(result.Projects))
             {
-                var bytes = await Task.Run(() => ProjectArchiverService.Measure(group.Key, token), token);
+                var bytes = await Task.Run(() => volume.HasNestedMount(group.Key)
+                    ? null : ProjectArchiverService.Measure(group.Key, token), token);
                 token.ThrowIfCancellationRequested();
                 foreach (var project in group) project.SetSize(bytes);
+                if (bytes is long size && size <= long.MaxValue - sum) sum += size;
+                else incomplete = true;
+                Capacity = volume.Capacity with { Projects = sum, Incomplete = incomplete };
             }
+            token.ThrowIfCancellationRequested();
+            Capacity = Capacity with { Pending = false, Incomplete = incomplete };
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception)
         {
             if (token.IsCancellationRequested) return;
+            Capacity = Capacity with { Pending = false, Incomplete = true };
             Status = "Cannot load projects. Check Project Folder and Resolve Projects in Settings.";
             PropertyChanged?.Invoke(this, new(nameof(Status)));
         }

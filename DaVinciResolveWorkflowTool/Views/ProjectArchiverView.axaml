@@ -72,7 +72,27 @@
       </Border>
       <Border Grid.Column="1" Classes="panel">
         <Grid RowDefinitions="Auto,*,Auto">
-          <TextBlock Classes="muted" Text="Select a project" IsVisible="{Binding !HasSelection}"/>
+          <Grid Grid.RowSpan="3" IsVisible="{Binding !HasSelection}" RowDefinitions="*,Auto" RowSpacing="14">
+            <Viewbox MaxWidth="246" MaxHeight="246" Stretch="Uniform">
+              <Grid Width="200" Height="200">
+                <Ellipse Margin="1" StrokeThickness="22" Stroke="{DynamicResource GaugeTrackBrush}"/>
+                <Path Data="{Binding Capacity.UsedArc}" StrokeThickness="22" Stroke="{DynamicResource TextPrimaryBrush}"/>
+                <Path Data="{Binding Capacity.ProjectArc}" StrokeThickness="22" Stroke="{DynamicResource CapacityAccentBrush}"/>
+                <TextBlock Text="{Binding Capacity.Percent}" FontSize="36" FontWeight="SemiBold"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Grid>
+            </Viewbox>
+            <Grid RowDefinitions="Auto,Auto,Auto,Auto" Grid.Row="1" ColumnDefinitions="Auto,*" RowSpacing="7" ColumnSpacing="8">
+              <TextBlock Grid.Row="0" Classes="muted" Text="Total capacity" VerticalAlignment="Center"/>
+              <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Capacity.TotalText}" TextAlignment="Right" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="1" Classes="muted" Text="Used" VerticalAlignment="Center"/>
+              <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Capacity.UsedText}" TextAlignment="Right" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="2" Classes="muted" Text="Free" VerticalAlignment="Center"/>
+              <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Capacity.FreeText}" TextAlignment="Right" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="3" Classes="muted" Text="Projects" VerticalAlignment="Center"/>
+              <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Capacity.ProjectsText}" TextAlignment="Right" TextWrapping="Wrap" Foreground="{DynamicResource CapacityAccentBrush}"/>
+            </Grid>
+          </Grid>
           <TextBlock Classes="muted" Text="Archive settings" IsVisible="{Binding ShowArchiveSettings}" VerticalAlignment="Center"/>
           <TextBlock Classes="muted" Text="Details" IsVisible="{Binding ShowDetails}" VerticalAlignment="Center" HorizontalAlignment="Left"/>
           <Button HorizontalAlignment="Right" AutomationProperties.Name="Close" ToolTip.Tip="Close" IsVisible="{Binding HasSelection}"
