@@ -41,14 +41,17 @@
                 <TextBlock Grid.Row="1" Margin="0,4" Text="{Binding DisplayName}" FontWeight="SemiBold"
                            FontSize="15" TextWrapping="Wrap"/>
                 <StackPanel Grid.Row="3" Spacing="4">
-                  <TextBlock Classes="muted" Text="{Binding ResolutionLabel}"/>
-                  <TextBlock Classes="muted" Text="{Binding FpsLabel}"/>
-                  <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Text="{Binding TimelineLabel}"/>
-                    <TextBlock Grid.Column="1" Text="{Binding Size}" ToolTip.Tip="Working folder size · ?? B means incomplete"/>
+                  <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="4">
+                    <TextBlock Classes="muted" Text="{Binding ResolutionLabel}" TextWrapping="Wrap"/>
+                    <TextBlock Grid.Row="1" Classes="muted" Text="{Binding FpsLabel}" TextWrapping="Wrap"/>
+                    <TextBlock Grid.Column="1" Classes="micro" Text="{Binding CardFolderLabel}"
+                               HorizontalAlignment="Right"/>
+                    <TextBlock Grid.Column="1" Grid.Row="1" Text="{Binding Size}" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                               Foreground="{DynamicResource SelectionAccentBrush}"
+                               ToolTip.Tip="Working folder size · ?? B means incomplete"/>
                   </Grid>
-                  <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Classes="micro" Text="{Binding FolderLabel}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                    <Button Classes="open" Content="Details" Click="DetailsClicked"/>
                     <Button Grid.Column="1" Classes="open" Content="Folder" IsEnabled="{Binding CanOpen}" Click="FolderClicked"/>
                   </Grid>
                 </StackPanel>

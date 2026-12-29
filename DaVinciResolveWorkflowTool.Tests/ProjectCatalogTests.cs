@@ -112,6 +112,7 @@ public sealed class ProjectCatalogTests
         File.WriteAllBytes(Path.Combine(Root, "b"), new byte[24]);
         Fixture("Test", Clip);
         var p = new ProjectArchiverService().Scan(Library, Work).Projects.Single();
+        Assert.AreEqual(string.Empty, p.CardFolderLabel);
         Assert.AreEqual("-- B", p.Size);
         p.SetSize(ProjectArchiverService.Measure(Root));
         Assert.AreEqual("1 KB", p.Size);
@@ -129,6 +130,24 @@ public sealed class ProjectCatalogTests
                 Path.Combine(Library, "Users", "guest"));
             Assert.HasCount(1, new ProjectArchiverService().Scan(Library, Work).Projects);
         }
+    }
+
+    [TestMethod]
+    public async Task CatalogReportsSingularAndPluralProjectCounts()
+    {
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        {
+            ProjectFolder = Work,
+            ResolveProjectFilesFolder = Library
+        };
+        var model = new ProjectArchiverViewModel(settings);
+        Fixture("A", Clip);
+        await model.RefreshAsync();
+        Assert.AreEqual("1 Project Available to Archive", model.Status);
+        Fixture("B", Clip);
+        await model.RefreshAsync();
+        Assert.AreEqual("2 Projects Available to Archive", model.Status);
     }
 
     [TestMethod]
@@ -165,8 +184,8 @@ public sealed class ProjectCatalogTests
         var db = Fixture("Formats", Clip);
         ProjectArchiverDataModel Scan() => new ProjectArchiverService().Scan(Library, Work).Projects.Single();
         var empty = Scan();
-        Assert.AreEqual("Resolution · Unavailable", empty.ResolutionLabel);
-        Assert.AreEqual("FPS · Unavailable", empty.FpsLabel);
+        Assert.AreEqual("Resolution unavailable", empty.ResolutionLabel);
+        Assert.AreEqual("Frame rate unavailable", empty.FpsLabel);
         Execute(db, """
             UPDATE Sm2Sequence SET Resolution=X'0000000000000F000000000000000870',
                 FrameRate=X'00000000000039400000000000000000' WHERE Sm2Sequence_id=1;
@@ -174,15 +193,15 @@ public sealed class ProjectCatalogTests
                 FrameRate=X'00000000000039400000000000000000' WHERE Sm2Sequence_id=2;
             """);
         var single = Scan();
-        Assert.AreEqual("Resolution · 3840 × 2160", single.ResolutionLabel);
-        Assert.AreEqual("FPS · 25", single.FpsLabel);
+        Assert.AreEqual("3840 × 2160", single.ResolutionLabel);
+        Assert.AreEqual("25 fps", single.FpsLabel);
         Execute(db, """
             UPDATE Sm2Sequence SET Resolution=X'00000000000008700000000000000F00',
                 FrameRate=X'00000000000049400000000000000000' WHERE Sm2Sequence_id=2;
             """);
         var mixed = Scan();
-        Assert.AreEqual("Resolution · Mixed", mixed.ResolutionLabel);
-        Assert.AreEqual("FPS · Mixed", mixed.FpsLabel);
+        Assert.AreEqual("Mixed resolutions", mixed.ResolutionLabel);
+        Assert.AreEqual("Mixed frame rates", mixed.FpsLabel);
         Assert.AreEqual("Resolution · 2160 × 3840, 3840 × 2160", mixed.ResolutionDetail);
         Assert.AreEqual("FPS · 25, 50", mixed.FpsDetail);
     }
@@ -220,10 +239,13 @@ public sealed class ProjectCatalogTests
         var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
         var shared = projects.Where(p => p.DisplayName == "Černý les").OrderBy(p => p.Id).ToArray();
         Assert.HasCount(2, shared);
-        Assert.IsTrue(shared.All(p => p.Shared));
+        Assert.IsTrue(shared.All(p => p.Shared && p.CardFolderLabel == "Shared"));
         Assert.AreEqual(("First edit", "p1"), (shared[0].Name, shared[0].Id));
         Assert.AreEqual(("Second edit", "p2"), (shared[1].Name, shared[1].Id));
         var conflict = projects.Single(p => p.Roots.Length > 1);
+        Assert.AreEqual("Shared", conflict.CardFolderLabel);
+        Assert.AreEqual("Ambiguous", conflict.Size);
+        Assert.AreEqual("Ambiguous folders · Shared", conflict.FolderLabel);
         Assert.AreEqual("2026_01_02 Conflict", conflict.DisplayName);
         Assert.AreEqual(new DateOnly(2026, 1, 2), conflict.NameDate);
     }

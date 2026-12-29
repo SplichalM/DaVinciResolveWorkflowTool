@@ -63,7 +63,12 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
                 settings?.ResolveProjectFilesFolder ?? "", settings?.ProjectFolder ?? "", token), token);
             token.ThrowIfCancellationRequested();
             Projects = Sort(result.Projects, SortIndex);
-            Status = Projects.Length == 0 ? "No matching projects." : $"{Projects.Length} saved projects";
+            Status = Projects.Length switch
+            {
+                0 => "No matching projects.",
+                1 => "1 Project Available to Archive",
+                _ => $"{Projects.Length} Projects Available to Archive"
+            };
             if (result.Warnings > 0) Status += $" · Skipped or incomplete entries: {result.Warnings}";
             PropertyChanged?.Invoke(this, new(null));
 

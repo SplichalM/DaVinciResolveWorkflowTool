@@ -14,6 +14,12 @@ public partial class ProjectArchiverView : UserControl
         if (DataContext is ViewModels.ProjectArchiverViewModel model) await model.RefreshAsync();
     }
 
+    private void DetailsClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ProjectArchiverDataModel project })
+            Cards.SelectedItem = project;
+    }
+
     private async void FolderClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: ProjectArchiverDataModel project } ||
