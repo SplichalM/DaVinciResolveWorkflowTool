@@ -67,11 +67,13 @@
         <Grid RowDefinitions="Auto,*,Auto">
           <TextBlock Classes="muted" Text="Select a project" IsVisible="{Binding !HasSelection}"/>
           <TextBlock Classes="muted" Text="Archive settings" IsVisible="{Binding ShowArchiveSettings}" VerticalAlignment="Center"/>
-          <Button HorizontalAlignment="Right" Content="×" ToolTip.Tip="Close" IsVisible="{Binding HasSelection}"
-                  Width="26" Height="26" MinHeight="26" Padding="0" Click="CloseClicked"/>
+          <TextBlock Classes="muted" Text="Details" IsVisible="{Binding ShowDetails}" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+          <Button HorizontalAlignment="Right" AutomationProperties.Name="Close" ToolTip.Tip="Close" IsVisible="{Binding HasSelection}"
+                  Width="30" Height="30" MinHeight="30" Padding="0" Click="CloseClicked">
+            <TextBlock Text="×" FontSize="21" LineHeight="24"/>
+          </Button>
           <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}">
             <StackPanel DataContext="{Binding SelectedProject}" Spacing="8">
-              <TextBlock Classes="muted" Text="Resolve project"/>
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
               <TextBlock Classes="muted" Text="{Binding Id}" TextWrapping="Wrap"/>
               <TextBlock Text="Created   Unavailable"/>
