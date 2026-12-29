@@ -10,6 +10,12 @@ public sealed class SettingsService(DatabaseAdapter database)
         set => Write("project_folder", value);
     }
 
+    public string ResolveProjectFilesFolder
+    {
+        get => Read("resolve_project_files_folder");
+        set => Write("resolve_project_files_folder", value);
+    }
+
     public string ArchiveFolder
     {
         get => Read("archive_folder");

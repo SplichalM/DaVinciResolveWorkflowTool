@@ -3,19 +3,34 @@
              xmlns:vm="using:DaVinciResolveWorkflowTool.ViewModels"
              x:DataType="vm:SettingsViewModel"
              x:Class="DaVinciResolveWorkflowTool.Views.SettingsView">
-  <Border Classes="panel" Margin="16" Padding="16" VerticalAlignment="Top">
-    <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="12">
-      <TextBlock Text="Project folder" VerticalAlignment="Center"/>
-      <TextBox Grid.Column="1" AutomationProperties.Name="Project folder"
-               Text="{Binding ProjectFolder, Mode=TwoWay}"/>
-      <Button Grid.Column="2" Content="Browse" Click="BrowseProjectFolder"
-              AutomationProperties.Name="Browse for project folder"/>
-
-      <TextBlock Grid.Row="1" Text="Archive folder" VerticalAlignment="Center"/>
-      <TextBox Grid.Row="1" Grid.Column="1" AutomationProperties.Name="Archive folder"
-               Text="{Binding ArchiveFolder, Mode=TwoWay}"/>
-      <Button Grid.Row="1" Grid.Column="2" Content="Browse" Click="BrowseArchiveFolder"
-              AutomationProperties.Name="Browse for archive folder"/>
-    </Grid>
-  </Border>
+  <ScrollViewer>
+    <StackPanel Margin="16" Spacing="16">
+      <Border Classes="panel" Padding="16">
+        <Grid ColumnDefinitions="148,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="12">
+          <TextBlock Text="Project folder"
+                     TextWrapping="Wrap" VerticalAlignment="Center"/>
+          <TextBox Grid.Column="1" AutomationProperties.Name="Project folder"
+                   Text="{Binding ProjectFolder, Mode=TwoWay}" VerticalAlignment="Center"/>
+          <Button Grid.Column="2" Content="Browse" Click="BrowseProjectFolder"
+                  VerticalAlignment="Center" AutomationProperties.Name="Browse for project folder"/>
+          <TextBlock Grid.Row="1" Text="Resolve project files folder (Resolve Projects)"
+                     TextWrapping="Wrap" VerticalAlignment="Center"/>
+          <TextBox Grid.Row="1" Grid.Column="1" AutomationProperties.Name="Resolve project files folder (Resolve Projects)"
+                   Text="{Binding ResolveProjectFilesFolder, Mode=TwoWay}" VerticalAlignment="Center"/>
+          <Button Grid.Row="1" Grid.Column="2" Content="Browse" Click="BrowseResolveProjectFilesFolder"
+                  VerticalAlignment="Center" AutomationProperties.Name="Browse for Resolve project files folder (Resolve Projects)"/>
+        </Grid>
+      </Border>
+      <Border Classes="panel" Padding="16">
+        <Grid ColumnDefinitions="148,*,Auto" RowDefinitions="Auto" ColumnSpacing="12" RowSpacing="12">
+          <TextBlock Text="Archive folder"
+                     TextWrapping="Wrap" VerticalAlignment="Center"/>
+          <TextBox Grid.Column="1" AutomationProperties.Name="Archive folder"
+                   Text="{Binding ArchiveFolder, Mode=TwoWay}" VerticalAlignment="Center"/>
+          <Button Grid.Column="2" Content="Browse" Click="BrowseArchiveFolder"
+                  VerticalAlignment="Center" AutomationProperties.Name="Browse for archive folder"/>
+        </Grid>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
 </UserControl>

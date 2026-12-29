@@ -42,11 +42,19 @@ public sealed class DatabaseTests
         var second = Start();
         Assert.AreEqual(first.ProjectFolder, second.ProjectFolder);
         Assert.AreEqual(first.ArchiveFolder, second.ArchiveFolder);
-        second.ProjectFolder = "";
+        Assert.AreEqual("", second.ResolveProjectFilesFolder);
+        second.ResolveProjectFilesFolder = "/Library/Resolve Projects";
 
         var third = Start();
-        Assert.AreEqual("", third.ProjectFolder);
+        Assert.AreEqual(first.ProjectFolder, third.ProjectFolder);
+        Assert.AreEqual("/Library/Resolve Projects", third.ResolveProjectFilesFolder);
         Assert.AreEqual(first.ArchiveFolder, third.ArchiveFolder);
+        third.ProjectFolder = "";
+
+        var fourth = Start();
+        Assert.AreEqual("", fourth.ProjectFolder);
+        Assert.AreEqual(third.ResolveProjectFilesFolder, fourth.ResolveProjectFilesFolder);
+        Assert.AreEqual(first.ArchiveFolder, fourth.ArchiveFolder);
     }
 
     [TestMethod]

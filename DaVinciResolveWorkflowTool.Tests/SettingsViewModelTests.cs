@@ -12,12 +12,14 @@ public sealed class SettingsViewModelTests
         Assert.AreEqual(string.Empty, settings.ProjectFolder);
         Assert.AreEqual(string.Empty, settings.ArchiveFolder);
 
+        settings.ResolveProjectFilesFolder = "Resolve Projects";
         settings.ProjectFolder = "Projects";
         settings.ArchiveFolder = "Archive";
         Assert.AreEqual("Projects", settings.ProjectFolder);
 
         settings.ProjectFolder = string.Empty;
         Assert.AreEqual(string.Empty, settings.ProjectFolder);
+        Assert.AreEqual("Resolve Projects", settings.ResolveProjectFilesFolder);
         Assert.AreEqual("Archive", settings.ArchiveFolder);
     }
 
@@ -30,10 +32,16 @@ public sealed class SettingsViewModelTests
 
         settings.ArchiveFolder = "Archive";
         settings.ArchiveFolder = "Archive";
+        settings.ResolveProjectFilesFolder = "Resolve Projects";
         settings.ProjectFolder = "Projects";
 
         CollectionAssert.AreEqual(
-            new[] { nameof(SettingsViewModel.ArchiveFolder), nameof(SettingsViewModel.ProjectFolder) },
+            new[]
+            {
+                nameof(SettingsViewModel.ArchiveFolder),
+                nameof(SettingsViewModel.ResolveProjectFilesFolder),
+                nameof(SettingsViewModel.ProjectFolder)
+            },
             notifications);
     }
 }
