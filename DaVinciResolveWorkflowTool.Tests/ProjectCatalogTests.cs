@@ -1,0 +1,169 @@
+using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
+using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
+using DaVinciResolveWorkflowTool.ViewModels;
+using Microsoft.Data.Sqlite;
+
+namespace DaVinciResolveWorkflowTool.Tests;
+
+[TestClass]
+public sealed class ProjectCatalogTests
+{
+    private readonly DirectoryInfo temp = Directory.CreateTempSubdirectory();
+    private string Library => Path.Combine(temp.FullName, "Library");
+    private string Work => Path.Combine(temp.FullName, "Work");
+    private string Root => Path.Combine(Work, "Černý les");
+    private string Clip => Path.Combine(Root, "raw", "a.mov");
+
+    [TestInitialize]
+    public void Setup() => Directory.CreateDirectory(Path.GetDirectoryName(Clip)!);
+
+    [TestCleanup]
+    public void Cleanup() => temp.Delete(true);
+
+    private string Fixture(string name, params string[] paths)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Library, "Users", "guest",
+            "Projects", "Nested", Guid.NewGuid().ToString()));
+        var path = Path.Combine(folder.FullName, "Project.db");
+        Execute(path, $"""
+            CREATE TABLE SM_Project(ProjectName TEXT, SM_Project_id TEXT, LastModTimeInSecs INTEGER);
+            INSERT INTO SM_Project VALUES ('{name}', 'p1', 1700000000);
+            CREATE TABLE Sm2Timeline(Name TEXT);
+            INSERT INTO Sm2Timeline VALUES ('A'), ('B');
+            CREATE TABLE Sm2TiItem(MediaFilePath TEXT);
+            """);
+        foreach (var media in paths)
+            Execute(path, "INSERT INTO Sm2TiItem VALUES ($path)", media);
+        return path;
+    }
+
+    private static void Execute(string file, string sql, string media = "")
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = file, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("$path", media);
+        command.ExecuteNonQuery();
+    }
+
+    [TestMethod]
+    public void FiltersBySegmentNormalizesAndKeepsSharedProjects()
+    {
+        var outside = Path.Combine(Work + "shop", "other", "a.mov");
+        Fixture("Other", outside, "", "relative/file.mov", Path.Combine(Work, "..", "b.mov"));
+        Fixture("One", Clip, Path.Combine(Root, "raw", "..", "raw", "a.mov"), outside, "");
+        Fixture("Two", OperatingSystem.IsWindows() ? Clip.ToUpperInvariant() : Clip);
+        Fixture("Three", Clip, Path.Combine(Work, "B", "b.mov"));
+        var result = new ProjectArchiverService().Scan(Library, Work);
+        Assert.AreEqual(0, result.Warnings);
+        Assert.HasCount(3, result.Projects);
+        Assert.IsTrue(result.Projects.All(p => p.Shared));
+        var one = result.Projects.Single(p => p.Name == "One");
+        Assert.AreEqual(2, one.MediaCount);
+        Assert.AreEqual(1, one.ExternalCount);
+        Assert.AreEqual(2L, one.Timelines);
+        Assert.AreEqual("p1", one.Id);
+        Assert.AreEqual(1700000000L, one.Modified?.ToUnixTimeSeconds());
+        Assert.AreEqual(Root, ProjectArchiverService.OpenTarget(one)?.FullName);
+        var ambiguous = result.Projects.Single(p => p.Name == "Three");
+        Assert.HasCount(2, ambiguous.Roots);
+        Assert.IsNull(ProjectArchiverService.OpenTarget(ambiguous));
+        Assert.AreEqual(2, ProjectArchiverService.SizeGroups(result.Projects).Single().Count());
+    }
+
+    [TestMethod]
+    public void IncompleteSchemaIsReportedAndSourceUntouched()
+    {
+        Execute(Fixture("Bad", Clip), "ALTER TABLE Sm2TiItem RENAME COLUMN MediaFilePath TO Unknown");
+        Execute(Fixture("Missing", Clip), "DROP TABLE SM_Project");
+        var db = Fixture("Partial", Clip);
+        Execute(db, "DROP TABLE Sm2Timeline; ALTER TABLE SM_Project DROP COLUMN LastModTimeInSecs");
+        var before = File.ReadAllBytes(db);
+        var stamp = File.GetLastWriteTimeUtc(db);
+        var result = new ProjectArchiverService().Scan(Library, Work);
+        Assert.AreEqual(3, result.Warnings);
+        Assert.IsNull(result.Projects.Single().Timelines);
+        Assert.IsNull(result.Projects.Single().Modified);
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(db));
+        Assert.AreEqual(stamp, File.GetLastWriteTimeUtc(db));
+        Assert.HasCount(1, Directory.GetFiles(Path.GetDirectoryName(db)!));
+    }
+
+    [TestMethod]
+    public void SkipsSidecarsAndExclusiveLocks()
+    {
+        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+            File.WriteAllText(Fixture("Busy", Clip) + suffix, "");
+        using var locked = File.Open(Fixture("Locked", Clip), FileMode.Open, FileAccess.Read, FileShare.None);
+        var result = new ProjectArchiverService().Scan(Library, Work);
+        Assert.AreEqual(4, result.Warnings);
+        Assert.IsEmpty(result.Projects);
+    }
+
+    [TestMethod]
+    public void MeasuresNestedFilesAndReportsMissingOrLinkedFolders()
+    {
+        File.WriteAllBytes(Clip, new byte[1000]);
+        File.WriteAllBytes(Path.Combine(Root, "b"), new byte[24]);
+        Fixture("Test", Clip);
+        var p = new ProjectArchiverService().Scan(Library, Work).Projects.Single();
+        Assert.AreEqual("-- B", p.Size);
+        p.SetSize(ProjectArchiverService.Measure(Root));
+        Assert.AreEqual("1 KB", p.Size);
+        Assert.IsTrue(p.CanOpen);
+        Directory.Move(Root, Root + "2");
+        Assert.IsNull(ProjectArchiverService.OpenTarget(p));
+        p.SetSize(ProjectArchiverService.Measure(Root));
+        Assert.AreEqual("?? B", p.Size);
+        Assert.IsFalse(p.CanOpen);
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(Root, Root + "2");
+            Assert.IsNull(ProjectArchiverService.Measure(Root));
+            Directory.CreateSymbolicLink(Path.Combine(Library, "Users", "alias"),
+                Path.Combine(Library, "Users", "guest"));
+            Assert.HasCount(1, new ProjectArchiverService().Scan(Library, Work).Projects);
+        }
+    }
+
+    [TestMethod]
+    public async Task RefreshPublishesCardsBeforeSizingAndDiscardsCancelledResults()
+    {
+        Fixture("First", Clip);
+        Fixture("Second", Clip);
+        File.WriteAllBytes(Clip, new byte[128]);
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        {
+            ProjectFolder = Work,
+            ResolveProjectFilesFolder = Library
+        };
+        var model = new ProjectArchiverViewModel(settings);
+        ProjectArchiverDataModel[]? cancelled = null;
+        model.PropertyChanged += (_, _) =>
+        {
+            if (model.Projects.Length == 0 || cancelled != null) return;
+            cancelled = model.Projects;
+            model.Cancel();
+        };
+        await model.RefreshAsync();
+        await model.RefreshAsync();
+        Assert.IsNotNull(cancelled);
+        Assert.IsTrue(cancelled.All(p => p.Size == "-- B"));
+        Assert.HasCount(2, model.Projects);
+        Assert.IsTrue(model.Projects.All(p => p.Size == "128 B"));
+    }
+
+    [TestMethod]
+    public void SortsRealDatesBeforeUndatedNames()
+    {
+        string[] names = ["Z", "2024_02_29 A", "2023_02_29", "2022_01_01", "A"];
+        var items = names.Select(n => new ProjectArchiverDataModel(n, "", [], 0, 0, null, null)).ToArray();
+        CollectionAssert.AreEqual(new[] { names[3], names[1], names[2], "A", "Z" },
+            ProjectArchiverViewModel.Sort(items, 0).Select(p => p.Name).ToArray());
+        Assert.AreEqual(names[2], ProjectArchiverViewModel.Sort(items, 1)[1].Name);
+        Assert.AreEqual("Z", ProjectArchiverViewModel.Sort(items, 2)[0].Name);
+    }
+}

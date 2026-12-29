@@ -1,5 +1,52 @@
+using System;
+using System.Globalization;
+
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 
-public sealed class ProjectArchiverDataModel
+public sealed record ProjectArchiverDataModel(string Name, string Id, string[] Roots,
+    int MediaCount, int ExternalCount, long? Timelines, DateTimeOffset? Modified) : System.ComponentModel.INotifyPropertyChanged
 {
+    public DateOnly? NameDate => Name.Length >= 10 &&
+        DateOnly.TryParseExact(Name[..10], "yyyy_MM_dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var date) ? date : null;
+
+    public bool Shared { get; init; }
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+    private long? bytes;
+    private bool measured;
+
+    public bool CanOpen => bytes.HasValue;
+
+    public void SetSize(long? result)
+    {
+        bytes = result;
+        measured = true;
+        PropertyChanged?.Invoke(this, new(nameof(Size)));
+        PropertyChanged?.Invoke(this, new(nameof(CanOpen)));
+    }
+
+    public string FolderLabel => (Roots.Length > 1 ? "Ambiguous folders" : "Working folder")
+        + (Shared ? " · Shared" : "");
+    public string Size
+    {
+        get
+        {
+            if (Roots.Length != 1) return "Unavailable (ambiguous)";
+            if (!measured) return "-- B";
+            if (bytes == null) return "?? B";
+            string[] units = ["B", "KB", "MB", "GB", "TB"];
+            double value = bytes.Value;
+            int unit = 0;
+            while (value >= 1024 && unit < units.Length - 1)
+            {
+                value /= 1024;
+                unit++;
+            }
+            return $"{value:0.##} {units[unit]}";
+        }
+    }
+
+    public string TimelineLabel => "Timelines   " + (Timelines?.ToString() ?? "Unavailable");
+    public string DateLabel => "Date in name   " + (NameDate?.ToString("yyyy-MM-dd") ?? "Unavailable");
+    public string ModifiedLabel => "Modified   " + (Modified?.ToLocalTime().ToString("g") ?? "Unavailable");
 }

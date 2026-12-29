@@ -1,0 +1,63 @@
+using System;
+using System.IO;
+using System.Threading;
+using Microsoft.Data.Sqlite;
+
+namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
+
+internal static class ProjectSnapshot
+{
+    internal static void CheckPath(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Linked entry.");
+    }
+
+    private static (long Length, DateTime Written, DateTime Created) Inspect(string source)
+    {
+        CheckPath(source);
+        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+        {
+            try { File.GetAttributes(source + suffix); }
+            catch (FileNotFoundException) { continue; }
+            throw new IOException("SQLite sidecar present.");
+        }
+        var file = new FileInfo(source);
+        return (file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc);
+    }
+
+    public static T Read<T>(string source, CancellationToken token, Func<SqliteConnection, T> query)
+    {
+        var before = Inspect(source);
+        var directory = Directory.CreateTempSubdirectory("catalog-");
+        try
+        {
+            var copy = Path.Combine(directory.FullName, "snapshot.db");
+            using (var input = File.Open(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var output = File.Open(copy, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                if (before != Inspect(source)) throw new IOException();
+                var buffer = new byte[81920];
+                int read;
+                while ((read = input.Read(buffer)) != 0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    output.Write(buffer, 0, read);
+                    if (output.Length > before.Length) throw new IOException();
+                }
+                if (output.Length != before.Length || before != Inspect(source)) throw new IOException();
+            }
+
+            using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = copy, Mode = SqliteOpenMode.ReadOnly, Pooling = false
+            }.ToString());
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;";
+            command.ExecuteNonQuery();
+            return query(db);
+        }
+        finally { directory.Delete(true); }
+    }
+}

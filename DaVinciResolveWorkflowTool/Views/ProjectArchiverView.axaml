@@ -1,10 +1,86 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             x:Class="DaVinciResolveWorkflowTool.Views.ProjectArchiverView">
-  <TextBlock Text="Coming Soon"
-             HorizontalAlignment="Center"
-             VerticalAlignment="Center"
-             FontSize="64"
-             FontWeight="SemiBold"
-             Foreground="#3B3E44"/>
+             x:CompileBindings="False" x:Class="DaVinciResolveWorkflowTool.Views.ProjectArchiverView">
+  <UserControl.Styles>
+    <Style Selector="ListBoxItem">
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Classes="project">
+            <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ Border.project">
+      <Setter Property="BorderBrush" Value="{DynamicResource ProjectAccentBrush}"/>
+    </Style>
+  </UserControl.Styles>
+  <Grid Margin="18,12" RowDefinitions="Auto,Auto,*" RowSpacing="8">
+    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+      <TextBlock Classes="heading" Text="Project Archiver" VerticalAlignment="Center"/>
+      <ComboBox Grid.Column="1" Width="184" SelectedIndex="{Binding SortIndex, Mode=TwoWay}">
+        <ComboBoxItem Content="Date in name · Oldest first"/>
+        <ComboBoxItem Content="Name · A–Z"/>
+        <ComboBoxItem Content="Name · Z–A"/>
+      </ComboBox>
+      <Button Grid.Column="2" Content="Refresh" Click="RefreshClicked"/>
+    </Grid>
+    <TextBlock Grid.Row="1" Text="{Binding Status}" TextWrapping="Wrap"/>
+    <Grid Grid.Row="2" ColumnDefinitions="*,270" ColumnSpacing="12">
+      <Border Classes="panel" Padding="6">
+        <ListBox Name="Cards" ItemsSource="{Binding Projects}" Background="Transparent"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+          <ListBox.ItemsPanel>
+            <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+          </ListBox.ItemsPanel>
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <StackPanel Width="216" Spacing="4">
+                <Border Background="Black" Height="121.5"/>
+                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap"/>
+                <TextBlock Classes="muted" Text="Resolution · Unavailable"/>
+                <TextBlock Classes="muted" Text="FPS · Unavailable"/>
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding TimelineLabel}"/>
+                  <TextBlock Grid.Column="1" Text="{Binding Size}" ToolTip.Tip="Working folder size · ?? B means incomplete"/>
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="micro" Text="{Binding FolderLabel}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  <Button Grid.Column="1" Classes="open" Content="Folder" IsEnabled="{Binding CanOpen}" Click="FolderClicked"/>
+                </Grid>
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </Border>
+      <Border Grid.Column="1" Classes="panel">
+        <Grid>
+          <TextBlock Classes="muted" Text="Select a project to see details." IsVisible="{Binding #Cards.SelectedItem, Converter={x:Static ObjectConverters.IsNull}}"/>
+          <ScrollViewer IsVisible="{Binding #Cards.SelectedItem, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <StackPanel DataContext="{Binding #Cards.SelectedItem}" Spacing="8">
+              <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding DateLabel}"/>
+              <TextBlock Text="{Binding ModifiedLabel}" TextWrapping="Wrap"/>
+              <Border Classes="metric">
+                <StackPanel Spacing="4">
+                  <TextBlock Classes="muted" Text="{Binding FolderLabel}"/>
+                  <ItemsControl ItemsSource="{Binding Roots}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,3"/></DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </Border>
+              <TextBlock Text="{Binding TimelineLabel}"/>
+              <TextBlock Text="{Binding MediaCount, StringFormat='Unique timeline paths   {0}'}"/>
+              <TextBlock Text="{Binding ExternalCount, StringFormat='External paths   {0}'}"/>
+              <TextBlock Classes="muted" Text="Resolution · Unavailable"/>
+              <TextBlock Classes="muted" Text="FPS · Unavailable"/>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
 </UserControl>
