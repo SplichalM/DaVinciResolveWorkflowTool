@@ -1,1 +1,10 @@
-<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="DaVinciResolveWorkflowTool.Views.ProjectArchiverView"/>
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DaVinciResolveWorkflowTool.Views.ProjectArchiverView">
+  <TextBlock Text="Coming Soon"
+             HorizontalAlignment="Center"
+             VerticalAlignment="Center"
+             FontSize="64"
+             FontWeight="SemiBold"
+             Foreground="#3B3E44"/>
+</UserControl>
