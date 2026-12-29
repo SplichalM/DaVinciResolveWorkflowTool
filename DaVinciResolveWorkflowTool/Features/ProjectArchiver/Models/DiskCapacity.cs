@@ -16,23 +16,25 @@ public sealed record DiskCapacity(long Total, long Free, long Projects, bool Pen
     public string UsedText => Format(Used);
     public string FreeText => Format(Free);
     public string ProjectsText => !Ready ? Format(0) :
-        Projects == 0 && (Pending || Incomplete) ? (Pending ? "Calculating…" : "Incomplete") :
-        $"≈ {Format(Projects)}" + (Pending ? " · Calculating…" : Incomplete ? " · Incomplete" :
+        Projects == 0 && (Pending || Incomplete) ? (Pending ? "Calculating…" : "—") :
+        $"≈ {Format(Projects)}" + (Pending ? " · Calculating…" :
             Projects > Used ? " · Logical only" : "");
+
+    public string? ProjectsHint => Incomplete ? "Only known folder sizes are included. Some projects could not be measured." : null;
 
     private string Format(long bytes) => !Ready ? (Pending ? "Loading…" : "Unavailable") :
         bytes is > 0 and < 5368709 ? "< 0.01 GB" : $"{bytes / 1073741824d:0.##} GB";
 
-    // Draw the estimated project portion over the used arc, leaving the free track exposed.
+    // Overlay other usage from twelve o’clock, leaving projects at the end of the used arc.
     public Geometry? UsedArc => Arc(UsedShare);
-    public Geometry? ProjectArc => Arc(ProjectShare);
+    public Geometry? OtherUsedArc => Arc(UsedShare - ProjectShare);
 
     private static Geometry? Arc(double share)
     {
         if (share <= 0) return null;
-        if (share >= 1) return Geometry.Parse("M100,12 A88,88 0 0 1 100,188 A88,88 0 0 1 100,12");
+        if (share >= 1) return Geometry.Parse("M100,18 A82,82 0 0 1 100,182 A82,82 0 0 1 100,18");
         double angle = share * Math.Tau;
         return Geometry.Parse(FormattableString.Invariant(
-            $"M100,12 A88,88 0 {(share > 0.5 ? 1 : 0)} 1 {100 + 88 * Math.Sin(angle)},{100 - 88 * Math.Cos(angle)}"));
+            $"M100,18 A82,82 0 {(share > 0.5 ? 1 : 0)} 1 {100 + 82 * Math.Sin(angle)},{100 - 82 * Math.Cos(angle)}"));
     }
 }

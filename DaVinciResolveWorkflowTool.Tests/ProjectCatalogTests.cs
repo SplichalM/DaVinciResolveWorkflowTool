@@ -446,12 +446,14 @@ public sealed class ProjectCatalogTests
         Assert.IsTrue(updates.Any(c => c.Pending && c.Projects == 256));
         Assert.IsFalse(model.Capacity.Pending);
         Assert.AreEqual(256L, model.Capacity.Projects);
-        StringAssert.Contains(model.Capacity.ProjectsText, "Incomplete");
+        Assert.IsTrue(model.Capacity.Incomplete);
+        Assert.IsNotNull(model.Capacity.ProjectsHint);
+        Assert.AreEqual((model.Capacity with { Incomplete = false }).ProjectsText, model.Capacity.ProjectsText);
         model.ToggleDetails(model.Projects[0]);
         await model.RefreshAsync();
         Assert.IsFalse(model.HasSelection);
         Directory.Delete(Root, true);
         await model.RefreshAsync();
-        Assert.AreEqual("Incomplete", model.Capacity.ProjectsText);
+        Assert.AreEqual("—", model.Capacity.ProjectsText);
     }
 }
