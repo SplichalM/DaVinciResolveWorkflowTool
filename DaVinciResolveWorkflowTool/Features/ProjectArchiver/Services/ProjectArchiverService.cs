@@ -60,7 +60,8 @@ public sealed class ProjectArchiverService
                             var result = ProjectSnapshot.Read(entry.FullName, token,
                                 db => Load(db, work, token));
                             if (result.Incomplete) warnings++;
-                            if (result.Project != null) projects.Add(result.Project);
+                            if (result.Project != null) projects.Add(result.Project with
+                                { ProjectFileFolder = folder });
                         }
                         catch (Exception e) when (IsFileError(e) || e is SqliteException or InvalidDataException)
                         { warnings++; }

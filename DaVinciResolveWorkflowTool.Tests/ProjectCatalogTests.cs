@@ -235,8 +235,8 @@ public sealed class ProjectCatalogTests
         var mixed = Scan();
         Assert.AreEqual("Mixed resolutions", mixed.ResolutionLabel);
         Assert.AreEqual("Mixed frame rates", mixed.FpsLabel);
-        Assert.AreEqual("Resolution · 2160 × 3840, 3840 × 2160", mixed.ResolutionDetail);
-        Assert.AreEqual("FPS · 25, 50", mixed.FpsDetail);
+        Assert.AreEqual("2160 × 3840, 3840 × 2160", mixed.ResolutionDetail);
+        Assert.AreEqual("25 fps, 50 fps", mixed.FpsDetail);
     }
 
     [TestMethod]
@@ -278,7 +278,7 @@ public sealed class ProjectCatalogTests
         var conflict = projects.Single(p => p.Roots.Length > 1);
         Assert.AreEqual("Shared", conflict.CardFolderLabel);
         Assert.AreEqual("Ambiguous", conflict.Size);
-        Assert.AreEqual("Ambiguous folders · Shared", conflict.FolderLabel);
+        Assert.AreEqual("Project Folder · Ambiguous · Shared", conflict.FolderLabel);
         Assert.AreEqual("2026_01_02 Conflict", conflict.Name);
         Assert.AreEqual(new DateOnly(2026, 1, 2), conflict.NameDate);
     }
@@ -296,6 +296,21 @@ public sealed class ProjectCatalogTests
         CollectionAssert.AreEqual(new[] { "2023_02_29 Invalid", "2024_02_29 Earlier", "2025_03_04 Later" }, Sorted(1));
         CollectionAssert.AreEqual(new[] { "2025_03_04 Later", "2024_02_29 Earlier", "2023_02_29 Invalid" }, Sorted(2));
         Assert.IsNull(projects.Single(p => p.Name == "2023_02_29 Invalid").NameDate);
+    }
+
+    [TestMethod]
+    public void DetailsKeepLibraryAndWorkingFoldersSeparate()
+    {
+        var file = Fixture("Edit", Clip, Path.Combine(temp.FullName, "external.mov"));
+        Fixture("Grade", Clip);
+        var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
+        var edit = projects.Single(p => p.Name == "Edit");
+        Assert.AreEqual(Path.GetDirectoryName(file), edit.ProjectFileFolder);
+        Assert.AreEqual(Root, edit.Roots.Single());
+        Assert.AreEqual("Project Folder · Shared", edit.FolderLabel);
+        Assert.IsTrue(edit.HasExternalPaths);
+        Assert.IsFalse(projects.Single(p => p.Name == "Grade").HasExternalPaths);
+        Assert.AreEqual("Last modified   Unavailable", (edit with { Modified = null }).ModifiedLabel);
     }
 
     [TestMethod]

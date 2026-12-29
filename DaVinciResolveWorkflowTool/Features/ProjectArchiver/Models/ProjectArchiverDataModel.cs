@@ -38,7 +38,9 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
 
     public string CardFolderLabel => Shared ? "Shared" : string.Empty;
 
-    public string FolderLabel => (Roots.Length > 1 ? "Ambiguous folders" : "Working folder")
+    public string ProjectFileFolder { get; init; } = string.Empty;
+    public bool HasExternalPaths => ExternalCount > 0;
+    public string FolderLabel => (Roots.Length > 1 ? "Project Folder · Ambiguous" : "Project Folder")
         + (Shared ? " · Shared" : "");
     public string Size
     {
@@ -73,13 +75,9 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
         1 => $"{Rates[0]} fps",
         _ => "Mixed frame rates"
     };
-    public string ResolutionDetail => "Resolution · " + Format(Resolutions);
-    public string FpsDetail => "FPS · " + Format(Rates);
-
-    private static string Format(string[] values) =>
-        values.Length == 0 ? "Unavailable" : string.Join(", ", values);
+    public string ResolutionDetail => Resolutions.Length == 0 ? ResolutionLabel : string.Join(", ", Resolutions);
+    public string FpsDetail => Rates.Length == 0 ? FpsLabel : string.Join(" fps, ", Rates) + " fps";
 
     public string TimelineLabel => "Timelines   " + (Timelines?.ToString() ?? "Unavailable");
-    public string DateLabel => "Date in name   " + (NameDate?.ToString("yyyy-MM-dd") ?? "Unavailable");
-    public string ModifiedLabel => "Modified   " + (Modified?.ToLocalTime().ToString("g") ?? "Unavailable");
+    public string ModifiedLabel => "Last modified   " + (Modified?.ToLocalTime().ToString("g") ?? "Unavailable");
 }

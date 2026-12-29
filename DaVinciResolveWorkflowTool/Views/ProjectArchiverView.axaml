@@ -15,6 +15,9 @@
     <Style Selector="ListBoxItem:selected /template/ Border.project">
       <Setter Property="BorderBrush" Value="{DynamicResource ProjectAccentBrush}"/>
     </Style>
+    <Style Selector="TextBlock.external">
+      <Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/>
+    </Style>
   </UserControl.Styles>
   <Grid Margin="18,12" RowDefinitions="Auto,Auto,*" RowSpacing="8">
     <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
@@ -61,7 +64,7 @@
         </ListBox>
       </Border>
       <Border Grid.Column="1" Classes="panel">
-        <Grid RowDefinitions="Auto,*">
+        <Grid RowDefinitions="Auto,*,Auto">
           <TextBlock Classes="muted" Text="Select a project" IsVisible="{Binding !HasSelection}"/>
           <TextBlock Classes="muted" Text="Archive settings" IsVisible="{Binding ShowArchiveSettings}" VerticalAlignment="Center"/>
           <Button HorizontalAlignment="Right" Content="×" ToolTip.Tip="Close" IsVisible="{Binding HasSelection}"
@@ -70,12 +73,14 @@
             <StackPanel DataContext="{Binding SelectedProject}" Spacing="8">
               <TextBlock Classes="muted" Text="Resolve project"/>
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
-              <TextBlock Classes="muted" Text="{Binding Id, StringFormat='Project ID · {0}'}" TextWrapping="Wrap"/>
-              <TextBlock Text="{Binding DateLabel}"/>
+              <TextBlock Classes="muted" Text="{Binding Id}" TextWrapping="Wrap"/>
+              <TextBlock Text="Created   Unavailable"/>
               <TextBlock Text="{Binding ModifiedLabel}" TextWrapping="Wrap"/>
               <Border Classes="metric">
                 <StackPanel Spacing="4">
-                  <TextBlock Classes="muted" Text="{Binding FolderLabel}"/>
+                  <TextBlock Classes="muted" Text="Project File Folder"/>
+                  <TextBlock Text="{Binding ProjectFileFolder}" TextWrapping="Wrap"/>
+                  <TextBlock Classes="muted" Text="{Binding FolderLabel}" Margin="0,6,0,0" TextWrapping="Wrap"/>
                   <ItemsControl ItemsSource="{Binding Roots}">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,3"/></DataTemplate>
@@ -85,11 +90,14 @@
               </Border>
               <TextBlock Text="{Binding TimelineLabel}"/>
               <TextBlock Text="{Binding MediaCount, StringFormat='Unique timeline paths   {0}'}"/>
-              <TextBlock Text="{Binding ExternalCount, StringFormat='External paths   {0}'}"/>
+              <TextBlock Classes.external="{Binding HasExternalPaths}" Text="{Binding ExternalCount, StringFormat='External paths   {0}'}"/>
               <TextBlock Classes="muted" Text="{Binding ResolutionDetail}" TextWrapping="Wrap"/>
               <TextBlock Classes="muted" Text="{Binding FpsDetail}" TextWrapping="Wrap"/>
             </StackPanel>
           </ScrollViewer>
+          <TextBlock Grid.Row="2" IsVisible="{Binding ShowDetails}" Text="{Binding SelectedProject.Size}"
+                     HorizontalAlignment="Right" Margin="0,6,0,0" Foreground="{DynamicResource TextPrimaryBrush}"
+                     FontWeight="Normal" FontSize="15"/>
         </Grid>
       </Border>
     </Grid>
