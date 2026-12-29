@@ -24,6 +24,8 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         }
     } = DiskCapacity.Loading;
 
+    public bool ProjectFolderMissing { get; private set; }
+
     public string Status { get; private set; } = "";
     public Project[] Projects { get; private set; } = [];
     private Project? selected;
@@ -101,6 +103,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         var token = request.Token;
         ClosePanel();
         Projects = [];
+        ProjectFolderMissing = false;
         Capacity = DiskCapacity.Loading;
         Status = "Loading saved projects…";
         PropertyChanged?.Invoke(this, new(null));
@@ -108,11 +111,16 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         {
             var work = await Task.Run(() => settings?.ProjectFolder ?? "", token);
             var volume = await Task.Run(() => ProjectVolume.Read(work), token);
+            var folderExists = await Task.Run(() => System.IO.Path.IsPathFullyQualified(work) &&
+                System.IO.Directory.Exists(work), token);
             token.ThrowIfCancellationRequested();
             Capacity = volume.Capacity;
+            ProjectFolderMissing = !folderExists;
+            PropertyChanged?.Invoke(this, new(nameof(ProjectFolderMissing)));
             var result = await Task.Run(() => new ProjectArchiverService().Scan(
                 settings?.ResolveProjectFilesFolder ?? "", work, token), token);
             token.ThrowIfCancellationRequested();
+            ProjectFolderMissing = !System.IO.Directory.Exists(work);
             Projects = Sort(result.Projects, SortIndex);
             Status = Projects.Length switch
             {

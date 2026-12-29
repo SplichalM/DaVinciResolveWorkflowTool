@@ -417,7 +417,8 @@ public sealed class ProjectCatalogTests
         Assert.AreEqual(0d, sparse.ProjectShare);
         StringAssert.Contains(sparse.ProjectsText, "Logical only");
         Assert.IsFalse((capacity with { Free = 101 }).Ready);
-        Assert.IsFalse(ProjectVolume.Read(Path.Combine(Work, "Missing")).Capacity.Ready);
+        Assert.IsTrue(ProjectVolume.Read(Path.Combine(Work, "Missing")).Capacity.Ready);
+        Assert.IsFalse(ProjectVolume.Read("relative").Capacity.Ready);
         var mounts = new ProjectVolume(capacity, [Path.Combine(Root, "mounted")]);
         Assert.IsTrue(mounts.HasNestedMount(Root));
         Assert.IsFalse(mounts.HasNestedMount(Root + "2"));
@@ -464,7 +465,7 @@ public sealed class ProjectCatalogTests
         foreach (var volume in new[] { "D:", "E:", "/", "/Volumes/Media" })
             Assert.AreEqual($"Projects Disk Usage: {volume}", (capacity with { VolumeName = volume }).Heading);
         Assert.AreEqual("Projects Disk Usage", DiskCapacity.Loading.Heading);
-        Assert.AreEqual("Projects Disk Usage", ProjectVolume.Read(Path.Combine(Work, "missing")).Capacity.Heading);
+        Assert.AreEqual(ProjectVolume.Read(Work).Capacity.Heading, ProjectVolume.Read(Path.Combine(Work, "missing")).Capacity.Heading);
         Assert.AreEqual("Projects Disk Usage", (DiskCapacity.Unavailable with { VolumeName = "D:" }).Heading);
     }
     [TestMethod]
@@ -477,22 +478,45 @@ public sealed class ProjectCatalogTests
         var model = new ProjectArchiverViewModel(settings);
         await model.RefreshAsync();
         Assert.HasCount(1, model.Projects);
+        Assert.IsFalse(model.ProjectFolderMissing);
         settings.ProjectFolder = Path.Combine(temp.FullName, "missing");
         await model.RefreshAsync();
         Assert.IsEmpty(model.Projects);
+        Assert.IsTrue(model.ProjectFolderMissing);
         Assert.IsTrue(model.Capacity.Incomplete);
-        Assert.IsFalse(model.Capacity.Ready);
+        Assert.IsTrue(model.Capacity.Ready);
         settings.ProjectFolder = "relative";
         await model.RefreshAsync();
         Assert.IsEmpty(model.Projects);
         Assert.IsFalse(model.Capacity.Ready);
         settings.ProjectFolder = Work;
+        settings.ResolveProjectFilesFolder = Path.Combine(temp.FullName, "missing-library");
+        await model.RefreshAsync();
+        Assert.IsFalse(model.ProjectFolderMissing);
+        settings.ResolveProjectFilesFolder = Library;
         await model.RefreshAsync();
         Assert.HasCount(1, model.Projects);
         Directory.Delete(Root, true);
         Directory.Delete(Work);
         await model.RefreshAsync();
         Assert.IsEmpty(model.Projects);
+        Assert.IsTrue(model.ProjectFolderMissing);
         Assert.IsTrue(model.Capacity.Incomplete);
+    }
+    [TestMethod]
+    public void VolumeRejectsLinkedAncestorAndUnavailableDrive()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            var link = Path.Combine(temp.FullName, "link");
+            Directory.CreateSymbolicLink(link, Work);
+            Assert.IsFalse(ProjectVolume.Read(Path.Combine(link, "missing")).Capacity.Ready);
+        }
+        else
+        {
+            var unavailable = Enumerable.Range('A', 26).Select(c => $"{(char)c}:\\")
+                .FirstOrDefault(path => !DriveInfo.GetDrives().Any(d => string.Equals(d.Name, path, StringComparison.OrdinalIgnoreCase)));
+            if (unavailable != null) Assert.IsFalse(ProjectVolume.Read(Path.Combine(unavailable, "missing")).Capacity.Ready);
+        }
     }
 }

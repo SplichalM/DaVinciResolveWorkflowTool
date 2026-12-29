@@ -11,10 +11,19 @@ public sealed record ProjectVolume(DiskCapacity Capacity, string[] NestedMounts)
     {
         try
         {
-            if (!Path.IsPathFullyQualified(folder) || !Directory.Exists(folder)) throw new IOException();
+            if (!Path.IsPathFullyQualified(folder)) throw new IOException();
             folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
             for (var dir = new DirectoryInfo(folder); dir != null; dir = dir.Parent)
-                ProjectSnapshot.CheckPath(dir.FullName);
+            {
+                try
+                {
+                    var attributes = File.GetAttributes(dir.FullName);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0 ||
+                        (attributes & FileAttributes.Directory) == 0) throw new IOException();
+                }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+            }
 
             // DriveInfo(path) alone can resolve to / on Unix. Match the deepest mount.
             var drives = DriveInfo.GetDrives();
