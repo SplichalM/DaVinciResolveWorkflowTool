@@ -36,20 +36,23 @@
           </ListBox.ItemsPanel>
           <ListBox.ItemTemplate>
             <DataTemplate>
-              <StackPanel Width="216" Spacing="4">
+              <Grid Width="216" RowDefinitions="Auto,Auto,*,Auto">
                 <Border Background="Black" Height="121.5"/>
-                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap"/>
-                <TextBlock Classes="muted" Text="Resolution · Unavailable"/>
-                <TextBlock Classes="muted" Text="FPS · Unavailable"/>
-                <Grid ColumnDefinitions="*,Auto">
-                  <TextBlock Text="{Binding TimelineLabel}"/>
-                  <TextBlock Grid.Column="1" Text="{Binding Size}" ToolTip.Tip="Working folder size · ?? B means incomplete"/>
-                </Grid>
-                <Grid ColumnDefinitions="*,Auto">
-                  <TextBlock Classes="micro" Text="{Binding FolderLabel}" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                  <Button Grid.Column="1" Classes="open" Content="Folder" IsEnabled="{Binding CanOpen}" Click="FolderClicked"/>
-                </Grid>
-              </StackPanel>
+                <TextBlock Grid.Row="1" Margin="0,4" Text="{Binding Name}" FontWeight="SemiBold"
+                           FontSize="15" TextWrapping="Wrap"/>
+                <StackPanel Grid.Row="3" Spacing="4">
+                  <TextBlock Classes="muted" Text="Resolution · Unavailable"/>
+                  <TextBlock Classes="muted" Text="FPS · Unavailable"/>
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{Binding TimelineLabel}"/>
+                    <TextBlock Grid.Column="1" Text="{Binding Size}" ToolTip.Tip="Working folder size · ?? B means incomplete"/>
+                  </Grid>
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Classes="micro" Text="{Binding FolderLabel}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    <Button Grid.Column="1" Classes="open" Content="Folder" IsEnabled="{Binding CanOpen}" Click="FolderClicked"/>
+                  </Grid>
+                </StackPanel>
+              </Grid>
             </DataTemplate>
           </ListBox.ItemTemplate>
         </ListBox>
