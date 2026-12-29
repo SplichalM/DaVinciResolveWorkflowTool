@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 using DaVinciResolveWorkflowTool.ViewModels;
@@ -322,5 +323,67 @@ public sealed class ProjectCatalogTests
             ProjectArchiverViewModel.Sort(items, 0).Select(p => p.Name).ToArray());
         Assert.AreEqual(names[2], ProjectArchiverViewModel.Sort(items, 1)[1].Name);
         Assert.AreEqual("Z", ProjectArchiverViewModel.Sort(items, 2)[0].Name);
+    }
+
+    private static byte[] SetupBlob(byte[] message)
+    {
+        using var encoder = new ZstdSharp.Compressor();
+        var frame = encoder.Wrap(message).ToArray();
+        byte[] blob = [.. Convert.FromHexString(
+            "00000001000000020000000e00530065007400750070004200410000000c0000000000000000010000000081"),
+            .. frame];
+        BinaryPrimitives.WriteInt32BigEndian(blob.AsSpan(31), frame.Length + 9);
+        BinaryPrimitives.WriteInt32BigEndian(blob.AsSpan(39), frame.Length + 1);
+        return blob;
+    }
+
+    private ProjectArchiverDataModel ReadSetup(byte[] blob)
+    {
+        var file = Fixture("Setup", Clip);
+        Execute(file, $"CREATE TABLE SM_Config(FieldsBlob BLOB); INSERT INTO SM_Config VALUES (X'{Convert.ToHexString(blob)}')");
+        return new ProjectArchiverService().Scan(Library, Work).Projects.Single();
+    }
+
+    [TestMethod]
+    [DataRow(8)]
+    [DataRow(10)]
+    [DataRow(12)]
+    public void ReadsOnlyVerifiedMonitoringDepthsAndLocalCreationTime(int bits)
+    {
+        var output = new byte[196];
+        output[3] = 5;
+        output[63] = (byte)bits;
+        var project = ReadSetup(SetupBlob([8, 1, 0xea, 7, 20, .. "Feb 29 2024 13:04:05"u8,
+            0xda, 14, 0xc4, 1, .. output]));
+        Assert.AreEqual(new DateTime(2024, 2, 29, 13, 4, 5), project.Created);
+        Assert.AreEqual(DateTimeKind.Unspecified, project.Created?.Kind);
+        Assert.AreEqual(bits == 12 ? null : (int?)bits, project.MonitoringBits);
+    }
+
+    [TestMethod]
+    [DataRow("corrupt")]
+    [DataRow("length")]
+    [DataRow("version")]
+    [DataRow("truncated")]
+    [DataRow("oversized")]
+    [DataRow("unknown")]
+    public void InvalidSetupLeavesProjectAvailable(string scenario)
+    {
+        var output = new byte[196];
+        output[3] = 6;
+        output[63] = 10;
+        var blob = scenario switch
+        {
+            "version" => SetupBlob([0xea, 7, 20, .. "Feb 30 2024 13:04:05"u8, 0xda, 14, 0xc4, 1, .. output]),
+            "oversized" => SetupBlob(new byte[1024 * 1024 + 1]),
+            "truncated" => SetupBlob([0xea, 7, 20, 1]),
+            _ => SetupBlob([0xea, 7, 20, .. "Feb 29 2024 13:04:05"u8])
+        };
+        if (scenario == "length") blob[31] = 127;
+        if (scenario == "corrupt") blob[48] = 255;
+        if (scenario == "unknown") blob[43] = 0;
+        var project = ReadSetup(blob);
+        Assert.IsNull(project.Created);
+        Assert.IsNull(project.MonitoringBits);
     }
 }

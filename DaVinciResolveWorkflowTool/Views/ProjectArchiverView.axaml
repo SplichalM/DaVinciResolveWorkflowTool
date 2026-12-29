@@ -74,14 +74,14 @@
           <TextBlock Classes="muted" Text="Details" IsVisible="{Binding ShowDetails}" VerticalAlignment="Center" HorizontalAlignment="Left"/>
           <Button HorizontalAlignment="Right" AutomationProperties.Name="Close" ToolTip.Tip="Close" IsVisible="{Binding HasSelection}"
                   Width="30" Height="30" MinHeight="30" Padding="0" Click="CloseClicked">
-            <PathIcon Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center"
+            <PathIcon Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center"
                       Data="M0,2 L2,0 8,6 14,0 16,2 10,8 16,14 14,16 8,10 2,16 0,14 6,8 Z"/>
           </Button>
           <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
             <StackPanel DataContext="{Binding SelectedProject}" Spacing="4" Margin="0,0,8,0">
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
               <TextBlock Classes="muted" Text="{Binding Id}" TextWrapping="Wrap"/>
-              <TextBlock Text="Created   Unavailable"/>
+              <TextBlock Text="{Binding CreatedLabel}" TextWrapping="Wrap"/>
               <TextBlock Text="{Binding ModifiedLabel}" TextWrapping="Wrap"/>
               <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
               <TextBlock Text="{Binding TimelineLabel}"/>
@@ -90,7 +90,7 @@
               <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
               <TextBlock Classes="muted" Text="{Binding ResolutionDetail}" TextWrapping="Wrap"/>
               <TextBlock Classes="muted" Text="{Binding FpsDetail}" TextWrapping="Wrap"/>
-              <TextBlock Classes="muted" Text="Bit depth unavailable"/>
+              <TextBlock Classes="muted" Text="{Binding MonitoringLabel}" TextWrapping="Wrap"/>
               <Border Classes="metric" Margin="0,6,0,0">
                 <StackPanel Spacing="4">
                   <TextBlock Classes="muted" Text="Project File Folder"/>

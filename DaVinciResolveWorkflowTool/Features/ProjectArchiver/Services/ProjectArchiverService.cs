@@ -182,8 +182,10 @@ public sealed class ProjectArchiverService
         catch (SqliteException) { incomplete = true; }
 
         if (roots.Count == 0) return (null, incomplete);
+        var setup = ProjectSetup.Read(db);
         var project = new Project(name, id, roots.Order(Paths).ToArray(),
-            media.Count, external, timelines, modified);
+            media.Count, external, timelines, modified)
+        { Created = setup.Created, MonitoringBits = setup.MonitoringBits };
         if (timelines > 0)
         {
             try

@@ -79,5 +79,10 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
     public string FpsDetail => Rates.Length == 0 ? FpsLabel : string.Join(" fps, ", Rates) + " fps";
 
     public string TimelineLabel => "Timelines   " + (Timelines?.ToString() ?? "Unavailable");
+    public DateTime? Created { get; init; }
+    public int? MonitoringBits { get; init; }
+    public string CreatedLabel => "Created   " + (Created?.ToString("g") ?? "Unavailable");
+    public string MonitoringLabel => MonitoringBits is int bits
+        ? $"{bits} bit · Video Monitoring" : "Video Monitoring bit depth unavailable";
     public string ModifiedLabel => "Last modified   " + (Modified?.ToLocalTime().ToString("g") ?? "Unavailable");
 }
