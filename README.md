@@ -14,6 +14,6 @@ Run the tests with `dotnet test DaVinciResolveWorkflowTool.sln`. The shell curre
 
 ## Project structure
 
-The existing `Views` and `ViewModels` directories contain the application shell and its three empty screens. `Features/ProjectStarter`, `Features/ProjectArchiver`, and `Features/Settings` reserve separate `Models` and `Services` directories for each feature. `Models` is reserved for data shared between features.
+The existing `Views` and `ViewModels` directories contain the application shell and its three empty screens. `Features/ProjectStarter`, `Features/ProjectArchiver`, and `Features/Settings` contain separate `Models` and `Services` directories with empty class skeletons for each feature. `Models` is reserved for data shared between features.
 
-`Infrastructure/FileService`, `Infrastructure/DatabaseAdapter`, and `Infrastructure/ResolveAdapter` reserve locations for shared integrations. These directories contain documentation only; no file, database, or Resolve behavior is implemented.
+`Infrastructure/FileService`, `Infrastructure/DatabaseAdapter`, and `Infrastructure/ResolveAdapter` contain empty class skeletons for shared integrations. No file, database, or Resolve behavior is implemented.
