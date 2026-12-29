@@ -38,7 +38,7 @@
             <DataTemplate>
               <Grid Width="216" RowDefinitions="Auto,Auto,*,Auto">
                 <Border Background="Black" Height="121.5"/>
-                <TextBlock Grid.Row="1" Margin="0,4" Text="{Binding Name}" FontWeight="SemiBold"
+                <TextBlock Grid.Row="1" Margin="0,4" Text="{Binding DisplayName}" FontWeight="SemiBold"
                            FontSize="15" TextWrapping="Wrap"/>
                 <StackPanel Grid.Row="3" Spacing="4">
                   <TextBlock Classes="muted" Text="{Binding ResolutionLabel}"/>
@@ -62,7 +62,9 @@
           <TextBlock Classes="muted" Text="Select a project to see details." IsVisible="{Binding #Cards.SelectedItem, Converter={x:Static ObjectConverters.IsNull}}"/>
           <ScrollViewer IsVisible="{Binding #Cards.SelectedItem, Converter={x:Static ObjectConverters.IsNotNull}}">
             <StackPanel DataContext="{Binding #Cards.SelectedItem}" Spacing="8">
+              <TextBlock Classes="muted" Text="Resolve project"/>
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding Id, StringFormat='Project ID · {0}'}" TextWrapping="Wrap"/>
               <TextBlock Text="{Binding DateLabel}"/>
               <TextBlock Text="{Binding ModifiedLabel}" TextWrapping="Wrap"/>
               <Border Classes="metric">

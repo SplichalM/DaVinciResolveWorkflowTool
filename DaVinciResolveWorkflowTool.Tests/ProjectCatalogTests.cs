@@ -212,6 +212,38 @@ public sealed class ProjectCatalogTests
     }
 
     [TestMethod]
+    public void SharedFolderTitlesKeepSeparateResolveIdentitiesAndAmbiguousNamesFallBack()
+    {
+        Fixture("First edit", Clip);
+        Execute(Fixture("Second edit", Clip), "UPDATE SM_Project SET SM_Project_id='p2'");
+        Fixture("2026_01_02 Conflict", Clip, Path.Combine(Work, "Other", "b.mov"));
+        var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
+        var shared = projects.Where(p => p.DisplayName == "Černý les").OrderBy(p => p.Id).ToArray();
+        Assert.HasCount(2, shared);
+        Assert.IsTrue(shared.All(p => p.Shared));
+        Assert.AreEqual(("First edit", "p1"), (shared[0].Name, shared[0].Id));
+        Assert.AreEqual(("Second edit", "p2"), (shared[1].Name, shared[1].Id));
+        var conflict = projects.Single(p => p.Roots.Length > 1);
+        Assert.AreEqual("2026_01_02 Conflict", conflict.DisplayName);
+        Assert.AreEqual(new DateOnly(2026, 1, 2), conflict.NameDate);
+    }
+
+    [TestMethod]
+    public void UsesFolderDatesAndNamesForAllSortModesEvenWhenMissing()
+    {
+        Fixture("2020_01_01 A", Path.Combine(Work, "2025_03_04 Later", "a.mov"));
+        Fixture("Z", Path.Combine(Work, "2024_02_29 Earlier", "a.mov"));
+        Fixture("2019_01_01 B", Path.Combine(Work, "2023_02_29 Invalid", "a.mov"));
+        var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
+        string[] Sorted(int mode) => ProjectArchiverViewModel.Sort(projects, mode)
+            .Select(p => p.DisplayName).ToArray();
+        CollectionAssert.AreEqual(new[] { "2024_02_29 Earlier", "2025_03_04 Later", "2023_02_29 Invalid" }, Sorted(0));
+        CollectionAssert.AreEqual(new[] { "2023_02_29 Invalid", "2024_02_29 Earlier", "2025_03_04 Later" }, Sorted(1));
+        CollectionAssert.AreEqual(new[] { "2025_03_04 Later", "2024_02_29 Earlier", "2023_02_29 Invalid" }, Sorted(2));
+        Assert.IsNull(projects.Single(p => p.Name == "2019_01_01 B").NameDate);
+    }
+
+    [TestMethod]
     public void SortsRealDatesBeforeUndatedNames()
     {
         string[] names = ["Z", "2024_02_29 A", "2023_02_29", "2022_01_01", "A"];

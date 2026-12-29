@@ -1,13 +1,16 @@
 using System;
 using System.Globalization;
+using System.IO;
 
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 
 public sealed record ProjectArchiverDataModel(string Name, string Id, string[] Roots,
     int MediaCount, int ExternalCount, long? Timelines, DateTimeOffset? Modified) : System.ComponentModel.INotifyPropertyChanged
 {
-    public DateOnly? NameDate => Name.Length >= 10 &&
-        DateOnly.TryParseExact(Name[..10], "yyyy_MM_dd", CultureInfo.InvariantCulture,
+    public string DisplayName => Roots.Length == 1 ? Path.GetFileName(Roots[0]) : Name;
+
+    public DateOnly? NameDate => DisplayName.Length >= 10 &&
+        DateOnly.TryParseExact(DisplayName[..10], "yyyy_MM_dd", CultureInfo.InvariantCulture,
             DateTimeStyles.None, out var date) ? date : null;
 
     public bool Shared { get; init; }

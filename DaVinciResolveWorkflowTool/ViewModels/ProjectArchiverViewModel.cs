@@ -32,10 +32,10 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         var names = StringComparer.CurrentCultureIgnoreCase;
         return (index switch
         {
-            1 => projects.OrderBy(p => p.Name, names),
-            2 => projects.OrderByDescending(p => p.Name, names),
+            1 => projects.OrderBy(p => p.DisplayName, names),
+            2 => projects.OrderByDescending(p => p.DisplayName, names),
             _ => projects.OrderBy(p => p.NameDate == null).ThenBy(p => p.NameDate)
-                .ThenBy(p => p.Name, names)
+                .ThenBy(p => p.DisplayName, names)
         }).ToArray();
     }
 
