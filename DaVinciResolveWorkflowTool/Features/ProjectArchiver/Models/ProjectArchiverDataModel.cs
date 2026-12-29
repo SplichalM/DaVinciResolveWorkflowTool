@@ -46,6 +46,20 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
         }
     }
 
+    public string[] Resolutions { get; init; } = [];
+    public string[] Rates { get; init; } = [];
+    public string ResolutionLabel => "Resolution · " + Format(Resolutions);
+    public string FpsLabel => "FPS · " + Format(Rates);
+    public string ResolutionDetail => "Resolution · " + Format(Resolutions, true);
+    public string FpsDetail => "FPS · " + Format(Rates, true);
+
+    private static string Format(string[] values, bool detail = false) => values.Length switch
+    {
+        0 => "Unavailable",
+        1 => values[0],
+        _ => detail ? string.Join(", ", values) : "Mixed"
+    };
+
     public string TimelineLabel => "Timelines   " + (Timelines?.ToString() ?? "Unavailable");
     public string DateLabel => "Date in name   " + (NameDate?.ToString("yyyy-MM-dd") ?? "Unavailable");
     public string ModifiedLabel => "Modified   " + (Modified?.ToLocalTime().ToString("g") ?? "Unavailable");

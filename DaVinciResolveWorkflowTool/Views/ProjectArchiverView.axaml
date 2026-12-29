@@ -41,8 +41,8 @@
                 <TextBlock Grid.Row="1" Margin="0,4" Text="{Binding Name}" FontWeight="SemiBold"
                            FontSize="15" TextWrapping="Wrap"/>
                 <StackPanel Grid.Row="3" Spacing="4">
-                  <TextBlock Classes="muted" Text="Resolution · Unavailable"/>
-                  <TextBlock Classes="muted" Text="FPS · Unavailable"/>
+                  <TextBlock Classes="muted" Text="{Binding ResolutionLabel}"/>
+                  <TextBlock Classes="muted" Text="{Binding FpsLabel}"/>
                   <Grid ColumnDefinitions="*,Auto">
                     <TextBlock Text="{Binding TimelineLabel}"/>
                     <TextBlock Grid.Column="1" Text="{Binding Size}" ToolTip.Tip="Working folder size · ?? B means incomplete"/>
@@ -78,8 +78,8 @@
               <TextBlock Text="{Binding TimelineLabel}"/>
               <TextBlock Text="{Binding MediaCount, StringFormat='Unique timeline paths   {0}'}"/>
               <TextBlock Text="{Binding ExternalCount, StringFormat='External paths   {0}'}"/>
-              <TextBlock Classes="muted" Text="Resolution · Unavailable"/>
-              <TextBlock Classes="muted" Text="FPS · Unavailable"/>
+              <TextBlock Classes="muted" Text="{Binding ResolutionDetail}" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding FpsDetail}" TextWrapping="Wrap"/>
             </StackPanel>
           </ScrollViewer>
         </Grid>

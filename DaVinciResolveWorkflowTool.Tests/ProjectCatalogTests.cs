@@ -28,8 +28,11 @@ public sealed class ProjectCatalogTests
         Execute(path, $"""
             CREATE TABLE SM_Project(ProjectName TEXT, SM_Project_id TEXT, LastModTimeInSecs INTEGER);
             INSERT INTO SM_Project VALUES ('{name}', 'p1', 1700000000);
-            CREATE TABLE Sm2Timeline(Name TEXT);
-            INSERT INTO Sm2Timeline VALUES ('A'), ('B');
+            CREATE TABLE Sm2Timeline(Name TEXT, Sequence INTEGER);
+            CREATE TABLE Sm2Sequence(Sm2Sequence_id INTEGER, Resolution BLOB, FrameRate BLOB);
+            INSERT INTO Sm2Sequence VALUES (1, NULL, NULL), (2, NULL, NULL),
+                (3, X'00000000000004BF0000000000000870', X'00000000000049400000000000000000');
+            INSERT INTO Sm2Timeline VALUES ('A', 1), ('B', 2);
             CREATE TABLE Sm2TiItem(MediaFilePath TEXT);
             """);
         foreach (var media in paths)
@@ -154,6 +157,58 @@ public sealed class ProjectCatalogTests
         Assert.IsTrue(cancelled.All(p => p.Size == "-- B"));
         Assert.HasCount(2, model.Projects);
         Assert.IsTrue(model.Projects.All(p => p.Size == "128 B"));
+    }
+
+    [TestMethod]
+    public void ReadsOnlyTimelineSequencesAndListsDistinctValidFormats()
+    {
+        var db = Fixture("Formats", Clip);
+        ProjectArchiverDataModel Scan() => new ProjectArchiverService().Scan(Library, Work).Projects.Single();
+        var empty = Scan();
+        Assert.AreEqual("Resolution · Unavailable", empty.ResolutionLabel);
+        Assert.AreEqual("FPS · Unavailable", empty.FpsLabel);
+        Execute(db, """
+            UPDATE Sm2Sequence SET Resolution=X'0000000000000F000000000000000870',
+                FrameRate=X'00000000000039400000000000000000' WHERE Sm2Sequence_id=1;
+            UPDATE Sm2Sequence SET Resolution=zeroblob(16),
+                FrameRate=X'00000000000039400000000000000000' WHERE Sm2Sequence_id=2;
+            """);
+        var single = Scan();
+        Assert.AreEqual("Resolution · 3840 × 2160", single.ResolutionLabel);
+        Assert.AreEqual("FPS · 25", single.FpsLabel);
+        Execute(db, """
+            UPDATE Sm2Sequence SET Resolution=X'00000000000008700000000000000F00',
+                FrameRate=X'00000000000049400000000000000000' WHERE Sm2Sequence_id=2;
+            """);
+        var mixed = Scan();
+        Assert.AreEqual("Resolution · Mixed", mixed.ResolutionLabel);
+        Assert.AreEqual("FPS · Mixed", mixed.FpsLabel);
+        Assert.AreEqual("Resolution · 2160 × 3840, 3840 × 2160", mixed.ResolutionDetail);
+        Assert.AreEqual("FPS · 25, 50", mixed.FpsDetail);
+    }
+
+    [TestMethod]
+    public void RejectsUnknownEncodingsAndToleratesMissingSequenceSchema()
+    {
+        var db = Fixture("Unknown", Clip);
+        Execute(db, """
+            UPDATE Sm2Sequence SET Resolution=X'0000000000000F00000000000000087000',
+                FrameRate=X'00000000000039400000000000000001' WHERE Sm2Sequence_id=1;
+            UPDATE Sm2Sequence SET Resolution=X'FFFFFFFFFFFFFFFF0000000000000870',
+                FrameRate=X'000000000000F87F0000000000000000' WHERE Sm2Sequence_id=2;
+            """);
+        var service = new ProjectArchiverService();
+        var project = service.Scan(Library, Work).Projects.Single();
+        Assert.IsEmpty(project.Resolutions);
+        Assert.IsEmpty(project.Rates);
+        foreach (var sql in new[] { "ALTER TABLE Sm2Sequence DROP COLUMN FrameRate", "DROP TABLE Sm2Sequence" })
+        {
+            Execute(db, sql);
+            var result = service.Scan(Library, Work);
+            Assert.AreEqual(1, result.Warnings);
+            Assert.AreEqual(2L, result.Projects.Single().Timelines);
+            Assert.IsEmpty(result.Projects.Single().Rates);
+        }
     }
 
     [TestMethod]

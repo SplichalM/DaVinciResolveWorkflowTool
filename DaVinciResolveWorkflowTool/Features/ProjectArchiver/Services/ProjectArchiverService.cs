@@ -180,7 +180,18 @@ public sealed class ProjectArchiverService
         }
         catch (SqliteException) { incomplete = true; }
 
-        return (roots.Count == 0 ? null : new Project(name, id, roots.Order(Paths).ToArray(),
-            media.Count, external, timelines, modified), incomplete);
+        if (roots.Count == 0) return (null, incomplete);
+        var project = new Project(name, id, roots.Order(Paths).ToArray(),
+            media.Count, external, timelines, modified);
+        if (timelines > 0)
+        {
+            try
+            {
+                var formats = TimelineFormats.Read(db);
+                project = project with { Resolutions = formats.Resolutions, Rates = formats.Rates };
+            }
+            catch (SqliteException) { incomplete = true; }
+        }
+        return (project, incomplete);
     }
 }
