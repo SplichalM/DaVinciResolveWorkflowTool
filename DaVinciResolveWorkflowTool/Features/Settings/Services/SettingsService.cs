@@ -6,14 +6,20 @@ public sealed class SettingsService(DatabaseAdapter database)
 {
     public string ProjectFolder
     {
-        get => Read("project_folder");
-        set => Write("project_folder", value);
+        get => Read(SettingDefaults.ProjectFolder);
+        set => Write(SettingDefaults.ProjectFolder, value);
+    }
+
+    public string ResolveProjectFilesFolder
+    {
+        get => Read(SettingDefaults.ResolveProjectFilesFolder);
+        set => Write(SettingDefaults.ResolveProjectFilesFolder, value);
     }
 
     public string ArchiveFolder
     {
-        get => Read("archive_folder");
-        set => Write("archive_folder", value);
+        get => Read(SettingDefaults.ArchiveFolder);
+        set => Write(SettingDefaults.ArchiveFolder, value);
     }
 
     private string Read(string key)

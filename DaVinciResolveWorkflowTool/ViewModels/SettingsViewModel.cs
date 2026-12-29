@@ -13,6 +13,12 @@ public sealed class SettingsViewModel(SettingsService? service = null) : INotify
         set => SetFolder(ref field, value, static (settings, path) => settings.ProjectFolder = path);
     } = service?.ProjectFolder ?? string.Empty;
 
+    public string ResolveProjectFilesFolder
+    {
+        get;
+        set => SetFolder(ref field, value, static (settings, path) => settings.ResolveProjectFilesFolder = path);
+    } = service?.ResolveProjectFilesFolder ?? string.Empty;
+
     public string ArchiveFolder
     {
         get;

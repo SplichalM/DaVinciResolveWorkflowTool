@@ -16,6 +16,13 @@ public partial class SettingsView : UserControl
             settings.ProjectFolder = path;
     }
 
+    private async void BrowseResolveProjectFilesFolder(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is SettingsViewModel settings &&
+            await PickFolderAsync("Select Resolve project files folder") is string path)
+            settings.ResolveProjectFilesFolder = path;
+    }
+
     private async void BrowseArchiveFolder(object? sender, RoutedEventArgs e)
     {
         if (DataContext is SettingsViewModel settings && await PickFolderAsync("Select archive folder") is string path)
