@@ -1,3 +1,5 @@
+using DaVinciResolveWorkflowTool.Infrastructure.DatabaseAdapter;
+using DaVinciResolveWorkflowTool.Features.Settings.Services;
 using System;
 using Avalonia;
 using Avalonia.Platform;
@@ -13,6 +15,7 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            var settings = new SettingsService(DatabaseAdapter.OpenLocal());
             using var iconStream = AssetLoader.Open(new Uri("avares://DaVinciResolveWorkflowTool/Assets/Icons/WorkflowTool.ico"));
             desktop.MainWindow = new Window
             {
@@ -23,7 +26,7 @@ public partial class App : Application
                 MinHeight = 550,
                 Width = 1100,
                 Height = 690,
-                Content = new Views.MainView { DataContext = new ViewModels.ShellViewModel() }
+                Content = new Views.MainView { DataContext = new ViewModels.ShellViewModel(settings) }
             };
         }
         base.OnFrameworkInitializationCompleted();
