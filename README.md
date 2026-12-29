@@ -11,3 +11,9 @@ dotnet run --project DaVinciResolveWorkflowTool/DaVinciResolveWorkflowTool.cspro
 ```
 
 Run the tests with `dotnet test DaVinciResolveWorkflowTool.sln`. The shell currently has three empty views and performs no Resolve, database, or file operations.
+
+## Project structure
+
+The existing `Views` and `ViewModels` directories contain the application shell and its three empty screens. `Features/ProjectStarter`, `Features/ProjectArchiver`, and `Features/Settings` contain separate `Models` and `Services` directories with empty class skeletons for each feature. `Models` is reserved for data shared between features.
+
+`Infrastructure/FileService`, `Infrastructure/DatabaseAdapter`, and `Infrastructure/ResolveAdapter` contain empty class skeletons for shared integrations. No file, database, or Resolve behavior is implemented.
