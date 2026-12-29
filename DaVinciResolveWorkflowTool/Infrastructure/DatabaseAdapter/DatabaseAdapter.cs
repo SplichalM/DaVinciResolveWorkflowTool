@@ -69,6 +69,16 @@ public sealed class DatabaseAdapter
             command.ExecuteNonQuery();
         }
 
+        command.CommandText = "INSERT INTO settings (key, value) VALUES ($key, $value) ON CONFLICT(key) DO NOTHING";
+        var key = command.Parameters.Add("$key", SqliteType.Text);
+        var value = command.Parameters.Add("$value", SqliteType.Text);
+        foreach (var setting in SettingDefaults.All)
+        {
+            key.Value = setting.Key;
+            value.Value = setting.Value;
+            command.ExecuteNonQuery();
+        }
+
         transaction.Commit();
     }
 }

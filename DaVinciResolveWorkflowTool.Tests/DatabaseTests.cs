@@ -13,6 +13,56 @@ public sealed class DatabaseTests
     [TestCleanup]
     public void Cleanup() => root.Delete(true);
 
+    private static Dictionary<string, string> ReadSettings(DatabaseAdapter database)
+    {
+        using var connection = database.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT key, value FROM settings";
+        using var reader = command.ExecuteReader();
+        var settings = new Dictionary<string, string>();
+        while (reader.Read())
+            settings.Add(reader.GetString(0), reader.GetString(1));
+        return settings;
+    }
+
+    [TestMethod]
+    public void FirstStartCreatesEmptyFolderSettings()
+    {
+        var settings = ReadSettings(new DatabaseAdapter(DatabasePath));
+
+        Assert.HasCount(3, settings);
+        Assert.AreEqual("", settings["project_folder"]);
+        Assert.AreEqual("", settings["resolve_project_files_folder"]);
+        Assert.AreEqual("", settings["archive_folder"]);
+    }
+
+    [TestMethod]
+    public void RepeatedInitializationOnlyAddsMissingSettings()
+    {
+        var database = new DatabaseAdapter(DatabasePath);
+        using (var connection = database.OpenConnection())
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                DELETE FROM settings WHERE key = 'resolve_project_files_folder';
+                UPDATE settings SET value = 'Projects' WHERE key = 'project_folder';
+                UPDATE settings SET value = 'Archive' WHERE key = 'archive_folder';
+                INSERT INTO settings VALUES ('other', 'keep');
+                """;
+            command.ExecuteNonQuery();
+        }
+
+        for (var i = 0; i < 2; i++)
+        {
+            var settings = ReadSettings(new DatabaseAdapter(DatabasePath));
+            Assert.HasCount(4, settings);
+            Assert.AreEqual("Projects", settings["project_folder"]);
+            Assert.AreEqual("", settings["resolve_project_files_folder"]);
+            Assert.AreEqual("Archive", settings["archive_folder"]);
+            Assert.AreEqual("keep", settings["other"]);
+        }
+    }
+
     [TestMethod]
     public void InitializationCreatesVersionedDatabaseAndCanRepeat()
     {
