@@ -1,0 +1,84 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:views="using:DaVinciResolveWorkflowTool.Views"
+ x:Class="DaVinciResolveWorkflowTool.Views.MainView" x:CompileBindings="False">
+
+ <ThemeVariantScope RequestedThemeVariant="Dark">
+   <Grid RowDefinitions="36,*" Background="{DynamicResource WindowSurfaceBrush}">
+     <Border Background="{DynamicResource TitleBarSurfaceBrush}" BorderThickness="0">
+  <Grid ColumnDefinitions="*,Auto">
+    <Border Grid.Column="0" Background="Transparent" PointerPressed="TitleBarPressed">
+      <Grid ColumnDefinitions="Auto,*,Auto" Margin="16,0">
+        <Image Width="23" Height="23" Source="avares://DaVinciResolveWorkflowTool/Assets/Icons/WorkflowTool.png" VerticalAlignment="Center"/>
+        <TextBlock Grid.Column="1" Text="DaVinci Resolve Workflow Tool" FontWeight="SemiBold" FontSize="14" Margin="10,0" VerticalAlignment="Center"/>
+
+      </Grid>
+    </Border>
+    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="1" Margin="5,1,4,1">
+      <Button Classes="caption" Click="MinimizeClicked" ToolTip.Tip="Minimize">
+        <PathIcon Width="12" Height="12" Foreground="{DynamicResource ControlIconBrush}" Data="M2,11 H22 V13 H2 Z"/>
+      </Button>
+      <Button Classes="caption" Click="MaximizeClicked" ToolTip.Tip="Maximize or restore">
+        <PathIcon Width="12" Height="12" Foreground="{DynamicResource ControlIconBrush}" Data="M3,3 H21 V21 H3 Z M5,5 V19 H19 V5 Z"/>
+      </Button>
+      <Button Classes="caption close" Click="CloseClicked" ToolTip.Tip="Close">
+        <PathIcon Width="12" Height="12" Foreground="{DynamicResource ControlIconBrush}" Data="M5,3 L12,10 L19,3 L21,5 L14,12 L21,19 L19,21 L12,14 L5,21 L3,19 L10,12 L3,5 Z"/>
+      </Button>
+    </StackPanel>
+  </Grid>
+ </Border>
+     <TabControl Grid.Row="1" TabStripPlacement="Bottom" SelectedIndex="{Binding SelectedIndex, Mode=TwoWay}"
+       TemplateApplied="NavigationTemplateApplied" SelectionChanged="NavigationSelectionChanged"
+       HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+       <TabControl.PageTransition>
+         <CrossFade Duration="0:0:0.15"/>
+       </TabControl.PageTransition>
+       <TabControl.ItemsPanel>
+         <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+       </TabControl.ItemsPanel>
+       <TabControl.Template>
+         <ControlTemplate>
+           <DockPanel LastChildFill="True">
+             <Border DockPanel.Dock="Bottom" Background="{DynamicResource NavBarSurfaceBrush}" BorderBrush="{DynamicResource NavBarDividerBrush}"
+               BorderThickness="0,1,0,0" Margin="0"
+               CornerRadius="0" Padding="0,2">
+               <Grid ColumnDefinitions="*,Auto,*">
+
+                 <Grid Grid.Column="1" ClipToBounds="True">
+                   <ItemsPresenter Name="PART_ItemsPresenter" ItemsPanel="{TemplateBinding ItemsPanel}"/>
+                   <Border Name="MovingIndicator" Width="155" Height="2" CornerRadius="1"
+                           HorizontalAlignment="Left" VerticalAlignment="Top"
+                           Margin="3,0,0,0" Background="{DynamicResource SelectionAccentBrush}" IsHitTestVisible="False">
+                     <Border.Transitions>
+                       <Transitions>
+                         <ThicknessTransition Property="Margin" Duration="0:0:0.26" Easing="CubicEaseInOut"/>
+                       </Transitions>
+                     </Border.Transitions>
+                   </Border>
+                 </Grid>
+
+               </Grid>
+             </Border>
+             <Panel ClipToBounds="True">
+               <ContentPresenter Name="PART_SelectedContentHost2" IsVisible="False"
+                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+               <ContentPresenter Name="PART_SelectedContentHost"
+                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+             </Panel>
+           </DockPanel>
+         </ControlTemplate>
+       </TabControl.Template>
+       <TabItem><TabItem.Header><StackPanel Orientation="Vertical" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center"><PathIcon Classes="navIcon" Width="21" Height="21" Data="{StaticResource ProjectStarterIcon}" HorizontalAlignment="Center"/><TextBlock Classes="navLabel" Text="Project Starter" VerticalAlignment="Center" HorizontalAlignment="Center"/></StackPanel></TabItem.Header><views:ProjectStarterView DataContext="{Binding ProjectStarter}"/></TabItem>
+       <TabItem><TabItem.Header><StackPanel Orientation="Vertical" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center"><PathIcon Classes="navIcon" Width="21" Height="21" Data="{StaticResource ProjectArchiverIcon}" HorizontalAlignment="Center"/><TextBlock Classes="navLabel" Text="Project Archiver" VerticalAlignment="Center" HorizontalAlignment="Center"/></StackPanel></TabItem.Header><views:ProjectArchiverView DataContext="{Binding ProjectArchiver}"/></TabItem>
+       <TabItem><TabItem.Header><StackPanel Orientation="Vertical" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center"><PathIcon Classes="navIcon" Width="21" Height="21" Data="{StaticResource SettingsIcon}" HorizontalAlignment="Center"/><TextBlock Classes="navLabel" Text="Settings" VerticalAlignment="Center" HorizontalAlignment="Center"/></StackPanel></TabItem.Header><views:SettingsView DataContext="{Binding Settings}"/></TabItem>
+     </TabControl>
+     <Border Grid.RowSpan="2" Background="Transparent" Tag="North" Cursor="TopSide" Height="5" VerticalAlignment="Top" Margin="9,0,9,0" PointerPressed="ResizeEdgePressed"/>
+     <Border Grid.RowSpan="2" Background="Transparent" Tag="South" Cursor="BottomSide" Height="5" VerticalAlignment="Bottom" Margin="9,0,9,0" PointerPressed="ResizeEdgePressed"/>
+     <Border Grid.RowSpan="2" Background="Transparent" Tag="West" Cursor="LeftSide" Width="5" HorizontalAlignment="Left" Margin="0,9,0,9" PointerPressed="ResizeEdgePressed"/>
+     <Border Grid.RowSpan="2" Background="Transparent" Tag="East" Cursor="RightSide" Width="5" HorizontalAlignment="Right" Margin="0,9,0,9" PointerPressed="ResizeEdgePressed"/>
+     <Border Grid.RowSpan="2" Background="Transparent" Tag="NorthWest" Cursor="TopLeftCorner" Width="9" Height="9" HorizontalAlignment="Left" VerticalAlignment="Top" PointerPressed="ResizeEdgePressed"/>
+     <Border Grid.RowSpan="2" Background="Transparent" Tag="NorthEast" Cursor="TopRightCorner" Width="9" Height="9" HorizontalAlignment="Right" VerticalAlignment="Top" PointerPressed="ResizeEdgePressed"/>
+     <Border Grid.RowSpan="2" Background="Transparent" Tag="SouthWest" Cursor="BottomLeftCorner" Width="9" Height="9" HorizontalAlignment="Left" VerticalAlignment="Bottom" PointerPressed="ResizeEdgePressed"/>
+     <Border Grid.RowSpan="2" Background="Transparent" Tag="SouthEast" Cursor="BottomRightCorner" Width="9" Height="9" HorizontalAlignment="Right" VerticalAlignment="Bottom" PointerPressed="ResizeEdgePressed"/>
+   </Grid>
+ </ThemeVariantScope>
+</UserControl>

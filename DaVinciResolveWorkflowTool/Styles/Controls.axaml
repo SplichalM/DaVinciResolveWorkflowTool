@@ -1,0 +1,213 @@
+<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Shared control templates and states. -->
+  <Style Selector="Window">
+    <Setter Property="Background" Value="{DynamicResource WindowSurfaceBrush}"/>
+  </Style>
+  <Style Selector=":is(UserControl)">
+    <Setter Property="FontFamily" Value="avares://DaVinciResolveWorkflowTool/Assets/Fonts#Saira SemiCondensed"/>
+  </Style>
+
+   <Style Selector="TextBlock">
+     <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+     <Setter Property="FontSize" Value="13"/>
+   </Style>
+   <Style Selector="TextBlock.heading">
+     <Setter Property="FontSize" Value="21"/>
+     <Setter Property="FontWeight" Value="SemiBold"/>
+   </Style>
+   <Style Selector="TextBlock.muted">
+     <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/>
+     <Setter Property="FontSize" Value="12"/>
+   </Style>
+   <Style Selector="Border.panel">
+     <Setter Property="Background" Value="{DynamicResource PanelSurfaceBrush}"/>
+     <Setter Property="BorderBrush" Value="{DynamicResource PanelDividerBrush}"/>
+     <Setter Property="BorderThickness" Value="1"/>
+     <Setter Property="CornerRadius" Value="10"/>
+     <Setter Property="Padding" Value="14"/>
+   </Style>
+   <Style Selector="Border.project">
+     <Setter Property="Background" Value="{DynamicResource WindowSurfaceBrush}"/>
+     <Setter Property="BorderBrush" Value="Transparent"/>
+     <Setter Property="BorderThickness" Value="1"/>
+     <Setter Property="CornerRadius" Value="5"/>
+     <Setter Property="Padding" Value="8"/>
+     <Setter Property="Margin" Value="4"/>
+   </Style>
+   <Style Selector="Border.project:pointerover">
+     <Setter Property="Background" Value="{DynamicResource ProjectHoverBrush}"/>
+     <Setter Property="BorderBrush" Value="{DynamicResource ProjectAccentBrush}"/>
+   </Style>
+   <Style Selector="Button">
+   <Setter Property="Background"><LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%"><GradientStop Color="{DynamicResource ButtonGradientTopColor}" Offset="0"/><GradientStop Color="{DynamicResource ButtonSurfaceColor}" Offset="1"/></LinearGradientBrush></Setter>
+   <Setter Property="Foreground" Value="{DynamicResource ButtonTextBrush}"/>
+   <Setter Property="FontSize" Value="12"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource ButtonBorderBrush}"/>
+   <Setter Property="MinHeight" Value="32"/>
+   <Setter Property="Padding" Value="11,6"/>
+   <Setter Property="HorizontalContentAlignment" Value="Center"/>
+   <Setter Property="Template"><ControlTemplate><Border Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10" BoxShadow="0 2 4 #30000000">
+<Grid><ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
+<Border Name="TopEdge" Background="{DynamicResource ButtonTopHighlightBrush}" Height="2" Margin="10,2,10,0" CornerRadius="1" VerticalAlignment="Top" IsHitTestVisible="False"/></Grid></Border></ControlTemplate></Setter>
+ </Style>
+ <Style Selector="Button:pointerover /template/ Border#Surface"><Setter Property="Background" Value="{DynamicResource ControlBorderHoverBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource ButtonHoverBorderBrush}"/></Style>
+ <Style Selector="Button:pressed /template/ Border#Surface"><Setter Property="Background" Value="{DynamicResource ButtonPressedSurfaceBrush}"/><Setter Property="BoxShadow" Value="0 0 0 #00000000"/></Style>
+ <Style Selector="Button.primary">
+   <Setter Property="Background"><LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%"><GradientStop Color="{DynamicResource PrimaryButtonGradientTopColor}" Offset="0"/><GradientStop Color="{DynamicResource PrimaryButtonSurfaceColor}" Offset="1"/></LinearGradientBrush></Setter>
+   <Setter Property="BorderBrush" Value="{DynamicResource PrimaryButtonBorderBrush}"/>
+   <Setter Property="Foreground" Value="{DynamicResource PrimaryButtonTextBrush}"/>
+ </Style>
+ <Style Selector="Button.primary /template/ Border#TopEdge"><Setter Property="Background" Value="{DynamicResource PrimaryButtonHighlightBrush}"/></Style>
+ <Style Selector="Button.primary:pointerover /template/ Border#Surface"><Setter Property="Background" Value="{DynamicResource PrimaryButtonHoverBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource PrimaryButtonHoverBorderBrush}"/></Style>
+ <Style Selector="Button.open"><Setter Property="MinHeight" Value="26"/><Setter Property="MinWidth" Value="68"/></Style>
+ <Style Selector="ToggleButton.option">
+   <Setter Property="Background" Value="{DynamicResource OptionSurfaceBrush}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource OptionBorderBrush}"/>
+   <Setter Property="Foreground" Value="{DynamicResource OptionTextBrush}"/>
+   <Setter Property="FontSize" Value="12"/>
+   <Setter Property="MinHeight" Value="32"/>
+   <Setter Property="HorizontalAlignment" Value="Stretch"/>
+   <Setter Property="Template"><ControlTemplate><Border Name="ToggleSurface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10"><Grid><ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" Margin="11,6" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+<Border Name="ActiveMark" Background="{DynamicResource SelectionAccentBrush}" Height="2" HorizontalAlignment="Stretch" VerticalAlignment="Top" Margin="10,2,10,0" CornerRadius="1" IsHitTestVisible="False"/></Grid></Border></ControlTemplate></Setter>
+ </Style>
+ <Style Selector="ToggleButton.option /template/ Border#ActiveMark"><Setter Property="Opacity" Value="0"/></Style>
+ <Style Selector="ToggleButton.option:checked /template/ Border#ActiveMark"><Setter Property="Opacity" Value="1"/></Style>
+ <Style Selector="ToggleButton.option:checked">
+   <Setter Property="Background" Value="{DynamicResource ToggleCheckedSurfaceBrush}"/>
+   <Setter Property="Foreground" Value="{DynamicResource SelectedOptionTextBrush}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource ButtonBorderBrush}"/>
+ </Style>
+ <Style Selector="ToggleButton.option:pointerover /template/ Border#ToggleSurface"><Setter Property="BorderBrush" Value="{DynamicResource OptionHoverBorderBrush}"/></Style>
+   <Style Selector="TextBox">
+     <Setter Property="CornerRadius" Value="12"/>
+     <Setter Property="Padding" Value="12,6"/>
+     <Setter Property="SelectionBrush" Value="{DynamicResource CapacitySegmentMidBrush}"/>
+     <Setter Property="Background" Value="{DynamicResource InputSurfaceBrush}"/>
+     <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderHoverBrush}"/>
+     <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+   </Style>
+   <Style Selector="TextBox /template/ Border#PART_BorderElement">
+     <Setter Property="CornerRadius" Value="12"/>
+   </Style>
+   <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
+     <Setter Property="Background" Value="{DynamicResource InputSurfaceBrush}"/>
+     <Setter Property="BorderBrush" Value="{DynamicResource FocusBorderBrush}"/>
+     <Setter Property="BorderThickness" Value="1"/>
+   </Style>
+   <Style Selector="TabItem">
+     <Setter Property="Width" Value="155"/>
+     <Setter Property="Height" Value="54"/>
+     <Setter Property="Margin" Value="3,0"/>
+     <Setter Property="Template">
+       <ControlTemplate>
+         <Border Name="NavBackground" Background="{DynamicResource ClearBrush}" BorderBrush="{DynamicResource ClearBrush}" BorderThickness="1" CornerRadius="11" Margin="0,2,0,0" ClipToBounds="True">
+           <Grid>
+             <ContentPresenter Name="PART_HeaderPresenter"
+               Content="{TemplateBinding Header}"
+               HorizontalAlignment="Center" VerticalAlignment="Center"
+               Margin="8,7,8,2"/>
+
+           </Grid>
+         </Border>
+       </ControlTemplate>
+     </Setter>
+   </Style>
+
+   <Style Selector="TabItem:pointerover /template/ Border#NavBackground">
+     <Setter Property="Background" Value="{DynamicResource MutedSurfaceBrush}"/>
+   </Style>
+   <Style Selector="TabItem:selected /template/ Border#NavBackground">
+     <Setter Property="Background" Value="{DynamicResource NavSelectedSurfaceBrush}"/>
+     <Setter Property="BorderBrush" Value="{DynamicResource NavSelectedBorderBrush}"/>
+   </Style>
+   <Style Selector="PathIcon.navIcon">
+     <Setter Property="Foreground" Value="{DynamicResource NavIconBrush}"/>
+   </Style>
+   <Style Selector="TextBlock.navLabel">
+     <Setter Property="FontWeight" Value="Light"/>
+     <Setter Property="Foreground" Value="{DynamicResource MutedIconBrush}"/>
+     <Setter Property="FontSize" Value="12"/>
+   </Style>
+   <Style Selector="TabItem:selected PathIcon.navIcon">
+     <Setter Property="Foreground" Value="{DynamicResource NavSelectedIconBrush}"/>
+   </Style>
+   <Style Selector="TabItem:selected TextBlock.navLabel">
+     <Setter Property="Foreground" Value="{DynamicResource NavSelectedTextBrush}"/>
+   </Style>
+ <Style Selector="Border.metric"><Setter Property="Background" Value="{DynamicResource MetricSurfaceBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource MetricBorderBrush}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="11"/></Style>
+ <Style Selector="TextBlock.micro"><Setter Property="Foreground" Value="{DynamicResource MicroTextBrush}"/><Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="Medium"/></Style>
+ <Style Selector="ComboBox">
+  <Setter Property="Background"><LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%"><GradientStop Color="{DynamicResource ComboGradientTopColor}" Offset="0"/><GradientStop Color="{DynamicResource ComboGradientBottomColor}" Offset="1"/></LinearGradientBrush></Setter>
+  <Setter Property="Foreground" Value="{DynamicResource ComboTextBrush}"/>
+  <Setter Property="BorderBrush" Value="{DynamicResource FieldBorderBrush}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="CornerRadius" Value="12"/>
+  <Setter Property="Padding" Value="12,7"/>
+  <Setter Property="MinHeight" Value="32"/>
+ </Style>
+ <Style Selector="ComboBox /template/ Border#Background"><Setter Property="BorderBrush" Value="{DynamicResource FieldBorderBrush}"/><Setter Property="CornerRadius" Value="12"/></Style>
+ <Style Selector="ComboBox:pointerover /template/ Border#Background"><Setter Property="Background" Value="{DynamicResource ComboHoverSurfaceBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource FocusBorderBrush}"/></Style>
+ <Style Selector="ComboBox /template/ Border#PopupBorder"><Setter Property="Background" Value="{DynamicResource PopupSurfaceBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource GaugeTrackBrush}"/><Setter Property="CornerRadius" Value="12"/><Setter Property="Padding" Value="4"/></Style>
+ <Style Selector="ComboBoxItem">
+ <Setter Property="Foreground" Value="{DynamicResource DropdownTextBrush}"/>
+ <Setter Property="FontSize" Value="13"/>
+ <Setter Property="MinHeight" Value="22"/>
+ <Setter Property="Padding" Value="12,2"/>
+ <Setter Property="FocusAdorner" Value="{x:Null}"/>
+ <Setter Property="Template">
+  <ControlTemplate>
+   <Border Name="OptionSurface" Background="{DynamicResource DropdownSurfaceBrush}" CornerRadius="8" Padding="0">
+    <Grid>
+     <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
+       ContentTemplate="{TemplateBinding ContentTemplate}" Margin="{TemplateBinding Padding}"
+       Background="Transparent" BorderBrush="Transparent" BorderThickness="0"
+       HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" VerticalAlignment="Center"/>
+     <Border Name="OptionMark" Width="2" Margin="4,5,0,5" CornerRadius="1" HorizontalAlignment="Left" Background="{DynamicResource SelectionAccentBrush}" IsHitTestVisible="False"/>
+    </Grid>
+   </Border>
+  </ControlTemplate>
+ </Setter>
+ </Style>
+ <Style Selector="ComboBoxItem /template/ Border#OptionMark"><Setter Property="Opacity" Value="0"/></Style>
+ <Style Selector="ComboBoxItem:selected /template/ Border#OptionMark"><Setter Property="Opacity" Value="1"/></Style>
+ <Style Selector="ComboBoxItem:pointerover /template/ Border#OptionSurface"><Setter Property="Background" Value="{DynamicResource DropdownHoverBrush}"/></Style>
+ <Style Selector="ComboBoxItem:selected /template/ Border#OptionSurface"><Setter Property="Background" Value="{DynamicResource DropdownSelectedSurfaceBrush}"/></Style>
+ <Style Selector="ComboBoxItem:selected:pointerover /template/ Border#OptionSurface"><Setter Property="Background" Value="{DynamicResource ControlBorderHoverBrush}"/></Style>
+ <Style Selector="ComboBoxItem:selected"><Setter Property="Foreground" Value="{DynamicResource DropdownSelectedTextBrush}"/></Style>
+ <Style Selector="ComboBoxItem /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/></Style>
+ <Style Selector="ComboBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/></Style>
+ <Style Selector="ComboBoxItem:pressed /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/></Style>
+ <Style Selector="ComboBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/></Style>
+ <Style Selector="ComboBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/></Style>
+ <Style Selector="ComboBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/></Style>
+ <Style Selector="Button.caption">
+   <Setter Property="Background" Value="Transparent"/>
+   <Setter Property="BorderBrush" Value="Transparent"/>
+   <Setter Property="Width" Value="40"/>
+   <Setter Property="MinHeight" Value="32"/>
+   <Setter Property="Padding" Value="0"/>
+   <Setter Property="Template">
+      <ControlTemplate><Border Name="CaptionSurface" Background="{TemplateBinding Background}" CornerRadius="8">
+       <ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border></ControlTemplate>
+   </Setter>
+ </Style>
+ <Style Selector="Button.caption:pointerover /template/ Border#CaptionSurface"><Setter Property="Background" Value="{DynamicResource SelectedOptionSurfaceBrush}"/></Style>
+ <Style Selector="Button.caption:pressed /template/ Border#CaptionSurface"><Setter Property="Background" Value="{DynamicResource ComboGradientBottomBrush}"/></Style>
+ <Style Selector="Button.close:pointerover /template/ Border#CaptionSurface"><Setter Property="Background" Value="{DynamicResource CloseHoverBrush}"/></Style>
+
+  <Style Selector="Ellipse.capacityTrack">
+    <Setter Property="Width" Value="64"/><Setter Property="Height" Value="64"/>
+    <Setter Property="Stroke" Value="{DynamicResource GaugeTrackBrush}"/><Setter Property="StrokeThickness" Value="5"/>
+  </Style>
+  <Style Selector="Path.capacityArc">
+    <Setter Property="Stroke" Value="{DynamicResource CapacityAccentBrush}"/><Setter Property="StrokeThickness" Value="5"/>
+  </Style>
+  <Style Selector="Border.capacitySegment">
+    <Setter Property="Height" Value="9"/><Setter Property="Margin" Value="1,0"/><Setter Property="CornerRadius" Value="1"/>
+    <Setter Property="Background" Value="{DynamicResource MutedSurfaceBrush}"/>
+  </Style>
+  <Style Selector="Border.capacitySegment.accent"><Setter Property="Background" Value="{DynamicResource CapacityAccentBrush}"/></Style>
+  <Style Selector="Border.capacitySegment.mid"><Setter Property="Background" Value="{DynamicResource CapacitySegmentMidBrush}"/></Style>
+  <Style Selector="Border.capacitySegment.muted"><Setter Property="Background" Value="{DynamicResource MutedIconBrush}"/></Style>
+</Styles>

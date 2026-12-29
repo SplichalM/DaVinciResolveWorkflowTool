@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AssemblyName>DaVinciResolveWorkflowTool</AssemblyName>
+    <AssemblyTitle>DaVinci Resolve Workflow Tool</AssemblyTitle>
+    <Product>DaVinci Resolve Workflow Tool</Product>
+    <ApplicationIcon>Assets\Icons\WorkflowTool.ico</ApplicationIcon>
+    <RootNamespace>DaVinciResolveWorkflowTool</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.0.4" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.0.4" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.0.4" />
+    <AvaloniaResource Include="Assets\Fonts\*.ttf" />
+    <AvaloniaResource Include="Assets\Icons\*" />
+  </ItemGroup>
+</Project>
