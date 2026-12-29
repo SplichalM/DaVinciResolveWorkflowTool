@@ -75,7 +75,7 @@
           <Grid Grid.RowSpan="3" IsVisible="{Binding !HasSelection}" RowDefinitions="*,Auto" RowSpacing="14">
             <Viewbox MaxWidth="246" MaxHeight="246" Stretch="Uniform">
               <Grid Width="200" Height="200">
-                <Ellipse Margin="1" StrokeThickness="34" Stroke="{DynamicResource GaugeTrackBrush}"/>
+                <Ellipse Margin="1" StrokeThickness="34" Stroke="{DynamicResource PanelSurfaceBrush}"/>
                 <Path Data="{Binding Capacity.UsedArc}" StrokeThickness="34" Stroke="{DynamicResource CapacityAccentBrush}"/>
                 <Path Data="{Binding Capacity.OtherUsedArc}" StrokeThickness="34" Stroke="{DynamicResource CapacityOtherUsedBrush}"/>
                 <TextBlock Text="{Binding Capacity.Percent}" FontSize="36" FontWeight="SemiBold"
