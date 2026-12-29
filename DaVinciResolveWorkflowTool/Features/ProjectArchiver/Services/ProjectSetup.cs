@@ -84,7 +84,7 @@ internal static class ProjectSetup
             {
                 if (seenOutput) throw new InvalidDataException();
                 seenOutput = true;
-                if (size != 196 || BinaryPrimitives.ReadUInt32BigEndian(value) != 5) continue;
+                if (size != 196 || BinaryPrimitives.ReadUInt64BigEndian(value) != 5) continue;
                 uint bits = BinaryPrimitives.ReadUInt32BigEndian(value[60..]);
                 if (bits is 8 or 10) depth = (int)bits;
             }

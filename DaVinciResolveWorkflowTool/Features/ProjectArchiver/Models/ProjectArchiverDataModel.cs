@@ -83,6 +83,6 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
     public int? MonitoringBits { get; init; }
     public string CreatedLabel => "Created   " + (Created?.ToString("g") ?? "Unavailable");
     public string MonitoringLabel => MonitoringBits is int bits
-        ? $"{bits} bit · Video Monitoring" : "Video Monitoring bit depth unavailable";
+        ? $"{bits} bit" : "Bit depth unavailable";
     public string ModifiedLabel => "Last modified   " + (Modified?.ToLocalTime().ToString("g") ?? "Unavailable");
 }

@@ -345,36 +345,52 @@ public sealed class ProjectCatalogTests
     }
 
     [TestMethod]
-    [DataRow(8)]
-    [DataRow(10)]
-    [DataRow(12)]
-    public void ReadsOnlyVerifiedMonitoringDepthsAndLocalCreationTime(int bits)
+    [DataRow(45, 10, 3840, 1920)]
+    [DataRow(45, 8, 3840, 1606)]
+    [DataRow(109, 10, 1920, 1080)]
+    [DataRow(45, 12, 3840, 1920)]
+    public void ReadsOnlyVerifiedMonitoringDepthsAndLocalCreationTime(int format, int bits, int width, int height)
     {
         var output = new byte[196];
-        output[3] = 5;
+        output[7] = 5;
+        output[15] = (byte)format;
         output[63] = (byte)bits;
+        BinaryPrimitives.WriteUInt16BigEndian(output.AsSpan(94), (ushort)width);
+        BinaryPrimitives.WriteUInt16BigEndian(output.AsSpan(102), (ushort)height);
+        output[122] = 0x80;
+        output[123] = 0x3f;
+        output.AsSpan(128, 4).Fill(0xff);
+        output[139] = 1;
+        output[146] = 0x02;
+        output[147] = 0x21;
+        output[191] = output[195] = 0x3f;
         var project = ReadSetup(SetupBlob([8, 1, 0xea, 7, 20, .. "Feb 29 2024 13:04:05"u8,
             0xda, 14, 0xc4, 1, .. output]));
         Assert.AreEqual(new DateTime(2024, 2, 29, 13, 4, 5), project.Created);
         Assert.AreEqual(DateTimeKind.Unspecified, project.Created?.Kind);
         Assert.AreEqual(bits == 12 ? null : (int?)bits, project.MonitoringBits);
+        Assert.AreEqual(bits == 12 ? "Bit depth unavailable" : $"{bits} bit", project.MonitoringLabel);
     }
 
     [TestMethod]
     [DataRow("corrupt")]
     [DataRow("length")]
     [DataRow("version")]
+    [DataRow("wrongOffset")]
+    [DataRow("badPrefix")]
     [DataRow("truncated")]
     [DataRow("oversized")]
     [DataRow("unknown")]
     public void InvalidSetupLeavesProjectAvailable(string scenario)
     {
         var output = new byte[196];
-        output[3] = 6;
+        output[3] = scenario == "wrongOffset" ? (byte)5 : (byte)0;
+        if (scenario == "badPrefix") output[0] = 1;
+        output[7] = scenario switch { "version" => 6, "wrongOffset" => 0, _ => (byte)5 };
         output[63] = 10;
         var blob = scenario switch
         {
-            "version" => SetupBlob([0xea, 7, 20, .. "Feb 30 2024 13:04:05"u8, 0xda, 14, 0xc4, 1, .. output]),
+            "version" or "wrongOffset" or "badPrefix" => SetupBlob([0xea, 7, 20, .. "Feb 30 2024 13:04:05"u8, 0xda, 14, 0xc4, 1, .. output]),
             "oversized" => SetupBlob(new byte[1024 * 1024 + 1]),
             "truncated" => SetupBlob([0xea, 7, 20, 1]),
             _ => SetupBlob([0xea, 7, 20, .. "Feb 29 2024 13:04:05"u8])
