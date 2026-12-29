@@ -1,0 +1,27 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+
+namespace DaVinciResolveWorkflowTool.ViewModels;
+
+public sealed class ShellViewModel : INotifyPropertyChanged
+{
+    private int selectedIndex;
+    public ProjectStarterViewModel ProjectStarter { get; } = new();
+    public ProjectArchiverViewModel ProjectArchiver { get; } = new();
+    public SettingsViewModel Settings { get; } = new();
+
+    public int SelectedIndex
+    {
+        get => selectedIndex;
+        set
+        {
+            if (value is < 0 or > 2 || value == selectedIndex) return;
+            selectedIndex = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}

@@ -1,0 +1,9 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <StreamGeometry x:Key="ProjectStarterIcon">M2,7 L20,2 21,5 3,10 Z M3,11 H21 V22 H3 Z M5,13 V20 H19 V13 Z M6,3 L8,2 10,5 8,6 Z M13,1 L15,0 17,3 15,4 Z</StreamGeometry>
+  <StreamGeometry x:Key="ProjectArchiverIcon">M3,6 H21 L23,10 H1 Z M2,11 H22 V22 H2 Z M4,13 V20 H20 V13 Z M9,14 H15 V16 H9 Z</StreamGeometry>
+  <StreamGeometry x:Key="SettingsIcon">M9,0 H15 L16,4 L19,3 L22,6 L20,9 L24,10 V14 L20,15 L22,18 L19,21 L16,20 L15,24 H9 L8,20 L5,21 L2,18 L4,15 L0,14 V10 L4,9 L2,6 L5,3 L8,4 Z M12,7 A5,5 0 1 0 12,17 A5,5 0 1 0 12,7 Z</StreamGeometry>
+  <StreamGeometry x:Key="PrototypeIcon01">M2,11 H22 V13 H2 Z</StreamGeometry>
+  <StreamGeometry x:Key="PrototypeIcon02">M3,3 H21 V21 H3 Z M5,5 V19 H19 V5 Z</StreamGeometry>
+  <StreamGeometry x:Key="PrototypeIcon03">M5,3 L12,10 L19,3 L21,5 L14,12 L21,19 L19,21 L12,14 L5,21 L3,19 L10,12 L3,5 Z</StreamGeometry>
+  <StreamGeometry x:Key="PrototypeIcon04">M2,4 H22 V20 H2 Z M4,6 V18 H20 V6 Z M6,15 L10,10 L13,13 L15,11 L19,16 H6 Z</StreamGeometry>
+</ResourceDictionary>
