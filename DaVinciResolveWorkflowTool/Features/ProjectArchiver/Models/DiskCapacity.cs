@@ -7,6 +7,10 @@ public sealed record DiskCapacity(long Total, long Free, long Projects, bool Pen
 {
     public static DiskCapacity Loading => new(0, 0, 0, true, false);
     public static DiskCapacity Unavailable => new(0, 0, 0, false, true);
+    public string? VolumeName { get; init; }
+    public string Heading => Ready && !string.IsNullOrWhiteSpace(VolumeName)
+        ? $"Projects Disk Usage: {VolumeName}" : "Projects Disk Usage";
+
     public bool Ready => Total > 0 && Free >= 0 && Free <= Total;
     private long Used => Total - Free;
     public double UsedShare => Ready ? (double)Used / Total : 0;

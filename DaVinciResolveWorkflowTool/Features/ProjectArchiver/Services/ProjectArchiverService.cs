@@ -19,14 +19,21 @@ public sealed class ProjectArchiverService
             throw new ArgumentException("Select both folders.");
         library = Path.GetFullPath(library);
         work = Path.GetFullPath(work);
-        ProjectSnapshot.CheckPath(library);
-        ProjectSnapshot.CheckPath(work);
+        if (!Directory.Exists(library) || !Directory.Exists(work)) return ([], 1);
+        try
+        {
+            ProjectSnapshot.CheckPath(library);
+            ProjectSnapshot.CheckPath(work);
+        }
+        catch (Exception e) when (IsFileError(e)) { return ([], 1); }
         var temp = Path.GetRelativePath(library, Path.GetTempPath());
         if (!Path.IsPathRooted(temp) && temp != ".." &&
             !temp.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             throw new IOException("Temporary files would be inside the library.");
         var users = Path.Combine(library, "Users");
-        ProjectSnapshot.CheckPath(users);
+        if (!Directory.Exists(users)) return ([], 1);
+        try { ProjectSnapshot.CheckPath(users); }
+        catch (Exception e) when (IsFileError(e)) { return ([], 1); }
         var projects = new List<Project>();
         int warnings = 0;
         var pending = new Stack<string>();

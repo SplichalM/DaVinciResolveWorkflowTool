@@ -456,4 +456,43 @@ public sealed class ProjectCatalogTests
         await model.RefreshAsync();
         Assert.AreEqual("—", model.Capacity.ProjectsText);
     }
+
+    [TestMethod]
+    public void DiskHeadingUsesOnlyTheResolvedVolume()
+    {
+        var capacity = new DiskCapacity(100, 25, 20, false, false);
+        foreach (var volume in new[] { "D:", "E:", "/", "/Volumes/Media" })
+            Assert.AreEqual($"Projects Disk Usage: {volume}", (capacity with { VolumeName = volume }).Heading);
+        Assert.AreEqual("Projects Disk Usage", DiskCapacity.Loading.Heading);
+        Assert.AreEqual("Projects Disk Usage", ProjectVolume.Read(Path.Combine(Work, "missing")).Capacity.Heading);
+        Assert.AreEqual("Projects Disk Usage", (DiskCapacity.Unavailable with { VolumeName = "D:" }).Heading);
+    }
+    [TestMethod]
+    public async Task RefreshHandlesMissingAndRestoredWorkingFolders()
+    {
+        Fixture("Edit", Clip);
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        { ProjectFolder = Work, ResolveProjectFilesFolder = Library };
+        var model = new ProjectArchiverViewModel(settings);
+        await model.RefreshAsync();
+        Assert.HasCount(1, model.Projects);
+        settings.ProjectFolder = Path.Combine(temp.FullName, "missing");
+        await model.RefreshAsync();
+        Assert.IsEmpty(model.Projects);
+        Assert.IsTrue(model.Capacity.Incomplete);
+        Assert.IsFalse(model.Capacity.Ready);
+        settings.ProjectFolder = "relative";
+        await model.RefreshAsync();
+        Assert.IsEmpty(model.Projects);
+        Assert.IsFalse(model.Capacity.Ready);
+        settings.ProjectFolder = Work;
+        await model.RefreshAsync();
+        Assert.HasCount(1, model.Projects);
+        Directory.Delete(Root, true);
+        Directory.Delete(Work);
+        await model.RefreshAsync();
+        Assert.IsEmpty(model.Projects);
+        Assert.IsTrue(model.Capacity.Incomplete);
+    }
 }

@@ -72,8 +72,10 @@
       </Border>
       <Border Grid.Column="1" Classes="panel">
         <Grid RowDefinitions="Auto,*,Auto">
-          <Grid Grid.RowSpan="3" IsVisible="{Binding !HasSelection}" RowDefinitions="*,Auto" RowSpacing="14">
-            <Viewbox MaxWidth="246" MaxHeight="246" Stretch="Uniform">
+          <Grid Grid.RowSpan="3" IsVisible="{Binding !HasSelection}" RowDefinitions="14,*,Auto">
+            <TextBlock Classes="muted" Text="{Binding Capacity.Heading}" TextTrimming="CharacterEllipsis"
+                       ToolTip.Tip="{Binding Capacity.Heading}" VerticalAlignment="Center" Margin="0,-5,0,0"/>
+            <Viewbox Grid.Row="1" MaxWidth="246" MaxHeight="246" Stretch="Uniform">
               <Grid Width="200" Height="200">
                 <Ellipse Margin="1" StrokeThickness="34" Stroke="{DynamicResource PanelSurfaceBrush}"/>
                 <Path Data="{Binding Capacity.UsedArc}" StrokeThickness="34" Stroke="{DynamicResource CapacityAccentBrush}"/>
@@ -82,7 +84,7 @@
                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
               </Grid>
             </Viewbox>
-            <Grid RowDefinitions="Auto,Auto,Auto,Auto" Grid.Row="1" ColumnDefinitions="Auto,*" RowSpacing="7" ColumnSpacing="8">
+            <Grid RowDefinitions="Auto,Auto,Auto,Auto" Grid.Row="2" ColumnDefinitions="Auto,*" RowSpacing="7" ColumnSpacing="8">
               <TextBlock Grid.Row="0" Classes="muted" Text="Total capacity" VerticalAlignment="Center"/>
               <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Capacity.TotalText}" TextAlignment="Right" TextWrapping="Wrap"/>
               <TextBlock Grid.Row="1" Classes="muted" Text="Used" VerticalAlignment="Center"/>
