@@ -1,5 +1,118 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
 namespace DaVinciResolveWorkflowTool.Infrastructure.ResolveAdapter;
 
-public sealed class ResolveAdapter
+internal sealed record ResolveSnapshot(string[] Media, string[] Proxies, Dictionary<string, string>? ProxyLinks = null);
+internal interface IArchiveResolve
 {
+    Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token);
+    Task RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
+        string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
+        bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token);
+    Task RemoveAsync(string name, string id, CancellationToken token);
+}
+
+public sealed class ResolveAdapter : IArchiveResolve
+{
+    private sealed record Response(bool Success, string? Error, string[]? Media, string[]? Proxies, Dictionary<string, string>? ProxyLinks);
+    async Task<ResolveSnapshot> IArchiveResolve.SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
+    {
+        var result = await RunAsync(new { Action = "snapshot", SourceName = name, Id = id, Snapshot = snapshot }, token);
+        return new(result.Media ?? throw new IOException("Resolve did not list media."), result.Proxies ?? [], result.ProxyLinks);
+    }
+    async Task IArchiveResolve.RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
+        string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
+        bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token)
+    {
+        await RunAsync(new { Action = "relink", SourceName = name, Id = id, ResolveName = resolveName, Snapshot = snapshot,
+            Output = output, CacheFolder = cache, ProxyFolder = proxy, GalleryFolder = gallery, Media = media,
+            Proxies = proxies, IncludeProxy = includeProxy, ProxyLinks = proxyLinks ?? new Dictionary<string, string>() }, token);
+    }
+    async Task IArchiveResolve.RemoveAsync(string name, string id, CancellationToken token) =>
+        await RunAsync(new { Action = "remove", SourceName = name, Id = id }, token);
+
+    private static string WindowsScriptLibrary()
+    {
+        const string relative = @"Program Files\Blackmagic Design\DaVinci Resolve\fusionscript.dll";
+        var standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Blackmagic Design", "DaVinci Resolve", "fusionscript.dll");
+        foreach (var process in Process.GetProcessesByName("Resolve"))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (process.MainModule?.FileName is string executable &&
+                        Path.GetDirectoryName(executable) is string directory &&
+                        File.Exists(Path.Combine(directory, "fusionscript.dll")))
+                        return Path.Combine(directory, "fusionscript.dll");
+                }
+                catch (System.ComponentModel.Win32Exception) { }
+                catch (InvalidOperationException) { }
+            }
+        }
+        if (File.Exists(standard)) return standard;
+        return DriveInfo.GetDrives().Where(d => d.IsReady).Select(d => Path.Combine(d.RootDirectory.FullName, relative))
+            .FirstOrDefault(File.Exists) ?? standard;
+    }
+
+    private static async Task<Response> RunAsync(object request, CancellationToken token)
+    {
+        var script = Path.Combine(AppContext.BaseDirectory, "ResolveArchive.py");
+        if (!File.Exists(script)) throw new IOException("Resolve integration script is missing.");
+        var python = Environment.GetEnvironmentVariable("DAVINCI_RESOLVE_PYTHON");
+        var info = new ProcessStartInfo(python ?? (OperatingSystem.IsWindows() ? "py" : "python3"))
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+            RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8, StandardInputEncoding = new UTF8Encoding(false)
+        };
+        if (python == null && OperatingSystem.IsWindows()) info.ArgumentList.Add("-3");
+        info.ArgumentList.Add(script);
+        var api = Environment.GetEnvironmentVariable("RESOLVE_SCRIPT_API") ?? (OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "Blackmagic Design", "DaVinci Resolve", "Support", "Developer", "Scripting")
+            : OperatingSystem.IsMacOS() ? "/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting"
+            : "/opt/resolve/Developer/Scripting");
+        var library = Environment.GetEnvironmentVariable("RESOLVE_SCRIPT_LIB") ?? (OperatingSystem.IsWindows()
+            ? WindowsScriptLibrary()
+            : OperatingSystem.IsMacOS() ? "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/Fusion/fusionscript.so"
+            : "/opt/resolve/libs/Fusion/fusionscript.so");
+        info.Environment["RESOLVE_SCRIPT_API"] = api;
+        info.Environment["RESOLVE_SCRIPT_LIB"] = library;
+        info.Environment["PYTHONPATH"] = Path.Combine(api, "Modules") + Path.PathSeparator + (Environment.GetEnvironmentVariable("PYTHONPATH") ?? "");
+        info.Environment["PYTHONIOENCODING"] = "utf-8";
+        using var process = Process.Start(info) ?? throw new IOException("Python could not start.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromMinutes(15));
+        try
+        {
+            var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
+            process.StandardInput.Close();
+            await process.WaitForExitAsync(timeout.Token);
+            var output = await stdout;
+            var error = await stderr;
+            var line = output.Split('\n').LastOrDefault(s => s.StartsWith("ARCHIVE_RESULT:", StringComparison.Ordinal));
+            if (line == null) throw new IOException("Resolve scripting failed: " + error.Trim());
+            var response = JsonSerializer.Deserialize<Response>(line["ARCHIVE_RESULT:".Length..].Trim());
+            if (response?.Success != true) throw new IOException(response?.Error ?? "Invalid Resolve response.");
+            return response;
+        }
+        catch (OperationCanceledException)
+        {
+            // Killing the local script cannot guarantee cancellation of an already-started Resolve operation.
+            // Archive execution will not remove source data unless all prior stages returned success.
+            if (!process.HasExited) { process.Kill(true); await process.WaitForExitAsync(); }
+            throw;
+        }
+    }
 }

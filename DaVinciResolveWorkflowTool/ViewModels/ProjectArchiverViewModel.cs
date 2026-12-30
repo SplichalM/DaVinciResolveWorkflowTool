@@ -70,7 +70,52 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public bool ShowTransferSettings => ShowArchiveSettings || ShowRestoreSettings;
     public string TransferSettingsTitle => ShowRestoreSettings ? "Restore Settings" : "Archive settings";
     public string TransferActionLabel => ShowRestoreSettings ? "Restore Project" : "Archive Project";
-    public string TransferActionHint => ShowRestoreSettings ? "Restoring is not implemented yet" : "Archiving is not implemented yet";
+    public string TransferActionHint => ShowRestoreSettings ? "Restoring is not implemented yet" : "Create and verify an archive of the selected project.";
+    private CancellationTokenSource? archiveExecution;
+    public bool ArchiveRunning => archiveExecution != null;
+    public bool CanArchive => ShowArchiveSettings && !ArchiveRunning && settings != null && selected?.Roots.Length == 1;
+    public string ArchiveProgress { get; private set; } = "";
+    public bool ShowArchiveProgress => ArchiveProgress.Length != 0;
+    private void SetArchiveProgress(string message)
+    {
+        ArchiveProgress = message;
+        NotifyValues(nameof(ArchiveProgress), nameof(ShowArchiveProgress), nameof(ArchiveRunning), nameof(CanArchive));
+    }
+    public void CancelArchive() => archiveExecution?.Cancel();
+    public async Task ArchiveProjectAsync()
+    {
+        if (!CanArchive || selected == null || settings == null) return;
+        var project = selected;
+        var options = new ArchiveOptions(PlannedArchiveName, RequestedName ?? (MatchNamesActive ? PlannedArchiveName : project.Name),
+            IncludeProxy, IncludeCache, IncludeOptimized, MoveArchive);
+        var work = settings.ProjectFolder;
+        var destination = settings.ArchiveFolder;
+        var library = settings.ResolveProjectFilesFolder;
+        using var request = new CancellationTokenSource();
+        archiveExecution = request;
+        SetArchiveProgress("Preparing archive…");
+        var progress = new Progress<string>(message => { if (ReferenceEquals(archiveExecution, request)) SetArchiveProgress(message); });
+        string? outcomeMessage = null;
+        try
+        {
+            var result = await Task.Run(() => new ArchiveExecution(new Infrastructure.ResolveAdapter.ResolveAdapter())
+                .ExecuteAsync(project, work, destination, library, options, ((IProgress<string>)progress).Report, request.Token));
+            outcomeMessage = result.Warning ?? (result.SourceRemoved ? "Archive verified. Original moved." : "Archive verified. Original retained.");
+            ClosePanel();
+            DisposeUncachedVisible();
+            Projects = [];
+            ClearCache(true);
+            ClearCache(false);
+            await RefreshAsync();
+        }
+        catch (OperationCanceledException) { outcomeMessage = "Archive cancelled. Original retained."; }
+        catch (Exception ex) { outcomeMessage = "Archive failed: " + ex.Message; }
+        finally
+        {
+            archiveExecution = null;
+            SetArchiveProgress(outcomeMessage ?? "Archive stopped.");
+        }
+    }
     public bool MoveArchive { get; private set; }
     public string ArchiveModeLabel => MoveArchive ? "Move" : "Copy";
     public void ToggleArchiveMode()
@@ -116,7 +161,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         PropertyChanged?.Invoke(this, new(nameof(HasSelection)));
         PropertyChanged?.Invoke(this, new(nameof(ShowDetails)));
         NotifyValues(nameof(ShowArchiveSettings), nameof(ShowRestoreSettings), nameof(ShowTransferSettings),
-            nameof(TransferSettingsTitle), nameof(TransferActionLabel), nameof(TransferActionHint));
+            nameof(TransferSettingsTitle), nameof(TransferActionLabel), nameof(TransferActionHint), nameof(CanArchive));
         NotifySettings();
         if (ShowTransferSettings)
         {
@@ -310,6 +355,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public void Dispose()
     {
         Cancel();
+        CancelArchive();
         ClosePanel();
         inventoryCache.Clear();
         DisposeUncachedVisible();

@@ -67,7 +67,13 @@
       </ComboBox>
       <Button Grid.Column="2" Content="Refresh" Click="RefreshClicked"/>
     </Grid>
-    <TextBlock Grid.Row="1" Text="{Binding Status}" TextWrapping="Wrap"/>
+    <StackPanel Grid.Row="1" Spacing="6">
+      <TextBlock Text="{Binding Status}" TextWrapping="Wrap"/>
+      <Grid IsVisible="{Binding ShowArchiveProgress}" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+        <TextBlock Text="{Binding ArchiveProgress}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+        <Button Grid.Column="1" Content="Cancel" IsVisible="{Binding ArchiveRunning}" Click="CancelArchiveClicked"/>
+      </Grid>
+    </StackPanel>
     <Grid Grid.Row="2" ColumnSpacing="12">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="2*"/>
@@ -195,7 +201,7 @@
                 <TextBlock Name="ArchiveTotalSize" Text="{Binding ArchiveTotalDisplay}" FontSize="26" ToolTip.Tip="{Binding ArchiveTotalHint}"/>
               </Viewbox>
               <Button Name="ArchiveModeToggle" Grid.Column="1" IsVisible="{Binding ShowArchiveSettings}" Content="{Binding ArchiveModeLabel}" Classes.active="{Binding MoveArchive}" Click="ArchiveModeClicked" Width="60" Padding="8,5" ToolTip.Tip="Copy keeps the original; Move removes it only after successful verification."/>
-            <Button Name="ArchiveAction" Grid.Column="2" Classes="primary archiveAction" Content="{Binding TransferActionLabel}" IsEnabled="False" ToolTip.Tip="{Binding TransferActionHint}"/>
+            <Button Name="ArchiveAction" Grid.Column="2" Classes="primary archiveAction" Content="{Binding TransferActionLabel}" IsEnabled="{Binding CanArchive}" Click="ArchiveClicked" ToolTip.Tip="{Binding TransferActionHint}"/>
             </Grid>
           </StackPanel>
           <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">

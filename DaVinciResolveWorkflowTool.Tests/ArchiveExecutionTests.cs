@@ -1,0 +1,167 @@
+using System.IO.Compression;
+using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
+using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
+using DaVinciResolveWorkflowTool.Infrastructure.ResolveAdapter;
+
+namespace DaVinciResolveWorkflowTool.Tests;
+
+[TestClass]
+public sealed class ArchiveExecutionTests
+{
+    private sealed class Fixture : IDisposable
+    {
+        private readonly DirectoryInfo temp = Directory.CreateTempSubdirectory("archive-test-");
+        public string Work => Path.Combine(temp.FullName, "work");
+        public string Archive => Path.Combine(temp.FullName, "archive");
+        public string Root => Path.Combine(Work, "source");
+        public string External => Path.Combine(temp.FullName, "external", "other.mov");
+        public string Media => Path.Combine(Root, "Materials", "main.mov");
+        public string Proxy => Path.Combine(Root, "Proxy Media", "main.mov");
+        public string Cache => Path.Combine(Root, "CacheClip", "render.cache");
+        public string Optimized => Path.Combine(Root, "CacheClip", "OptimizedMedia", "optim.cache");
+        public Fixture()
+        {
+            Directory.CreateDirectory(Archive);
+            Put(Media, "main"); Put(External, "external"); Put(Proxy, "proxy"); Put(Cache, "cache"); Put(Optimized, "optimized");
+            Put(Path.Combine(Root, "Documents", "contract.txt"), "contract");
+            Directory.CreateDirectory(Path.Combine(Root, "Empty"));
+        }
+        public ProjectArchiverDataModel Project => new("Original project", "ID", [Root], 2, 1, 1, null)
+        { MediaPoolPaths = [Media, External], MediaPoolComplete = true };
+        public void Dispose() => temp.Delete(true);
+        public static void Put(string path, string value)
+        { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, value); }
+    }
+
+    private sealed class FakeResolve(Fixture f) : IArchiveResolve
+    {
+        public bool FailRelink, FailRemove, AlterTarget, AlterSource;
+        public bool Removed;
+        public string? ExportedName;
+        public Dictionary<string, string>? Linked;
+        public Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
+        { Drp(snapshot); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy])); }
+        public Task RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
+            string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
+            bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token)
+        {
+            if (FailRelink) throw new IOException("Relink failed");
+            Assert.IsTrue(media.Values.All(File.Exists));
+            Assert.HasCount(includeProxy ? 1 : 0, proxies);
+            ExportedName = resolveName;
+            Linked = media;
+            if (AlterTarget) File.WriteAllText(media[f.Media], "altered");
+            if (AlterSource) Fixture.Put(Path.Combine(f.Root, "Documents", "new.txt"), "new file");
+            Drp(output);
+            return Task.CompletedTask;
+        }
+        public Task RemoveAsync(string name, string id, CancellationToken token)
+        {
+            Assert.IsTrue(Directory.Exists(f.Root));
+            Assert.IsTrue(File.Exists(Path.Combine(f.Archive, "Moved", "project.drp")));
+            Assert.IsTrue(File.Exists(Path.Combine(f.Archive, "Moved", ".archive-checksums.json")));
+            if (FailRemove) throw new IOException("Remove failed");
+            Removed = true;
+            return Task.CompletedTask;
+        }
+        private static void Drp(string path)
+        {
+            using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+            using var entry = new StreamWriter(zip.CreateEntry("project.xml").Open());
+            entry.Write("<SM_Project><ProjectName>Test</ProjectName></SM_Project>");
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false, false, false)]
+    [DataRow(true, false, false)]
+    [DataRow(false, true, false)]
+    [DataRow(false, false, true)]
+    [DataRow(true, true, false)]
+    [DataRow(true, false, true)]
+    [DataRow(false, true, true)]
+    [DataRow(true, true, true)]
+    public async Task CopyPreservesTreeAndSelectedMedia(bool proxy, bool cache, bool optimized)
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("New folder", "Renamed project", proxy, cache, optimized, false), null, default, false);
+        Assert.IsTrue(Directory.Exists(f.Root));
+        Assert.IsFalse(result.SourceRemoved);
+        Assert.IsFalse(resolve.Removed);
+        Assert.AreEqual("Renamed project", resolve.ExportedName);
+        Assert.AreEqual("main", File.ReadAllText(Path.Combine(result.Folder, "Materials", "main.mov")));
+        Assert.AreEqual("contract", File.ReadAllText(Path.Combine(result.Folder, "Documents", "contract.txt")));
+        Assert.IsTrue(Directory.Exists(Path.Combine(result.Folder, "Empty")));
+        Assert.AreEqual("external", File.ReadAllText(resolve.Linked![f.External]));
+        Assert.AreEqual(proxy, File.Exists(Path.Combine(result.Folder, "Proxy Media", "main.mov")));
+        Assert.AreEqual(cache, File.Exists(Path.Combine(result.Folder, "CacheClip", "render.cache")));
+        Assert.AreEqual(optimized, File.Exists(Path.Combine(result.Folder, "CacheClip", "OptimizedMedia", "optim.cache")));
+        Assert.IsTrue(File.Exists(Path.Combine(result.Folder, "project.drp")));
+        Assert.IsTrue(File.Exists(Path.Combine(result.Folder, ".archive-checksums.json")));
+        Assert.IsFalse(File.Exists(Path.Combine(result.Folder, ArchiveExecution.IncompleteMarker)));
+    }
+
+    [TestMethod]
+    public async Task ExistingProjectFileIsPreserved()
+    {
+        using var f = new Fixture();
+        Fixture.Put(Path.Combine(f.Root, "project.drp"), "manual backup");
+        var result = await new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Copy", "Original project", false, false, false, false), null, default, false);
+        Assert.AreEqual("manual backup", File.ReadAllText(Path.Combine(result.Folder, "project.drp")));
+        Assert.IsTrue(File.Exists(Path.Combine(result.Folder, "project-archive-1.drp")));
+        Assert.AreEqual("Test", ArchivedProjects.Scan(f.Archive).Projects.Single().ArchivedResolveName);
+    }
+
+    [TestMethod]
+    public async Task MoveDeletesOnlyOriginalFolderAfterVerification()
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, true), null, default, false);
+        Assert.IsTrue(result.SourceRemoved, result.Warning);
+        Assert.IsTrue(resolve.Removed);
+        Assert.IsFalse(Directory.Exists(f.Root));
+        Assert.IsTrue(File.Exists(f.External));
+        Assert.IsTrue(File.Exists(Path.Combine(result.Folder, "Materials", "main.mov")));
+    }
+
+    [TestMethod]
+    [DataRow("relink")]
+    [DataRow("hash")]
+    [DataRow("remove")]
+    [DataRow("changed")]
+    [DataRow("missing")]
+    [DataRow("shared")]
+    [DataRow("collision")]
+    public async Task FailureNeverRemovesSource(string failure)
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f)
+        {
+            FailRelink = failure == "relink", AlterTarget = failure == "hash",
+            FailRemove = failure == "remove", AlterSource = failure == "changed"
+        };
+        var project = failure == "shared" ? f.Project with { Shared = true } : f.Project;
+        if (failure == "missing") File.Delete(f.External);
+        if (failure == "collision") Fixture.Put(Path.Combine(f.Archive, "Moved", "untouched"), "original");
+        try
+        {
+            var result = await new ArchiveExecution(resolve).ExecuteAsync(project, f.Work, f.Archive, "",
+                new("Moved", "Original project", false, false, false, true), null, default, false);
+            Assert.IsFalse(result.SourceRemoved);
+            Assert.IsNotNull(result.Warning);
+        }
+        catch (IOException) { }
+        Assert.IsFalse(resolve.Removed);
+        Assert.IsTrue(File.Exists(f.Media));
+        Assert.AreEqual("main", File.ReadAllText(f.Media));
+        if (failure == "collision")
+            Assert.AreEqual("original", File.ReadAllText(Path.Combine(f.Archive, "Moved", "untouched")));
+        if (failure is "relink" or "hash")
+            Assert.IsEmpty(ArchivedProjects.Scan(f.Archive).Projects);
+    }
+}

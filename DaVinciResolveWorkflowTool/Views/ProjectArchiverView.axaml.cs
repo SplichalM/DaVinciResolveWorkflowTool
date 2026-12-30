@@ -63,6 +63,40 @@ public partial class ProjectArchiverView : UserControl
     private void OptimizedInfoClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.OptimizedInfo = !model.OptimizedInfo; }
 
+    private void CancelArchiveClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.CancelArchive(); }
+
+    private async void ArchiveClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (DataContext is not ViewModels.ProjectArchiverViewModel model || !model.CanArchive) return;
+        if (model.MoveArchive)
+        {
+            if (TopLevel.GetTopLevel(this) is not Window parent) return;
+            var selected = model.SelectedProject;
+            var dialog = new Window
+            {
+                Title = "Confirm Move",
+                Width = 430,
+                SizeToContent = SizeToContent.Height,
+                CanResize = false,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner
+            };
+            var cancel = new Button { Content = "Cancel", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
+            var confirm = new Button { Content = "Move Project", Classes = { "primary" } };
+            var message = new TextBlock { Text = $"Move {model.PlannedArchiveName}? The original project and its working folder will be removed only after the archive has been verified. External source files are retained.", TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+            dialog.Content = new StackPanel
+            {
+                Margin = new Avalonia.Thickness(18), Spacing = 16,
+                Children = { message, new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal,
+                    HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right, Spacing = 8, Children = { cancel, confirm } } }
+            };
+            cancel.Click += (_, _) => dialog.Close(false);
+            confirm.Click += (_, _) => dialog.Close(true);
+            if (!await dialog.ShowDialog<bool>(parent) || !ReferenceEquals(selected, model.SelectedProject) || !model.MoveArchive) return;
+        }
+        await model.ArchiveProjectAsync();
+    }
+
     private void ArchiveModeClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.ToggleArchiveMode(); }
 

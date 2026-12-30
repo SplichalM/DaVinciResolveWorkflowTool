@@ -1,0 +1,255 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using Project = DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.ProjectArchiverDataModel;
+
+namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
+
+internal sealed record ArchiveOptions(string FolderName, string ResolveName, bool Proxy, bool Cache, bool Optimized, bool Move);
+internal sealed record ArchiveFile(string Source, string Relative, long Length, DateTime Written);
+internal sealed record ArchivePlan(string Source, string Destination, ArchiveFile[] Files, string[] Directories,
+    Dictionary<string, string> Media, Dictionary<string, string> Proxies, long Bytes, string CacheFolder, string ProxyFolder);
+
+internal static class ArchiveFileTransfer
+{
+    internal static readonly StringComparer Paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    internal static bool Inside(string root, string path)
+    {
+        var relative = Path.GetRelativePath(root, path);
+        return !Path.IsPathRooted(relative) && relative != ".." &&
+            !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
+    internal static void Check(string path)
+    {
+        ProjectSnapshot.CheckPath(path);
+        for (var dir = Directory.GetParent(path); dir != null; dir = dir.Parent)
+            ProjectSnapshot.CheckPath(dir.FullName);
+    }
+
+    internal static string Name(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name != name.Trim() ||
+            name.EndsWith('.') || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            name.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) >= 0 ||
+            name.StartsWith(".archive-", StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Invalid archive name.");
+        return name;
+    }
+
+    private static string Normalize(string name) => name.Replace(" ", "", StringComparison.Ordinal).ToUpperInvariant();
+    private static string ShortHash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
+    private static string[] Named(string root, params string[] names)
+    {
+        if (!Directory.Exists(root)) return [];
+        Check(root);
+        var wanted = names.Select(Normalize).ToHashSet();
+        return Directory.GetDirectories(root).Where(p => wanted.Contains(Normalize(Path.GetFileName(p)))).ToArray();
+    }
+    private static string? ExistingFolder(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) return null;
+        path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        try { Check(path); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+        if (!Directory.Exists(path)) throw new IOException("Working folder is not a directory.");
+        return path;
+    }
+    private static string ProjectChild(string folder, Project project)
+    {
+        var id = project.Id.Replace("-", "").Trim('{', '}');
+        return Directory.EnumerateDirectories(folder).FirstOrDefault(p =>
+            string.Equals(Path.GetFileName(p).Replace("-", "").Trim('{', '}'), id, StringComparison.OrdinalIgnoreCase)) ?? folder;
+    }
+
+    internal static ArchivePlan Build(Project project, string work, string archive, ArchiveOptions options,
+        IEnumerable<string> mediaPaths, IEnumerable<string> proxyPaths, CancellationToken token)
+    {
+        if (project.IsArchived || project.Roots.Length != 1) throw new IOException("Select a project with one verified working folder.");
+        if (!Path.IsPathFullyQualified(work) || !Path.IsPathFullyQualified(archive)) throw new IOException("Set both project folders first.");
+        work = Path.TrimEndingDirectorySeparator(Path.GetFullPath(work));
+        archive = Path.TrimEndingDirectorySeparator(Path.GetFullPath(archive));
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.Roots[0]));
+        if (!Paths.Equals(Path.GetDirectoryName(root), work) || Inside(root, archive) || Inside(archive, root))
+            throw new IOException("Source and archive folders must be separate project locations.");
+        Check(root); Check(archive);
+        if (!Directory.Exists(root) || !Directory.Exists(archive)) throw new IOException("Source or archive folder is missing.");
+        if (ProjectVolume.Read(root).HasNestedMount(root) || ProjectVolume.Read(archive).HasNestedMount(archive))
+            throw new IOException("Nested mounted volumes are not supported.");
+        var final = Path.Combine(archive, Name(options.FolderName));
+        if (Directory.Exists(final) || File.Exists(final)) throw new IOException("The destination already exists. Choose another name.");
+        var sources = new Dictionary<string, ArchiveFile>(Paths);
+        var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var media = new Dictionary<string, string>(Paths);
+        var proxies = new Dictionary<string, string>(Paths);
+        var omit = new HashSet<string>(Paths);
+        var optional = new List<(string Source, MediaKind Kind, string CategoryRoot)>();
+        var proxyRoot = ExistingFolder(project.OfflineProxyPath);
+        var cacheRoot = ExistingFolder(project.OfflineCachePath);
+        var proxyRoots = proxyRoot is null ? Named(root, "ProxyMedia", "Proxy Media") : [proxyRoot];
+        var cacheRoots = cacheRoot is null ? Named(root, "CacheClip", "CacheClips", "Cache Clip") : [cacheRoot];
+        var optimizedRoots = Named(root, "OptimizedMedia", "Optimized Media").ToList();
+        if (proxyRoots.Length > 1 || cacheRoots.Length > 1) throw new IOException("Multiple working folders match the same media type.");
+        var finalProxyFolder = proxyRoots.FirstOrDefault() is string prox && Inside(root, prox) ? Path.Combine(final, Path.GetRelativePath(root, prox)) : Path.Combine(final, "ProxyMedia");
+        var finalCacheFolder = cacheRoots.FirstOrDefault() is string cach && Inside(root, cach) ? Path.Combine(final, Path.GetRelativePath(root, cach)) : Path.Combine(final, "CacheClip");
+        foreach (var p in proxyRoots) { omit.Add(p); optional.Add((ProjectChild(p, project), MediaKind.Proxy, p)); }
+        foreach (var c in cacheRoots)
+        {
+            omit.Add(c); var child = ProjectChild(c, project);
+            optional.Add((child, MediaKind.RenderCache, c));
+            optimizedRoots.AddRange(Named(c, "OptimizedMedia", "Optimized Media"));
+            if (!Paths.Equals(child, c)) optimizedRoots.AddRange(Named(child, "OptimizedMedia", "Optimized Media"));
+        }
+        foreach (var o in optimizedRoots.Distinct(Paths)) { omit.Add(o); optional.Add((ProjectChild(o, project), MediaKind.Optimized, o)); }
+        if (omit.Any(p => Inside(p, root) || Inside(p, archive) || Inside(archive, p)))
+            throw new IOException("A configured working folder overlaps a project or archive root.");
+
+        void Add(string source, string relative)
+        {
+            token.ThrowIfCancellationRequested();
+            source = Path.GetFullPath(source);
+            Check(source);
+            if (sources.ContainsKey(source)) return;
+            if (Path.IsPathRooted(relative) || relative == "." || !Inside(final, Path.GetFullPath(Path.Combine(final, relative))))
+                throw new IOException("Unsafe archive file path.");
+            var file = new FileInfo(source);
+            if (!file.Exists || (file.Attributes & FileAttributes.Directory) != 0)
+                throw new IOException("A required file is missing: " + source);
+            if (!destinations.Add(relative) || directories.Contains(relative) ||
+                StringComparer.OrdinalIgnoreCase.Equals(relative, ".archive-incomplete") ||
+                StringComparer.OrdinalIgnoreCase.Equals(relative, ".archive-checksums.json"))
+                throw new IOException("Archive destination name conflict: " + relative);
+            sources.Add(source, new(source, relative, file.Length, file.LastWriteTimeUtc));
+        }
+
+        string External(string source, string category) => Path.Combine("External Media", category,
+            ShortHash(Path.GetDirectoryName(source) ?? source), Path.GetFileName(source));
+        void Walk(string folder, string relative, Func<string, bool> skip)
+        {
+            token.ThrowIfCancellationRequested();
+            Check(folder);
+            if (ProjectVolume.Read(folder).HasNestedMount(folder)) throw new IOException("Nested mounted volume.");
+            var pending = new Stack<(string Path, string Relative)>();
+            pending.Push((folder, relative));
+            while (pending.TryPop(out var dir))
+            {
+                token.ThrowIfCancellationRequested();
+                if (skip(dir.Path)) continue;
+                if (dir.Relative != ".")
+                {
+                    if (destinations.Contains(dir.Relative)) throw new IOException("Archive directory conflict.");
+                    directories.Add(dir.Relative);
+                }
+                foreach (var child in new DirectoryInfo(dir.Path).EnumerateFileSystemInfos())
+                {
+                    token.ThrowIfCancellationRequested();
+                    if ((child.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Linked entry: " + child.FullName);
+                    if (skip(child.FullName)) continue;
+                    var target = dir.Relative == "." ? child.Name : Path.Combine(dir.Relative, child.Name);
+                    if (child is DirectoryInfo) pending.Push((child.FullName, target));
+                    else Add(child.FullName, target);
+                }
+            }
+        }
+        Walk(root, ".", p => omit.Any(o => Inside(o, p)));
+        foreach (var item in optional)
+        {
+            if (!(item.Kind switch { MediaKind.Proxy => options.Proxy, MediaKind.RenderCache => options.Cache, _ => options.Optimized })) continue;
+            var externalRoot = item.Kind switch
+            {
+                MediaKind.Proxy => Path.GetRelativePath(final, finalProxyFolder),
+                MediaKind.RenderCache => Path.GetRelativePath(final, finalCacheFolder),
+                _ => Path.Combine(Path.GetRelativePath(final, finalCacheFolder), "OptimizedMedia")
+            };
+            var target = Inside(root, item.Source) ? Path.GetRelativePath(root, item.Source) :
+                Path.GetRelativePath(final, Path.GetFullPath(Path.Combine(final, externalRoot, Path.GetRelativePath(item.CategoryRoot, item.Source))));
+            Walk(item.Source, Path.TrimEndingDirectorySeparator(target), p => item.Kind == MediaKind.RenderCache && optimizedRoots.Any(o => Inside(o, p)));
+        }
+        void AddReferenced(IEnumerable<string> paths, Dictionary<string, string> map, string category)
+        {
+            foreach (var source in paths.Select(Path.GetFullPath).Distinct(Paths))
+            {
+                if (!sources.ContainsKey(source)) Add(source, Inside(root, source) ? Path.GetRelativePath(root, source) : External(source, category));
+                map.Add(source, Path.Combine(final, sources[source].Relative));
+            }
+        }
+        AddReferenced(mediaPaths, media, "Sources");
+        if (options.Proxy) AddReferenced(proxyPaths, proxies, "Proxy");
+        // Parent directories implicitly created for files must not collide with another file.
+        foreach (var file in sources.Values)
+            for (var parent = Path.GetDirectoryName(file.Relative); !string.IsNullOrEmpty(parent); parent = Path.GetDirectoryName(parent))
+                if (destinations.Contains(parent)) throw new IOException("Archive file/directory conflict.");
+        long bytes = sources.Values.Aggregate(0L, (sum, entry) => checked(sum + entry.Length));
+        var capacity = ProjectVolume.Read(archive).Capacity;
+        if (!capacity.Ready || bytes > capacity.Free) throw new IOException("Insufficient or unknown destination free space.");
+        return new(root, final, sources.Values.OrderBy(x => x.Relative, StringComparer.Ordinal).ToArray(),
+            directories.OrderBy(x => x.Length).ToArray(), media, proxies, bytes, finalCacheFolder, finalProxyFolder);
+    }
+
+    internal static string Hash(string path, CancellationToken token)
+    {
+        Check(path);
+        using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[1024 * 1024];
+        int count;
+        while ((count = stream.Read(buffer)) != 0) { token.ThrowIfCancellationRequested(); hash.AppendData(buffer, 0, count); }
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+    internal static Dictionary<string, string> Copy(ArchivePlan plan, string staging, Action<string>? progress, CancellationToken token)
+    {
+        var hashes = new Dictionary<string, string>(Paths);
+        foreach (var path in plan.Directories) Directory.CreateDirectory(Path.Combine(staging, path));
+        long done = 0;
+        int lastPercent = -1;
+        foreach (var file in plan.Files)
+        {
+            token.ThrowIfCancellationRequested();
+            Check(file.Source);
+            var target = Path.Combine(staging, file.Relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            using (var input = File.Open(file.Source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var output = File.Open(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            {
+                var info = new FileInfo(file.Source);
+                if (info.Length != file.Length || info.LastWriteTimeUtc != file.Written) throw new IOException("Source changed during archive.");
+                var buffer = new byte[1024 * 1024];
+                int count;
+                while ((count = input.Read(buffer)) != 0)
+                {
+                    token.ThrowIfCancellationRequested(); hash.AppendData(buffer, 0, count); output.Write(buffer, 0, count);
+                    done += count;
+                    var percent = (int)(plan.Bytes == 0 ? 100 : done * 100d / plan.Bytes);
+                    if (percent != lastPercent) { lastPercent = percent; progress?.Invoke($"Copying — {percent}%"); }
+                }
+                output.Flush(true);
+                if (input.Length != file.Length || output.Length != file.Length ||
+                    File.GetLastWriteTimeUtc(file.Source) != file.Written) throw new IOException("Source changed during archive.");
+                hashes.Add(file.Source, Convert.ToHexString(hash.GetHashAndReset()));
+            }
+            File.SetLastWriteTimeUtc(target, file.Written);
+            // Report at most once per percentage point, including large source files.
+        }
+        return hashes;
+    }
+
+    internal static void Verify(ArchivePlan plan, string root, Dictionary<string, string> hashes, bool verifySource, CancellationToken token)
+    {
+        foreach (var file in plan.Files)
+        {
+            token.ThrowIfCancellationRequested();
+            var target = Path.Combine(root, file.Relative);
+            if (new FileInfo(target).Length != file.Length || Hash(target, token) != hashes[file.Source])
+                throw new IOException("Archive checksum mismatch: " + file.Relative);
+            if (verifySource && (new FileInfo(file.Source).Length != file.Length || Hash(file.Source, token) != hashes[file.Source]))
+                throw new IOException("Source changed after copying: " + file.Source);
+        }
+    }
+}

@@ -12,13 +12,23 @@ dotnet run --project DaVinciResolveWorkflowTool/DaVinciResolveWorkflowTool.cspro
 
 Run the tests with `dotnet test DaVinciResolveWorkflowTool.sln`.
 
-## Project Archiver preview
+## Project Archiver
 
-In Settings, select the Project Folder containing working folders and the local Resolve Projects directory containing Users. Open Project Archiver or click Refresh to scan saved projects. Resolve can remain closed. Folder opens a verified working directory in the native file manager. Archiving and project launch are unavailable.
+In Settings, select the Project Folder containing working folders and the local Resolve Projects directory containing Users. Open Project Archiver or click Refresh to scan saved projects. Resolve can remain closed. Folder opens a verified working directory in the native file manager. Restoring and project launch are not available yet.
 
 The catalog reads temporary read-only snapshots of stable Project.db files under Users/*/Projects. Busy, linked, inaccessible or incompatible entries can be skipped. This relies on an undocumented schema and may miss unsaved changes. Only absolute timeline media paths contribute to matching and path counts. Cards use the Resolve project name for display, sorting and date prefixes. Details include the project ID, working folder candidates and sharing status. Resolution and FPS use only the observed 16-byte formats from sequences linked to timelines. Unknown values are ignored. Mixed values are listed in the details panel.
 
 Folder size sums file lengths recursively in units of 1024. `-- B` means pending and `?? B` means incomplete. Ambiguous matches list all candidate folders without choosing one.
+
+### Archive a project
+
+The catalog works offline, but executing an archive requires DaVinci Resolve Studio running with **External scripting using: Local** enabled in Preferences, and a supported 64-bit Python 3 installation. Open the corresponding Resolve project library and save/close any other open project. The tool detects standard scripting installations (including a Resolve installation on another Windows drive); custom locations can be configured through `DAVINCI_RESOLVE_PYTHON`, `RESOLVE_SCRIPT_API` and `RESOLVE_SCRIPT_LIB`.
+
+Choose an active project with a single working folder, select the desired name and optional media, then press Archive Project. Copy retains the original; Move requires confirmation and an exclusive working folder. The selected Resolve project is saved and exported, files are copied without flattening the working folder, and external source media is copied into collision-safe subfolders. Multiple clips with identical basenames are relinked in their respective folders. The archive includes a relinked `project.drp` (or a collision-free alternate name, including supported stills and LUTs) and a SHA-256 manifest. The exported project is reopened in a temporary Resolve project to verify its media and selected proxy links. The original Resolve entry and working files are only removed in Move mode after verification and a fresh check for shared or changed files. External originals are never removed.
+
+If a transfer fails or is cancelled before verification, the original is retained, and any incomplete destination is marked and omitted from the normal archive catalog. Inspect such a folder before removing it manually. A verified archive can still retain the original if source cleanup cannot be performed safely. The projected size is an estimate; the actual transfer checks available disk space and required files again.
+
+Optional generated media is copied according to the selected working folders. Resolve may reset cache/gallery working locations when a DRP is imported or regenerate caches when a new project ID is assigned. External plugins, installed fonts and shared Power Bins are not packaged by this workflow.
 
 ## Project structure
 

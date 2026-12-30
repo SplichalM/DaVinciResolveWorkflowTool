@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.IO.Compression;
 using System.Xml;
+using System.Text.Json;
 using System.Linq;
 using System.Threading;
 using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
@@ -22,7 +23,8 @@ public static class ArchivedProjects
             {
                 if (token.IsCancellationRequested) return ([], 0);
                 if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) { warnings++; continue; }
-                if (entry is not DirectoryInfo) continue;
+                if (entry is not DirectoryInfo || entry.Name.StartsWith(".archive-", StringComparison.OrdinalIgnoreCase) ||
+                    File.Exists(Path.Combine(entry.FullName, ArchiveExecution.IncompleteMarker))) continue;
                 projects.Add(new ProjectArchiverDataModel(entry.Name, string.Empty, [entry.FullName], 0, 0, null, null)
                 { IsArchived = true, ArchivedResolveName = ReadResolveName(entry.FullName) });
             }
@@ -36,11 +38,36 @@ public static class ArchivedProjects
     {
         try
         {
-            var files = new DirectoryInfo(folder).EnumerateFiles()
-                .Where(f => f.Extension.Equals(".drp", StringComparison.OrdinalIgnoreCase)
-                    && (f.Attributes & FileAttributes.ReparsePoint) == 0).Take(2).ToArray();
-            if (files.Length != 1) return null;
-            using var archive = ZipFile.OpenRead(files[0].FullName);
+            var manifest = Path.Combine(folder, ArchiveExecution.Manifest);
+            string? projectPath = null;
+            if (File.Exists(manifest))
+            {
+                ProjectSnapshot.CheckPath(manifest);
+                // ProjectFile is emitted before the potentially large checksum list.
+                using var manifestInput = File.OpenRead(manifest);
+                var buffer = new byte[8192];
+                int read = manifestInput.Read(buffer);
+                var json = new Utf8JsonReader(buffer.AsSpan(0, read), isFinalBlock: read == manifestInput.Length, state: default);
+                while (json.Read())
+                {
+                    if (json.TokenType != JsonTokenType.PropertyName || json.CurrentDepth != 1 || !json.ValueTextEquals("ProjectFile")) continue;
+                    if (!json.Read() || json.TokenType != JsonTokenType.String) break;
+                    var name = json.GetString();
+                    if (name != null && name == Path.GetFileName(name) && Path.GetExtension(name).Equals(".drp", StringComparison.OrdinalIgnoreCase))
+                        projectPath = Path.Combine(folder, name);
+                    break;
+                }
+            }
+            if (projectPath == null)
+            {
+                var files = new DirectoryInfo(folder).EnumerateFiles()
+                    .Where(f => f.Extension.Equals(".drp", StringComparison.OrdinalIgnoreCase)
+                        && (f.Attributes & FileAttributes.ReparsePoint) == 0).Take(2).ToArray();
+                if (files.Length != 1) return null;
+                projectPath = files[0].FullName;
+            }
+            ProjectSnapshot.CheckPath(projectPath);
+            using var archive = ZipFile.OpenRead(projectPath);
             var project = archive.GetEntry("project.xml");
             if (project == null) return null;
             using var input = project.Open();
@@ -60,7 +87,7 @@ public static class ArchivedProjects
                 }
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or XmlException or ArgumentException or NotSupportedException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or XmlException or JsonException or ArgumentException or NotSupportedException)
         { }
         return null;
     }
