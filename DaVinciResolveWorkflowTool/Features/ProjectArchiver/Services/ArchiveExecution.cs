@@ -114,10 +114,10 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             staging = plan.Destination;
             run?.Done("PlaceArchive");
             run?.Start("RelinkProjects");
-            var drp = Path.Combine(plan.Destination, "project.drp");
-            for (int suffix = 1; File.Exists(drp) || Directory.Exists(drp); suffix++)
-                drp = Path.Combine(plan.Destination, $"project-archive-{suffix}.drp");
+            var drp = Path.Combine(plan.Destination, ArchiveNames.Available(plan.Destination, "project.drp", true));
             var liveMedia = live.Media.Select(Path.GetFullPath).Distinct(Paths).ToDictionary(p => p, p => plan.Media[p], Paths);
+            var manualMedia = plan.ManualMediaFor(liveMedia.Keys);
+            if (manualMedia.Count == 0) run?.Skip("ManualRelink", "No colliding external media");
             var liveProxies = options.Proxy
                 ? live.Proxies.Select(Path.GetFullPath).Distinct(Paths).ToDictionary(p => p, p => plan.Proxies[p], Paths)
                 : new Dictionary<string, string>(Paths);
@@ -127,10 +127,12 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             var cleanupWarning = await resolve.RelinkAsync(project.Name, project.Id, options.ResolveName, snapshot, drp,
                 plan.CacheFolder, plan.ProxyFolder, plan.WorkingFolders[project.Id].Optimized,
                 Path.Combine(plan.Destination, "Gallery"), liveMedia, liveProxies, options.Proxy, live.ClipBindings, live.FusionBindings,
-                plan.Fusion, token);
+                plan.Fusion, manualMedia, () => { if (manualMedia.Count > 0) run?.Start("ManualRelink", manualMedia.Count); }, token);
             preserveScratch = cleanupWarning != null;
             ValidateDrp(drp);
             run?.Advance("RelinkProjects", project.Id);
+            foreach (var mapping in manualMedia)
+                run?.Advance("ManualRelink", mapping.Key + " -> " + mapping.Value);
             run?.Start("VerifyProjectNames");
             var actualName = ReadDrpName(drp);
             if (string.Equals(options.ResolveName, actualName, StringComparison.Ordinal))
@@ -154,6 +156,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 DependencyWarnings = live.DependencyWarnings ?? [],
                 LinkedSources = plan.LinkedSources,
                 LinkedArchivePaths = plan.LinkedArchivePaths,
+                SourceFilePaths = plan.Files.Select(f => new { Source = f.Source, Archive = f.Relative }).ToArray(),
+                ManualMedia = plan.ManualMedia.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 FusionFiles = plan.Fusion.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 SupplementalFiles = plan.Supplemental.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 Directories = manifestState.Where(x => x.Value.Directory).Select(x => x.Key).ToArray(),

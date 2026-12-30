@@ -406,6 +406,61 @@ class FusionDependencyTests(unittest.TestCase):
             module.linked_audio(json.dumps({"linked_audio":{"1":{"path":str(source)}}}),"clip",warnings,extra)
             self.assertEqual(extra,{module.norm(str(source))});self.assertTrue(warnings)
 
+class ArchiveRelinkPathTests(unittest.TestCase):
+    def test_exact_basename_in_separate_collision_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "source" / "same.mov"
+            target = root / "archive" / "files_with_same_name" / "same.mov"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"fixture")
+            self.assertEqual(module.mapped_path(str(source), {module.norm(str(source)): module.norm(str(target))}), module.norm(str(target)))
+
+    def test_renamed_media_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source, target = root / "same.mov", root / "same_1.mov"
+            target.write_bytes(b"fixture")
+            with self.assertRaisesRegex(RuntimeError, "basename changed"):
+                module.mapped_path(str(source), {module.norm(str(source)): module.norm(str(target))})
+
+class ManualRelinkTests(unittest.TestCase):
+    def test_normal_pass_then_individual_exact_folder_pass(self):
+        from unittest.mock import Mock
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            normal, first, second = Mock(), Mock(), Mock()
+            locations = [root / "ordinary", root / "External Media" / "first", root / "External Media" / "second"]
+            names = ["normal.mov", "same.mov", "same.mov"]
+            targets = [module.norm(str(location / name)) for location, name in zip(locations, names)]
+            clips = [normal, first, second]
+            calls = []
+            pool = Mock()
+            def relink(items, folder):
+                calls.append((list(items), module.norm(folder)))
+                for item in items:
+                    pos = clips.index(item)
+                    item.GetClipProperty.return_value = str(pathlib.Path(folder) / names[pos])
+                return True
+            pool.RelinkClips.side_effect = relink
+            module.relink_media_targets(pool, {os.path.dirname(targets[0]): [normal]},
+                [(first, {"Source": targets[1], "Name": names[1]}), (second, {"Source": targets[2], "Name": names[2]})],
+                lambda: None, lambda: None, lambda: calls.append("manual"))
+            self.assertEqual(calls, [([normal], module.norm(str(locations[0]))), "manual",
+                ([first], module.norm(str(locations[1]))), ([second], module.norm(str(locations[2])))])
+
+    def test_manual_relink_wrong_destination_rejected_even_when_api_reports_success(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            clip, pool = Mock(), Mock()
+            pool.RelinkClips.return_value = True
+            clip.GetClipProperty.return_value = str(pathlib.Path(tmp) / "old" / "file.mov")
+            expected = module.norm(str(pathlib.Path(tmp) / "new" / "file.mov"))
+            with self.assertRaisesRegex(RuntimeError, "Manual relink verification failed"):
+                module.relink_media_targets(pool, {}, [(clip, {"Source": expected, "Name": "file.mov"})],
+                                            lambda: None, lambda: None, lambda: None)
+
 class ClipBindingTests(unittest.TestCase):
     def binding(self, id, proxy, name="same.mov", bin_name="Camera", source="same.mov"):
         return {"Id": id, "Bin": [bin_name], "Name": name, "Source": source, "Proxy": proxy,

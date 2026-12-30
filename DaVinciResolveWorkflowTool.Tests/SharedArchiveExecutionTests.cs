@@ -41,14 +41,17 @@ public sealed class SharedArchiveExecutionTests
         public bool FailSecond, WarnSecond;
         public bool DependencyWarning;
         public string? FusionFile;
+        public string[] ExtraMedia = [];
         public Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
-        { Snapshots.Add(id); Drp(snapshot, name); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy],
+        { Snapshots.Add(id); Drp(snapshot, name); return Task.FromResult(new ResolveSnapshot([f.Media, f.External, ..ExtraMedia], [f.Proxy],
             FusionBindings: FusionFile == null ? null : [new(id, FusionFile)], DependencyWarnings: DependencyWarning && id == "id-2" ? ["Plugin requires verification"] : [])); }
         public Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
             string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
-            bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, CancellationToken token)
+            bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, Dictionary<string, string> manualMedia, Action? manualStarted, CancellationToken token)
         {
             Assert.IsTrue(media.Values.All(File.Exists));
+            Assert.IsTrue(manualMedia.All(p => media[p.Key] == p.Value));
+            if (manualMedia.Count > 0) manualStarted?.Invoke();
             Assert.IsTrue(fusion.Values.All(File.Exists));
             Assert.HasCount(includeProxy ? 1 : 0, proxies);
             if (FailSecond && Exports.Count == 1) throw new IOException("Second export failed");
@@ -70,6 +73,28 @@ public sealed class SharedArchiveExecutionTests
             using var writer = new StreamWriter(zip.CreateEntry("project.xml").Open());
             writer.Write($"<SM_Project><ProjectName>{System.Security.SecurityElement.Escape(name)}</ProjectName><ListMgt::LmPowerNodeList/></SM_Project>");
         }
+    }
+
+    [TestMethod]
+    public async Task SharedManualRelinkCountsEachProjectAndKeepsBothSourceFiles()
+    {
+        using var f = new Fixture();
+        var duplicate = Path.Combine(f.Work, "extra", "media.mov");
+        Directory.CreateDirectory(Path.GetDirectoryName(duplicate)!);
+        File.WriteAllText(duplicate, "second external");
+        var chosen = f.Projects.Take(2).ToArray();
+        using var run = new ArchiveProgressJournal(Path.Combine(f.Archive, "manual-progress.db"));
+        run.Begin("synthetic", chosen.Length, false);
+        run.Start("Library"); run.Done("Library"); run.Start("Selection"); run.Done("Selection");
+        var resolve = new FakeResolve(f) { ExtraMedia = [duplicate] };
+        var result = await new SharedArchiveExecution(resolve).ExecuteAsync(chosen, f.Projects, f.Work, f.Archive, "",
+            new("Group", "Ignored", false, false, false, false), null, default, false, run);
+        var step = run.ReadProgress().Steps.Single(s => s.Key == "ManualRelink");
+        Assert.IsTrue(step.Complete);
+        Assert.AreEqual(4L, step.Target);
+        Assert.AreEqual(4L, step.Current);
+        Assert.HasCount(2, Directory.GetFiles(result.Folder, "media.mov", SearchOption.AllDirectories));
+        Assert.IsTrue(File.Exists(f.External)); Assert.IsTrue(File.Exists(duplicate));
     }
 
     [TestMethod]

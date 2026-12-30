@@ -42,7 +42,7 @@ internal interface IArchiveResolve
     Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token);
     Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
         string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
-        bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, CancellationToken token);
+        bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, Dictionary<string, string> manualMedia, Action? manualStarted, CancellationToken token);
     Task RemoveIsolatedAsync(string name, string id, string scratch, string? expectedDatabaseHash, CancellationToken token);
 }
 
@@ -104,13 +104,13 @@ public sealed class ResolveAdapter : IArchiveResolve
     }
     async Task<string?> IArchiveResolve.RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
         string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
-        bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, CancellationToken token)
+        bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, Dictionary<string, string> manualMedia, Action? manualStarted, CancellationToken token)
     {
         var result = await RunAsync(new { Action = "relink", SourceName = name, Id = id, ResolveName = resolveName, Snapshot = snapshot,
             Output = output, CacheFolder = cache, ProxyFolder = proxy, OptimizedFolder = optimized, GalleryFolder = gallery, Media = media,
             Proxies = proxies, IncludeProxy = includeProxy, ClipBindings = clipBindings ?? throw new IOException("Original clip identities are unavailable."),
-            FusionBindings = fusionBindings ?? throw new IOException("Original Fusion dependencies are unavailable."), Fusion = fusion,
-            LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token);
+            FusionBindings = fusionBindings ?? throw new IOException("Original Fusion dependencies are unavailable."), Fusion = fusion, ManualMedia = manualMedia,
+            LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token, manualStarted);
         RequireDatabase(result);
         return result.Warning;
     }
@@ -153,7 +153,23 @@ public sealed class ResolveAdapter : IArchiveResolve
             .FirstOrDefault(File.Exists) ?? standard;
     }
 
-    private static async Task<Response> RunAsync(object request, CancellationToken token)
+    private static async Task<string> ReadOutputAsync(StreamReader reader, Action? manualStarted, CancellationToken token)
+    {
+        var output = new StringBuilder();
+        bool reported = false;
+        while (await reader.ReadLineAsync(token) is string line)
+        {
+            if (line == "ARCHIVE_PROGRESS:ManualRelink" && !reported)
+            {
+                reported = true;
+                manualStarted?.Invoke();
+            }
+            output.AppendLine(line);
+        }
+        return output.ToString();
+    }
+
+    private static async Task<Response> RunAsync(object request, CancellationToken token, Action? manualStarted = null)
     {
         var script = Path.Combine(AppContext.BaseDirectory, "ResolveArchive.py");
         if (!File.Exists(script)) throw new IOException("Resolve integration script is missing.");
@@ -184,7 +200,7 @@ public sealed class ResolveAdapter : IArchiveResolve
         timeout.CancelAfter(TimeSpan.FromMinutes(15));
         try
         {
-            var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stdout = ReadOutputAsync(process.StandardOutput, manualStarted, timeout.Token);
             var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
             await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
             process.StandardInput.Close();

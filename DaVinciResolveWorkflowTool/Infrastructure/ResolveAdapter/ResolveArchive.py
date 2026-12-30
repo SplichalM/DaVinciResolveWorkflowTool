@@ -694,6 +694,9 @@ def mapped_path(source, mapping):
     targets = [mapping.get(norm(p)) for p in entries]
     require(all(targets), "No verified archive file for " + source)
     require(all(os.path.isfile(p) for p in targets), "Archive media is missing")
+    require(all(os.path.basename(source_file) == os.path.basename(target_file)
+                for source_file, target_file in zip(entries, targets)),
+            "Archive media basename changed; relink would be unsafe: " + source)
     if len(entries) == 1 and "[" not in source:
         return norm(targets[0])
     folder = os.path.dirname(targets[0])
@@ -916,6 +919,23 @@ def export_named_project(pm, database, temp, project, name, work_id, request, im
     return working_name
 
 
+def relink_media_targets(pool, groups, detailed, verify_work, verify_guard, manual_started):
+    # First ordinary folder-based relink, then a separate explicit one-clip pass.
+    # Both use the unchanged original basename; the latter avoids ambiguity.
+    for folder, items in groups.items():
+        verify_work()
+        require(pool.RelinkClips(items, folder), "Resolve could not relink all clips in " + folder)
+        verify_guard()
+    if detailed:
+        manual_started()
+    for clip, binding in detailed:
+        verify_work()
+        folder = os.path.dirname(binding["Source"])
+        require(pool.RelinkClips([clip], folder), "Resolve could not manually relink " + binding["Name"])
+        verify_guard()
+        require(norm(clip.GetClipProperty("File Path") or "") == binding["Source"],
+                "Manual relink verification failed for " + binding["Name"])
+
 def relink(pm, request):
     check_current(pm, request)
     database = require(pm.GetCurrentDatabase(), "Resolve project library unavailable")
@@ -935,17 +955,27 @@ def relink(pm, request):
         media, proxy = path_map(request, "Media"), path_map(request, "Proxies")
         groups = defaultdict(list)
         expected = []
+        detailed = []
+        manual_media = path_map(request, "ManualMedia")
+        require(all(media.get(source) == target for source, target in manual_media.items()),
+                "Manual relink map does not match the verified copy")
+        manual_seen = set()
         source_bindings = request.get("ClipBindings")
         require(isinstance(source_bindings, list), "Original per-clip bindings unavailable")
         for original, clip, imported in match_clip_bindings(source_bindings, list(clip_rows(project))):
             target = mapped_path(original["Source"], media)
-            groups[os.path.dirname(target)].append(clip)
             target_proxy = mapped_path(original["Proxy"], proxy) if original["Proxy"] and request["IncludeProxy"] else ""
-            expected.append((clip, dict(imported, Source=target, Proxy=target_proxy)))
-        for folder, items in groups.items():
-            verify_work()
-            require(project.GetMediaPool().RelinkClips(items, folder), "Resolve could not relink all clips in " + folder)
-            guard(pm)
+            binding = dict(imported, Source=target, Proxy=target_proxy)
+            expected.append((clip, binding))
+            matches = set(frames(original["Source"])) & manual_media.keys()
+            if matches:
+                manual_seen.update(matches)
+                detailed.append((clip, binding))
+            else:
+                groups[os.path.dirname(target)].append(clip)
+        require(manual_seen == set(manual_media), "Manual relink source was not found in the Media Pool")
+        relink_media_targets(project.GetMediaPool(), groups, detailed, verify_work, lambda: guard(pm),
+                             lambda: print("ARCHIVE_PROGRESS:ManualRelink", flush=True))
         for clip, binding in expected:
             require(norm(clip.GetClipProperty("File Path") or "") == binding["Source"], "Relink verification failed for " + binding["Name"])
             if binding["Proxy"]:

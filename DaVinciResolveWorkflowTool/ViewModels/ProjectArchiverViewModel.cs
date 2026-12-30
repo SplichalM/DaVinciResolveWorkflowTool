@@ -230,7 +230,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             return;
         }
         var renamed = RequestedName ?? (MatchNamesActive ? PlannedArchiveName : chosen[0].Name);
-        var options = new ArchiveOptions(PlannedArchiveName, renamed,
+        var options = new ArchiveOptions(ArchiveFileTransfer.Name(PlannedArchiveName), renamed,
             IncludeProxy, IncludeCache, IncludeOptimized, MoveArchive);
         var work = settings.ProjectFolder;
         var destination = settings.ArchiveFolder;

@@ -134,32 +134,37 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             run?.Start("RelinkProjects");
 
             var exports = new List<ExportedProject>();
+            var galleryRoot = Path.Combine(staging, "Gallery");
             var cleanupWarnings = new List<string>();
+            var manualCount = items.Sum(item => plan.ManualMediaFor(item.Live.Media).Count);
+            if (manualCount == 0) run?.Skip("ManualRelink", "No colliding external media");
             for (int i = 0; i < items.Count; i++)
             {
                 var item = items[i];
                 token.ThrowIfCancellationRequested();
                 var stem = ProjectFileStem(i + 1, item.Name);
-                var drp = Path.Combine(staging, stem + ".drp");
-                for (int suffix = 1; File.Exists(drp) || Directory.Exists(drp); suffix++)
-                    drp = Path.Combine(staging, $"{stem}-{suffix}.drp");
+                var drp = Path.Combine(staging, ArchiveNames.Available(staging, stem + ".drp", true));
                 var liveMedia = item.Live.Media.Select(Path.GetFullPath).Distinct(Paths).ToDictionary(p => p, p => plan.Media[p], Paths);
+                var manualMedia = plan.ManualMediaFor(liveMedia.Keys);
                 var liveProxy = options.Proxy
                     ? item.Live.Proxies.Select(Path.GetFullPath).Distinct(Paths).ToDictionary(p => p, p => plan.Proxies[p], Paths)
                     : new Dictionary<string, string>(Paths);
                 var (cache, proxy, optimized) = plan.WorkingFolders[item.Project.Id];
-                var gallery = Path.Combine(staging, "Gallery", stem);
+                var gallery = Path.Combine(galleryRoot, stem);
                 progress?.Invoke($"Relinking and verifying project {i + 1}/{items.Count}");
                 scratch.RequireRoot();
                 cleanupUncertain = true;
                 run?.Start("RelinkProjects", detail: item.Project.Id);
                 var warning = await resolve.RelinkAsync(item.Project.Name, item.Project.Id, item.Name, item.Snapshot, drp,
                     cache, proxy, optimized, gallery, liveMedia, liveProxy, options.Proxy, item.Live.ClipBindings, item.Live.FusionBindings,
-                    (item.Live.FusionBindings ?? []).Select(b => Path.GetFullPath(b.Source)).Distinct(Paths).ToDictionary(p => p, p => plan.Fusion[p], Paths), token);
+                    (item.Live.FusionBindings ?? []).Select(b => Path.GetFullPath(b.Source)).Distinct(Paths).ToDictionary(p => p, p => plan.Fusion[p], Paths),
+                    manualMedia, () => { if (manualMedia.Count > 0) run?.Start("ManualRelink", manualCount); }, token);
                 if (warning != null) cleanupWarnings.Add(warning);
                 cleanupUncertain = cleanupWarnings.Count != 0;
                 ArchiveExecution.ValidateDrp(drp);
                 run?.Advance("RelinkProjects", item.Project.Id);
+                foreach (var mapping in manualMedia)
+                    run?.Advance("ManualRelink", item.Project.Id + ": " + mapping.Key + " -> " + mapping.Value);
                 exports.Add(new(item.Project.Id, item.Name, Path.GetFileName(drp), ArchiveFileTransfer.Hash(drp, token)));
             }
             run?.Start("VerifyProjectNames");
@@ -200,6 +205,8 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 ProjectFile = exports[0].ProjectFile, Projects = exports, NameWarning = nameWarning,
                 LinkedSources = plan.LinkedSources,
                 LinkedArchivePaths = plan.LinkedArchivePaths,
+                SourceFilePaths = plan.Files.Select(f => new { Source = f.Source, Archive = f.Relative }).ToArray(),
+                ManualMedia = plan.ManualMedia.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 DependencyWarnings = items.SelectMany(i => (i.Live.DependencyWarnings ?? []).Select(w => i.Name + ": " + w)).Distinct().ToArray(),
                 FusionFiles = plan.Fusion.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 SupplementalFiles = plan.Supplemental.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
@@ -352,9 +359,8 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
 
     private static string ProjectFileStem(int index, string name)
     {
-        var safe = new string(name.Select(c => char.IsControl(c) || "<>:\\/\"|?*".Contains(c) ? '_' : c).ToArray()).Trim(' ', '.');
-        if (safe.Length > 96) safe = safe[..96].TrimEnd(' ', '.');
-        return safe.Length == 0 ? $"project-{index:D3}" : $"project-{index:D3} - {safe}";
+        var safe = ArchiveNames.Component($"project-{index:D3} - {name}", false);
+        return safe;
     }
 
     private static bool UsesRoot(Project p, string root) =>

@@ -43,6 +43,7 @@ public sealed class ArchiveExecutionTests
         public string? WrongExportName;
         public string? CleanupWarning;
         public Dictionary<string, string>? Linked;
+        public Dictionary<string, string>? ManualLinked;
         public string[] ExtraMedia = [];
         public ResolveWorkingPaths? WorkingPaths;
         public ResolveFusionBinding[]? FusionBindings;
@@ -52,13 +53,16 @@ public sealed class ArchiveExecutionTests
         { Drp(snapshot, name); return Task.FromResult(new ResolveSnapshot([f.Media, f.External, ..ExtraMedia], [f.Proxy], WorkingPaths: WorkingPaths, FusionBindings: FusionBindings, DependencyWarnings: DependencyWarnings, SupplementalFiles: SupplementalFiles)); }
         public Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
             string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
-            bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, CancellationToken token)
+            bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, Dictionary<string, string> manualMedia, Action? manualStarted, CancellationToken token)
         {
             if (FailRelink) throw new IOException("Relink failed");
             Assert.IsTrue(media.Values.All(File.Exists));
+            Assert.IsTrue(manualMedia.All(p => media[p.Key] == p.Value));
+            if (manualMedia.Count > 0) manualStarted?.Invoke();
             Assert.HasCount(includeProxy ? 1 : 0, proxies);
             ExportedName = resolveName;
             Linked = media;
+            ManualLinked = manualMedia;
             LinkedFusion = fusion;
             Assert.IsTrue(fusion.Values.All(File.Exists));
             if (AlterTarget) File.WriteAllText(media[f.Media], "altered");
@@ -97,6 +101,98 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public void PortableProjectAndGeneratedFileNamesUseUnderscores()
+    {
+        Assert.AreEqual("My_Project_", ArchiveFileTransfer.Name("My:Project?"));
+        Assert.AreEqual("_CON", ArchiveFileTransfer.Name("CON"));
+        Assert.AreEqual("_LPT1.txt", ArchiveNames.Component("LPT1.txt", true));
+        Assert.AreEqual("_COM\u00b9.txt", ArchiveNames.Component("COM\u00b9.txt", true));
+        Assert.AreEqual("name__", ArchiveFileTransfer.Name("name. "));
+        using var f = new Fixture();
+        Fixture.Put(Path.Combine(f.Archive, "PROJECT.DRP"), "unrelated");
+        Assert.AreEqual("project_1.drp", ArchiveNames.Available(f.Archive, "project.drp", true));
+    }
+
+    [TestMethod]
+    public void CollisionFoldersPreserveExactBasenamesAndDoNotMergeUserFolders()
+    {
+        var names = new ArchiveNames();
+        names.ReserveOriginalNames("External Media", ["Clip.mov", "clip.mov", "files_with_same_name"]);
+        Assert.AreEqual(Path.Combine("External Media", "Clip.mov"), names.File(Path.Combine("External Media", "Clip.mov")));
+        Assert.AreEqual(Path.Combine("External Media", "files_with_same_name_1", "clip.mov"), names.File(Path.Combine("External Media", "clip.mov")));
+        Assert.AreEqual(Path.Combine("External Media", "files_with_same_name_2", "CLIP.mov"), names.File(Path.Combine("External Media", "CLIP.mov")));
+        Assert.AreEqual(Path.Combine("External Media", "files_with_same_name"), names.Directory(Path.Combine("External Media", "files_with_same_name")));
+        Assert.AreEqual(Path.Combine("External Media", "caf\u00e9.mov"), names.File(Path.Combine("External Media", "caf\u00e9.mov")));
+        var target = names.File(Path.Combine("External Media", "cafe\u0301.mov"));
+        Assert.AreEqual("cafe\u0301.mov", Path.GetFileName(target));
+        Assert.AreNotEqual(Path.GetDirectoryName(Path.Combine("External Media", "caf\u00e9.mov")), Path.GetDirectoryName(target));
+    }
+
+    [TestMethod]
+    public void InternalAndResolveManagedCollisionFailsRatherThanRelocating()
+    {
+        foreach (var category in new[] { "Materials", "CacheClip", "Proxy Media", "Optimized Media", "Capture", "Gallery", "Media" })
+        {
+            var names = new ArchiveNames();
+            Assert.AreEqual(Path.Combine(category, "first.mov"), names.File(Path.Combine(category, "first.mov"), true));
+            Assert.ThrowsExactly<IOException>(() => names.File(Path.Combine(category, "FIRST.mov"), true));
+        }
+    }
+
+    [TestMethod]
+    public async Task ExternalMaterialsAreSeparateAndRelinkedEvenWhenBasenamesMatch()
+    {
+        using var f = new Fixture();
+        var other = Path.Combine(f.Work, "outside", "other.mov");
+        Fixture.Put(other, "second external");
+        var occupied = Path.Combine(f.Root, "External Media", "existing.txt");
+        Fixture.Put(occupied, "existing user file");
+        var resolve = new FakeResolve(f) { ExtraMedia = [other] };
+        using var run = new ArchiveProgressJournal(Path.Combine(f.Archive, "manual-progress.db"));
+        run.Begin("synthetic", 1, false);
+        run.Start("Library"); run.Done("Library"); run.Start("Selection"); run.Done("Selection");
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("CON", "Original project", false, false, false, false), null, default, false, run);
+        var manual = run.ReadProgress().Steps.Single(s => s.Key == "ManualRelink");
+        Assert.IsTrue(manual.Complete);
+        Assert.AreEqual(2L, manual.Current);
+        Assert.AreEqual(2L, manual.Target);
+        Assert.HasCount(2, resolve.ManualLinked!);
+        Assert.AreEqual("_CON", Path.GetFileName(result.Folder));
+        Assert.AreEqual("existing user file", File.ReadAllText(Path.Combine(result.Folder, "External Media", "existing.txt")));
+        var firstTarget = resolve.Linked![f.External];
+        var secondTarget = resolve.Linked![other];
+        Assert.AreNotEqual(firstTarget, secondTarget);
+        Assert.AreEqual("other.mov", Path.GetFileName(firstTarget));
+        Assert.AreEqual("other.mov", Path.GetFileName(secondTarget));
+        StringAssert.StartsWith(firstTarget, Path.Combine(result.Folder, "External Media_1"));
+        StringAssert.StartsWith(secondTarget, Path.Combine(result.Folder, "External Media_1"));
+        Assert.AreEqual("external", File.ReadAllText(firstTarget));
+        Assert.AreEqual("second external", File.ReadAllText(secondTarget));
+        Assert.AreEqual("external", File.ReadAllText(f.External));
+        Assert.IsFalse(resolve.Removed);
+    }
+
+    [TestMethod]
+    public async Task CaseDistinctExternalFilesOnCaseSensitiveFilesystemRetainBothNamesAndContents()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var variant = Path.Combine(Path.GetDirectoryName(f.External)!, "OTHER.mov");
+        Fixture.Put(variant, "different");
+        if (File.ReadAllText(f.External) != "external") return; // host uses case-insensitive filesystem
+        var resolve = new FakeResolve(f) { ExtraMedia = [variant] };
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Copied", "Original project", false, false, false, false), null, default, false);
+        var a = resolve.Linked![f.External]; var b = resolve.Linked![variant];
+        Assert.AreEqual("other.mov", Path.GetFileName(a));
+        Assert.AreEqual("OTHER.mov", Path.GetFileName(b));
+        Assert.AreNotEqual(Path.GetDirectoryName(a), Path.GetDirectoryName(b));
+        Assert.AreEqual("external", File.ReadAllText(a)); Assert.AreEqual("different", File.ReadAllText(b));
+        Assert.IsTrue(File.Exists(Path.Combine(result.Folder, ArchiveExecution.Manifest)));
+    }
+
+    [TestMethod]
     public void ArchiveHeaderUsesResolveNamesAndFullProjectAndDestinationPaths()
     {
         using var f = new Fixture();
@@ -128,7 +224,7 @@ public sealed class ArchiveExecutionTests
             var root = doc.RootElement;
             Assert.IsTrue(root.GetProperty("archiveCompleted").GetBoolean());
             Assert.AreEqual(100, root.GetProperty("completedPercent").GetInt32() + root.GetProperty("incompletePercent").GetInt32());
-            Assert.HasCount(22, root.GetProperty("steps").EnumerateArray().ToArray());
+            Assert.HasCount(23, root.GetProperty("steps").EnumerateArray().ToArray());
             var name = root.GetProperty("steps").EnumerateArray().Single(x => x.GetProperty("key").GetString() == "VerifyProjectNames");
             StringAssert.Contains(name.GetProperty("detail").GetString()!, "Actual title");
             Assert.AreEqual("Warning", name.GetProperty("state").GetString());
@@ -175,7 +271,7 @@ public sealed class ArchiveExecutionTests
     public void LiveProgressUsesKnownAndUnknownTargetsWithoutClaimingEarlyCompletion()
     {
         var initial = ArchiveProgressJournal.InitialProgress(3, false);
-        Assert.HasCount(22, initial.Steps);
+        Assert.HasCount(23, initial.Steps);
         Assert.AreEqual(0, initial.Percent);
         Assert.AreEqual("0 / 3", initial.Steps.Single(s => s.Key == "Snapshots").Counter);
         Assert.AreEqual("0 / -", initial.Steps.Single(s => s.Key == "CopyFiles").Counter);
@@ -738,7 +834,7 @@ public sealed class ArchiveExecutionTests
         var result = await new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(f.Project, f.Work, f.Archive, "",
             new("Copy", "Original project", false, false, false, false), null, default, false);
         Assert.AreEqual("manual backup", File.ReadAllText(Path.Combine(result.Folder, "project.drp")));
-        Assert.IsTrue(File.Exists(Path.Combine(result.Folder, "project-archive-1.drp")));
+        Assert.IsTrue(File.Exists(Path.Combine(result.Folder, "project_1.drp")));
         Assert.AreEqual("Original project", ArchivedProjects.Scan(f.Archive).Projects.Single().ArchivedResolveName);
     }
 
