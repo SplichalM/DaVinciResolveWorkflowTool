@@ -49,19 +49,11 @@ internal sealed class MediaInventory
         catch (DirectoryNotFoundException) { return false; }
     }
     private static bool SameId(string a, string b) => string.Equals(a.Replace("-", "").Trim('{', '}'), b.Replace("-", "").Trim('{', '}'), StringComparison.OrdinalIgnoreCase);
-    private static string? OwnedChild(string root, Project project)
+    private static string? ProjectChild(string root, Project project)
     {
-        foreach (var child in Directory.EnumerateDirectories(root))
-        {
-            Check(child);
-            if (SameId(Path.GetFileName(child), project.Id)) return child;
-            if (!Guid.TryParse(Path.GetFileName(child), out _)) continue;
-            var marker = Path.Combine(child, "Info.txt");
-            if (!File.Exists(marker)) continue;
-            Check(marker);
-            if (new FileInfo(marker).Length <= 4096 && File.ReadLines(marker).Any(line => line == "Project Name: " + project.Name)) return child;
-        }
-        return null;
+        var child = Directory.EnumerateDirectories(root).FirstOrDefault(p => SameId(Path.GetFileName(p), project.Id));
+        if (child != null) Check(child);
+        return child;
     }
     private static IEnumerable<string> Walk(string root, CancellationToken token)
     {
@@ -84,6 +76,7 @@ internal sealed class MediaInventory
         string root = Path.GetFullPath(project.Roots[0]);
         var required = new HashSet<string>(project.MediaPoolPaths.Select(Path.GetFullPath), result.files.Comparer);
         var roots = new List<(string Path, MediaKind Kind)>();
+        var optimizedDirectories = new List<string>();
         for (int i = 1; i <= 3; i++) result.known[i] = true;
         try
         {
@@ -95,8 +88,7 @@ internal sealed class MediaInventory
                 token.ThrowIfCancellationRequested();
                 if (!ExistsDirectory(p)) continue;
                 Check(p);
-                var owned = Directory.EnumerateDirectories(p).FirstOrDefault(child => SameId(Path.GetFileName(child), project.Id));
-                if (owned != null) Check(owned);
+                var owned = ProjectChild(p, project);
                 roots.Add((owned ?? p, MediaKind.Proxy));
             }
             foreach (var cache in caches)
@@ -104,19 +96,24 @@ internal sealed class MediaInventory
                 token.ThrowIfCancellationRequested();
                 if (!ExistsDirectory(cache)) continue;
                 Check(cache);
-                bool shared = !Inside(root, cache) || project.Shared || catalog.Any(x => !ReferenceEquals(x, project) && x.Roots.Any(r => Inside(r, cache) || Inside(cache, r)));
-                var owned = OwnedChild(cache, project);
-                if (owned != null) roots.Add((owned, MediaKind.RenderCache));
-                else if (!shared) roots.Add((cache, MediaKind.RenderCache));
-                else result.known[2] = false;
-                if (!shared) optim.AddRange(Named(cache, "OptimizedMedia", "Optimized Media"));
-                else if (Named(cache, "OptimizedMedia", "Optimized Media").Count > 0) result.known[3] = false;
+                var owned = ProjectChild(cache, project);
+                roots.Add((owned ?? cache, MediaKind.RenderCache));
+                optim.AddRange(Named(cache, "OptimizedMedia", "Optimized Media"));
                 if (owned != null) optim.AddRange(Named(owned, "OptimizedMedia", "Optimized Media"));
             }
-            foreach (var p in optim.Distinct(result.files.Comparer)) roots.Add((p, MediaKind.Optimized));
+            foreach (var p in optim.Distinct(result.files.Comparer))
+            {
+                Check(p);
+                optimizedDirectories.Add(p);
+                roots.Add((ProjectChild(p, project) ?? p, MediaKind.Optimized));
+            }
         }
         catch (Exception e) when (Error(e)) { result.known[1] = result.known[2] = result.known[3] = false; }
-        MediaKind Classify(string path) => roots.Where(x => Inside(x.Path, path)).OrderByDescending(x => x.Path.Length).Select(x => x.Kind).FirstOrDefault();
+        MediaKind Classify(string path)
+        {
+            var kind = roots.Where(x => Inside(x.Path, path)).OrderByDescending(x => x.Path.Length).Select(x => x.Kind).FirstOrDefault();
+            return kind == MediaKind.RenderCache && optimizedDirectories.Any(p => Inside(p, path)) ? MediaKind.Mandatory : kind;
+        }
         try
         {
             foreach (var path in Walk(root, token)) result.files[Path.GetFullPath(path)] = new(new FileInfo(path).Length, required.Contains(Path.GetFullPath(path)) ? MediaKind.Mandatory : Classify(path));
@@ -130,7 +127,9 @@ internal sealed class MediaInventory
                 foreach (var path in Walk(item.Path, token))
                 {
                     var full = Path.GetFullPath(path);
-                    result.files[full] = new(new FileInfo(full).Length, required.Contains(full) ? MediaKind.Mandatory : Classify(full));
+                    var kind = required.Contains(full) ? MediaKind.Mandatory : Classify(full);
+                    if (kind != MediaKind.Mandatory || required.Contains(full))
+                        result.files[full] = new(new FileInfo(full).Length, kind);
                 }
             }
             catch (Exception e) when (Error(e)) { result.known[(int)item.Kind] = false; }

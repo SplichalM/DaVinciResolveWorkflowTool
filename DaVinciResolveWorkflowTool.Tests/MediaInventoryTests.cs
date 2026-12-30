@@ -47,7 +47,7 @@ public class MediaInventoryTests
         finally { temp.Delete(true); }
     }
     [TestMethod]
-    public void MissingFoldersAreZeroAndSharedRootsOnlyUseOwnedChild()
+    public void MissingFoldersAreZeroAndSharedRootsUseIdOrWholeFolder()
     {
         var temp = Directory.CreateTempSubdirectory("inventory-shared-");
         try
@@ -57,8 +57,8 @@ public class MediaInventoryTests
             var empty = MediaInventory.Read(project, [project], default);
             Assert.AreEqual(0L, empty.Size(MediaKind.Proxy)); Assert.AreEqual(0L, empty.Size(MediaKind.RenderCache)); Assert.AreEqual(0L, empty.Size(MediaKind.Optimized));
             string shared = Directory.CreateDirectory(Path.Combine(temp.FullName, "shared")).FullName;
-            string owned = Directory.CreateDirectory(Path.Combine(shared, project.Id)).FullName;
-            File.WriteAllBytes(Path.Combine(owned, "render"), new byte[12]);
+            string other = Directory.CreateDirectory(Path.Combine(shared, Guid.NewGuid().ToString())).FullName;
+            File.WriteAllBytes(Path.Combine(other, "render"), new byte[12]);
             File.WriteAllBytes(Path.Combine(shared, "unrelated"), new byte[99]);
             string opt = Directory.CreateDirectory(Path.Combine(shared, "OptimizedMedia", new string('a', 32))).FullName;
             File.WriteAllBytes(Path.Combine(opt, "unrelated"), new byte[33]);
@@ -69,11 +69,21 @@ public class MediaInventoryTests
             string ownedProxy = Directory.CreateDirectory(Path.Combine(proxies, project.Id)).FullName;
             File.WriteAllBytes(Path.Combine(ownedProxy, "mine"), new byte[9]);
             var inv = MediaInventory.Read(project, [project], default);
-            Assert.AreEqual(12L, inv.Size(MediaKind.RenderCache));
             Assert.AreEqual(9L, inv.Size(MediaKind.Proxy));
-            Assert.IsNull(inv.Size(MediaKind.Optimized));
+            Assert.AreEqual(111L, inv.Size(MediaKind.RenderCache));
+            Assert.AreEqual(33L, inv.Size(MediaKind.Optimized));
             Assert.AreEqual(0L, inv.Estimate(false, false, false).Bytes);
-            Assert.AreEqual(12L, inv.Estimate(false, true, false).Bytes);
+            Assert.AreEqual(111L, inv.Estimate(false, true, false).Bytes);
+            Assert.AreEqual(144L, inv.Estimate(false, true, true).Bytes);
+            string optimizedChild = Directory.CreateDirectory(Path.Combine(shared, "OptimizedMedia", project.Id)).FullName;
+            File.WriteAllBytes(Path.Combine(optimizedChild, "mine"), new byte[7]);
+            var selected = MediaInventory.Read(project, [project], default);
+            Assert.AreEqual(111L, selected.Size(MediaKind.RenderCache));
+            Assert.AreEqual(7L, selected.Size(MediaKind.Optimized));
+            Assert.AreEqual(118L, selected.Estimate(false, true, true).Bytes);
+            string owned = Directory.CreateDirectory(Path.Combine(shared, project.Id)).FullName;
+            File.WriteAllBytes(Path.Combine(owned, "mine"), new byte[12]);
+            Assert.AreEqual(12L, MediaInventory.Read(project, [project], default).Size(MediaKind.RenderCache));
         }
         finally { temp.Delete(true); }
     }
