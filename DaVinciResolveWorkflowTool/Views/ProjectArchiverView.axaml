@@ -18,6 +18,9 @@
     <Style Selector="ListBoxItem:selected /template/ Border.project">
       <Setter Property="BorderBrush" Value="{DynamicResource ProjectAccentBrush}"/>
     </Style>
+    <Style Selector="ListBoxItem:pointerover TextBlock.sharedLabel, ListBoxItem:selected TextBlock.sharedLabel">
+      <Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/>
+    </Style>
     <Style Selector="Button.catalogTab">
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="Padding" Value="14,5"/>
@@ -101,7 +104,7 @@
                   <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="4">
                     <TextBlock Classes="muted" Text="{Binding ResolutionLabel}" TextWrapping="Wrap"/>
                     <TextBlock Grid.Row="1" Classes="muted" Text="{Binding FpsLabel}" TextWrapping="Wrap"/>
-                    <TextBlock Grid.Column="1" Classes="micro" Text="{Binding CardFolderLabel}"
+                    <TextBlock Grid.Column="1" Classes="micro sharedLabel" Text="{Binding CardFolderLabel}"
                                HorizontalAlignment="Right"/>
                     <TextBlock Grid.Column="1" Grid.Row="1" Text="{Binding Size}" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Normal" FontSize="15"
