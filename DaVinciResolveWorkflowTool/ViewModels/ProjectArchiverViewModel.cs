@@ -1,6 +1,7 @@
 using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -64,9 +65,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
 
     public bool HasSelection => selected != null;
     public bool ShowDetails => selected?.DetailsActive == true;
-    public bool ShowArchiveSettings => HasSelection && !ShowDetails;
+    public bool ShowArchiveSettings => HasSelection && !Archived && !ShowDetails;
 
-    public void SelectCard(Project project) => ShowPanel(project, false);
+    public void SelectCard(Project project) => ShowPanel(project, project.IsArchived);
     public void ClosePanel() => ShowPanel(null, false);
 
     public void ToggleDetails(Project project)
@@ -75,16 +76,179 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         else ShowPanel(project, true);
     }
 
+    private CancellationTokenSource? destinationRequest;
+    private CancellationTokenSource? cacheRequest;
+    private MediaInventory? mediaInventory;
+    private bool cachePending;
+    private void SelectedChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(Project.MeasuredBytes) or nameof(Project.ExternalBytes))
+        {
+            if (mediaInventory != null && selected != null) mediaInventory = mediaInventory.WithBase(selected);
+            NotifyValues(nameof(ArchiveTotalDisplay), nameof(ArchiveUsage));
+        }
+    }
     private void ShowPanel(Project? project, bool details)
     {
+        if (!ReferenceEquals(selected, project))
+        {
+            if (selected != null) selected.PropertyChanged -= SelectedChanged;
+            ResetArchiveSettings();
+            if (project != null) project.PropertyChanged += SelectedChanged;
+        }
         if (selected != null) selected.DetailsActive = false;
         selected = project;
+        if (selected != null && selected.IsArchived) details = true;
         if (selected != null) selected.DetailsActive = details;
         PropertyChanged?.Invoke(this, new(nameof(SelectedProject)));
         PropertyChanged?.Invoke(this, new(nameof(HasSelection)));
         PropertyChanged?.Invoke(this, new(nameof(ShowDetails)));
         PropertyChanged?.Invoke(this, new(nameof(ShowArchiveSettings)));
+        NotifySettings();
+        if (ShowArchiveSettings)
+        {
+            _ = LoadDestinationAsync();
+            if (!ReferenceEquals(cacheProject, selected)) InventoryTask = LoadRenderCacheAsync(selected!);
+        }
     }
+
+    internal Task InventoryTask { get; private set; } = Task.CompletedTask;
+    internal Func<Project, Project[], CancellationToken, MediaInventory> InventoryReader { get; set; } = MediaInventory.Read;
+    private readonly SemaphoreSlim inventoryGate = new(1, 1);
+    private readonly Dictionary<string, MediaInventory> inventoryCache = new(StringComparer.Ordinal);
+    private Project? cacheProject;
+    private static string InventoryKey(Project p) => string.Join("\n", p.ProjectFileFolder, p.Id, p.Name,
+        string.Join("|", p.Roots), p.OfflineCachePath, p.OfflineProxyPath, p.Modified?.ToString("O"));
+    private async Task LoadRenderCacheAsync(Project project)
+    {
+        cacheRequest?.Cancel();
+        using var request = new CancellationTokenSource();
+        cacheRequest = request;
+        cacheProject = project;
+        var key = InventoryKey(project);
+        mediaInventory = inventoryCache.TryGetValue(key, out var cached) ? cached.WithBase(project) : null;
+        cachePending = mediaInventory == null;
+        NotifyMedia();
+        var catalog = Projects;
+        try
+        {
+            var result = await Task.Run(async () =>
+            {
+                await inventoryGate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    return request.IsCancellationRequested ? null : InventoryReader(project, catalog, request.Token);
+                }
+                finally { inventoryGate.Release(); }
+            });
+            if (!request.IsCancellationRequested && result != null)
+            {
+                inventoryCache[key] = result;
+                if (ReferenceEquals(project, selected) && ReferenceEquals(cacheRequest, request))
+                    mediaInventory = result.WithBase(project);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(cacheRequest, request)) { cacheRequest = null; cachePending = false; NotifyMedia(); }
+        }
+    }
+    private void NotifyValues(params string[] names)
+    { foreach (var name in names) PropertyChanged?.Invoke(this, new(name)); }
+    private void NotifyMedia() => NotifyValues(nameof(RenderCacheDisplay), nameof(ProxyDisplay), nameof(OptimizedDisplay), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage));
+    private string MediaDisplay(MediaKind kind) => cachePending && mediaInventory == null ? "-- GB" : mediaInventory?.Size(kind) is long bytes ? MediaInventory.FormatSize(bytes) : "?? GB";
+    public string RenderCacheDisplay => MediaDisplay(MediaKind.RenderCache);
+    public string ProxyDisplay => MediaDisplay(MediaKind.Proxy);
+    public string OptimizedDisplay => MediaDisplay(MediaKind.Optimized);
+    private void ResetArchiveSettings()
+    {
+        cacheRequest?.Cancel();
+        cacheProject = null;
+        cachePending = false;
+        mediaInventory = null;
+        destinationRequest?.Cancel();
+        changeProjectName = false;
+        unifyNames = 0;
+        resettingSettings = true;
+        NewProjectName = "";
+        IncludeProxy = IncludeCache = IncludeOptimized = false;
+        ProxyInfo = CacheInfo = OptimizedInfo = false;
+        resettingSettings = false;
+    }
+    private DiskCapacity archiveDestination = DiskCapacity.Loading;
+    private string? destinationPath;
+    public ArchiveDiskUsage ArchiveUsage => new(archiveDestination,
+        mediaInventory?.HasBase == true ? mediaInventory.Estimate(IncludeProxy, IncludeCache, IncludeOptimized).Bytes : null);
+    private async Task LoadDestinationAsync()
+    {
+        destinationRequest?.Cancel();
+        using var request = new CancellationTokenSource();
+        destinationRequest = request;
+        var path = settings?.ArchiveFolder ?? "";
+        if (destinationPath != path)
+        {
+            destinationPath = path;
+            archiveDestination = DiskCapacity.Loading;
+            NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace));
+        }
+        try
+        {
+            var value = await Task.Run(() => ProjectVolume.Read(path).Capacity);
+            if (!request.IsCancellationRequested) { archiveDestination = value; NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace)); }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { if (!request.IsCancellationRequested) { archiveDestination = DiskCapacity.Unavailable; NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace)); } }
+        finally { if (ReferenceEquals(destinationRequest, request)) destinationRequest = null; }
+    }
+    public string ArchiveFreeSpace => archiveDestination.FreeText;
+    private bool resettingSettings;
+    private void NotifySettings()
+    {
+        if (!resettingSettings) NotifyValues(nameof(ChangeProjectName), nameof(NewProjectName), nameof(RequestedName),
+            nameof(MatchNamesActive), nameof(PlannedArchiveName), nameof(UnifyNamesLabel), nameof(FolderNamePlaceholder),
+            nameof(IncludeProxy), nameof(IncludeCache), nameof(IncludeOptimized), nameof(ProxyInfo), nameof(CacheInfo),
+            nameof(OptimizedInfo), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage), nameof(ArchiveFreeSpace), nameof(ArchiveEstimate));
+    }
+    private bool changeProjectName;
+    public bool ChangeProjectName
+    {
+        get => changeProjectName;
+        set { changeProjectName = value; if (value) unifyNames = 0; NotifySettings(); }
+    }
+    public string NewProjectName
+    {
+        get;
+        set { if (field == value) return; field = value; NotifySettings(); }
+    } = "";
+    public string? RequestedName => ChangeProjectName && !string.IsNullOrWhiteSpace(NewProjectName) ? NewProjectName.Trim() : null;
+    private int unifyNames;
+    public bool MatchNamesActive => unifyNames != 0;
+    public string PlannedArchiveName => RequestedName ?? (unifyNames == 1 ? selected?.Name : FolderNamePlaceholder) ?? "Unavailable";
+    public string ArchiveTotalDisplay
+    {
+        get
+        {
+            if (cachePending && mediaInventory == null) return "-- GB";
+            if (mediaInventory == null) return selected?.SizeMeasured == false ? "-- GB" : "?? GB";
+            if (!mediaInventory.HasBase) return "?? GB";
+            var total = mediaInventory.Estimate(IncludeProxy, IncludeCache, IncludeOptimized);
+            return $"{total.Bytes / 1073741824d:0.##} GB";
+        }
+    }
+    public string ArchiveTotalHint => "Working folder size; optional media and external dependencies are not fully classified. The final archive may be smaller or larger.";
+    public string UnifyNamesLabel => unifyNames switch { 1 => "Use Resolve Project Name", 2 => "Use Project Folder Name", _ => "Off" };
+    public void CycleNames() { unifyNames = (unifyNames + 1) % 3; if (unifyNames != 0) changeProjectName = false; NotifySettings(); }
+    public string FolderNamePlaceholder => selected?.Roots.Length == 1 ? System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(selected.Roots[0])) : "Unavailable";
+    public bool IncludeProxy { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(IncludeProxy), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage)); } }
+    public bool IncludeCache { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(IncludeCache), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage)); } }
+    public bool IncludeOptimized { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(IncludeOptimized), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage)); } }
+    public bool ProxyInfo { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(ProxyInfo)); } }
+    public bool CacheInfo { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(CacheInfo)); } }
+    public bool OptimizedInfo { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(OptimizedInfo)); } }
+    public string ArchiveEstimate => selected?.MeasuredBytes is long bytes
+        ? $"Folder: {bytes / 1073741824d:0.##} GB · total unavailable"
+        : selected?.SizeMeasured == false ? "Calculating…" : "Unavailable";
+    public string ArchiveEstimateWarning => "Folder size includes unclassified files. External media and optional sizes are unverified; the final total is unavailable.";
 
     public int SortIndex
     {
@@ -123,6 +287,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     {
         Cancel();
         ClosePanel();
+        inventoryCache.Clear();
         DisposeUncachedVisible();
         Projects = [];
         ClearCache(false);
@@ -245,7 +410,13 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                 var bytes = await Task.Run(() => volume.HasNestedMount(group.Key)
                     ? null : (measure ?? ProjectArchiverService.Measure)(group.Key, token));
                 if (token.IsCancellationRequested) return;
-                foreach (var project in group) project.SetSize(bytes);
+                foreach (var project in group)
+                {
+                    project.SetSize(bytes);
+                    var external = await Task.Run(() => MediaPoolPaths.MeasureExternal(group.Key, project.MediaPoolPaths, project.MediaPoolComplete, token));
+                    if (token.IsCancellationRequested) return;
+                    project.SetExternalSize(external.Bytes, external.Complete);
+                }
                 if (bytes is long size && size <= long.MaxValue - sum) sum += size;
                 else incomplete = true;
                 Capacity = volume.Capacity with { Projects = sum, Incomplete = incomplete };

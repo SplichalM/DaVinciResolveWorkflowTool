@@ -200,10 +200,12 @@ public sealed class ProjectArchiverService
 
         if (roots.Count == 0) return (null, incomplete);
         if (token.IsCancellationRequested) return (null, false);
+        var inventory = MediaPoolPaths.Read(db, token);
         var setup = ProjectSetup.Read(db);
+        var workingPaths = ProjectSetup.ReadPaths(db);
         var project = new Project(name, id, roots.Order(Paths).ToArray(),
             media.Count, external, timelines, modified)
-        { Created = setup.Created, MonitoringBits = setup.MonitoringBits };
+        { Created = setup.Created, MonitoringBits = setup.MonitoringBits, MediaPoolPaths = inventory.Paths, MediaPoolComplete = inventory.Complete, OfflineCachePath = workingPaths.Cache, OfflineProxyPath = workingPaths.Proxy, OfflineGalleryPath = workingPaths.Gallery };
         if (token.IsCancellationRequested) return (null, false);
         if (timelines > 0)
         {
