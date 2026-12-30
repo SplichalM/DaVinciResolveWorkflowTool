@@ -78,7 +78,8 @@ internal static class RenderCacheSize
                     token.ThrowIfCancellationRequested();
                     if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) return null;
                     if (entry is DirectoryInfo) pending.Push(entry.FullName);
-                    else if (entry is FileInfo file && file.Extension.Equals(".dvcc", StringComparison.OrdinalIgnoreCase))
+                    else if (entry is FileInfo file && file.Extension.Equals(".dvcc", StringComparison.OrdinalIgnoreCase)
+                        && IsObservedRenderOutput(markers[0], file.FullName))
                     {
                         var id = (identity ?? Identity)(file.FullName);
                         if (id == null) return null;
@@ -93,4 +94,12 @@ internal static class RenderCacheSize
             or NotSupportedException or OverflowException or System.Text.DecoderFallbackException)
         { return null; }
     }
+    // Only the layout observed in the isolated Resolve 21 pilot is classified.
+    private static bool IsObservedRenderOutput(string projectCache, string file)
+    {
+        var parts = Path.GetRelativePath(projectCache, file).Split(Path.DirectorySeparatorChar);
+        return parts.Length == 5 && Guid.TryParse(parts[0], out _) && Guid.TryParse(parts[1], out _)
+            && Guid.TryParse(parts[2], out _) && parts[3].Equals("Output", StringComparison.OrdinalIgnoreCase);
+    }
+
 }

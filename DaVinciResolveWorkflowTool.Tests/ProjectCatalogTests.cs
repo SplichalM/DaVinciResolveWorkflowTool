@@ -176,17 +176,25 @@ public sealed class ProjectCatalogTests
         Assert.IsTrue(model.ShowArchiveSettings);
         Assert.AreEqual(Path.GetFileName(Root), model.FolderNamePlaceholder);
         Assert.AreEqual("Off", model.UnifyNamesLabel);
+        Assert.AreEqual(Path.GetFileName(Root), model.PlannedArchiveName);
         Assert.IsFalse(model.ChangeProjectName);
         model.ChangeProjectName = true;
         model.NewProjectName = "   ";
         Assert.IsNull(model.RequestedName);
+        Assert.AreEqual(Path.GetFileName(Root), model.PlannedArchiveName);
+        bool notified = false;
+        model.PropertyChanged += (_, _) => notified = true;
         model.NewProjectName = " New name ";
+        Assert.IsTrue(notified);
+        Assert.AreEqual("New name", model.PlannedArchiveName);
         Assert.AreEqual("New name", model.RequestedName);
         model.CycleNames();
         Assert.IsFalse(model.ChangeProjectName);
         Assert.AreEqual("Use Resolve Project Name", model.UnifyNamesLabel);
+        Assert.AreEqual("Resolve name", model.PlannedArchiveName);
         model.CycleNames();
         Assert.AreEqual("Use Project Folder Name", model.UnifyNamesLabel);
+        Assert.AreEqual(Path.GetFileName(Root), model.PlannedArchiveName);
         model.CycleNames();
         Assert.AreEqual("Off", model.UnifyNamesLabel);
         model.CycleNames();
@@ -199,11 +207,13 @@ public sealed class ProjectCatalogTests
         Assert.AreEqual("Calculating…", model.ArchiveEstimate);
         active.SetSize(1073741824);
         StringAssert.Contains(model.ArchiveEstimate, "1 GB");
+
         StringAssert.Contains(model.ArchiveEstimate, "unavailable");
         var estimate = model.ArchiveEstimate;
         model.IncludeCache = true;
         model.IncludeOptimized = true;
         Assert.AreEqual(estimate, model.ArchiveEstimate, "Unknown classifications must not be counted twice.");
+
         model.ProxyInfo = false;
         Assert.IsFalse(model.ProxyInfo);
         model.ClosePanel();
@@ -668,6 +678,7 @@ public sealed class ProjectCatalogTests
         Assert.AreEqual(ProjectVolume.Read(Work).Capacity.Heading, model.Capacity.Heading);
     }
     [TestMethod]
+    [DoNotParallelize] // Compares a process-wide temporary directory listing.
     public void SnapshotCopyAndScanCancelWithoutExceptionsOrTemporaryFiles()
     {
         var source = Fixture("Edit", Clip);

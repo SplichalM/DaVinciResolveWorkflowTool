@@ -31,6 +31,11 @@ public class ArchiveSettingsUiTests
         Dispatcher.UIThread.RunJobs();
         Assert.IsTrue(view.FindControl<TextBox>("ArchiveName")!.IsVisible);
         Assert.AreEqual("example", view.FindControl<TextBox>("ArchiveName")!.PlaceholderText);
+        var planned = view.FindControl<TextBlock>("PlannedArchiveName")!;
+        Assert.AreEqual("example", planned.Text);
+        view.FindControl<TextBox>("ArchiveName")!.Text = "New project";
+        Dispatcher.UIThread.RunJobs();
+        Assert.AreEqual("New project", planned.Text);
         var proxy = view.FindControl<Button>("ProxyToggle")!;
         proxy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();

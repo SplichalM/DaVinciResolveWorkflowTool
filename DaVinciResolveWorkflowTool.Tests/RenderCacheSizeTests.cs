@@ -13,8 +13,11 @@ public class RenderCacheSizeTests
         {
             var cache = Directory.CreateDirectory(Path.Combine(root.FullName, "CacheClips", Guid.NewGuid().ToString()));
             File.WriteAllText(Path.Combine(cache.FullName, "Info.txt"), "Database Name: SPEED\nUser Name: guest\nProject Name: Test\n");
-            File.WriteAllBytes(Path.Combine(cache.FullName, "one.dvcc"), new byte[9]);
-            File.WriteAllBytes(Path.Combine(cache.FullName, "two.dvcc"), new byte[9]);
+            var output = Directory.CreateDirectory(Path.Combine(cache.FullName, Guid.NewGuid().ToString(),
+                Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "Output"));
+            File.WriteAllBytes(Path.Combine(output.FullName, "one.dvcc"), new byte[9]);
+            File.WriteAllBytes(Path.Combine(cache.FullName, "unknown.dvcc"), new byte[777]);
+            File.WriteAllBytes(Path.Combine(output.FullName, "two.dvcc"), new byte[9]);
             File.WriteAllBytes(Path.Combine(cache.FullName, "photo.jpg"), new byte[100]);
             Directory.CreateDirectory(Path.Combine(root.FullName, "Cache"));
             File.WriteAllBytes(Path.Combine(root.FullName, "Cache", "other.dvcc"), new byte[500]);
@@ -28,7 +31,7 @@ public class RenderCacheSizeTests
             if (!OperatingSystem.IsWindows())
             {
                 var link = Path.Combine(cache.FullName, "link.dvcc");
-                File.CreateSymbolicLink(link, Path.Combine(cache.FullName, "one.dvcc"));
+                File.CreateSymbolicLink(link, Path.Combine(output.FullName, "one.dvcc"));
                 Assert.IsNull(RenderCacheSize.Measure(root.FullName, "Test", default, path => path));
                 File.Delete(link);
             }

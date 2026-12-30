@@ -78,10 +78,11 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     private CancellationTokenSource? destinationRequest;
     private CancellationTokenSource? cacheRequest;
     private long? renderCacheBytes;
+    private MediaInventory? mediaInventory;
     private bool cachePending;
     private void SelectedChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(Project.MeasuredBytes)) NotifySettings();
+        if (e.PropertyName is nameof(Project.MeasuredBytes) or nameof(Project.ExternalBytes)) NotifySettings();
     }
     private void ShowPanel(Project? project, bool details)
     {
@@ -103,10 +104,12 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         if (ShowArchiveSettings)
         {
             _ = LoadDestinationAsync();
-            if (!ReferenceEquals(cacheProject, selected)) _ = LoadRenderCacheAsync(selected!);
+            if (!ReferenceEquals(cacheProject, selected)) InventoryTask = LoadRenderCacheAsync(selected!);
         }
     }
 
+    internal Func<string, string, CancellationToken, Task<RuntimeMedia?>> MediaProbe { get; set; } = ResolveMediaProbe.ReadAsync;
+    internal Task InventoryTask { get; private set; } = Task.CompletedTask;
     private Project? cacheProject;
     private async Task LoadRenderCacheAsync(Project project)
     {
@@ -116,12 +119,17 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         cacheProject = project;
         cachePending = true;
         renderCacheBytes = null;
+        mediaInventory = null;
         NotifySettings();
         try
         {
-            var result = await Task.Run(() => project.Roots.Length == 1 && !project.Shared
-                ? RenderCacheSize.Measure(project.Roots[0], project.Name, request.Token) : null, request.Token);
-            if (!request.IsCancellationRequested && ReferenceEquals(project, selected)) renderCacheBytes = result;
+            var runtime = await MediaProbe(project.Id, project.Name, request.Token);
+            var result = await Task.Run(() => MediaInventory.Read(project, Projects, runtime, request.Token), request.Token);
+            if (!request.IsCancellationRequested && ReferenceEquals(project, selected))
+            {
+                mediaInventory = result;
+                renderCacheBytes = result.Size(MediaKind.RenderCache);
+            }
         }
         catch (OperationCanceledException) { }
         finally
@@ -129,14 +137,19 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             if (ReferenceEquals(cacheRequest, request)) { cacheRequest = null; cachePending = false; NotifySettings(); }
         }
     }
-    public string RenderCacheDisplay => cachePending ? "-- GB" : renderCacheBytes is long bytes
-        ? $"≥ {bytes / 1073741824d:0.##} GB" : "?? GB";
+    private string MediaDisplay(MediaKind kind) => cachePending ? "-- GB" : mediaInventory?.Size(kind) is long bytes ? MediaInventory.FormatSize(bytes) : "?? GB";
+    public string RenderCacheDisplay => MediaDisplay(MediaKind.RenderCache);
+    public string ProxyDisplay => MediaDisplay(MediaKind.Proxy);
+    public string OptimizedDisplay => cachePending ? "-- GB" : mediaInventory?.Size(MediaKind.Optimized) is long exact
+        ? MediaInventory.FormatSize(exact) : mediaInventory?.OptimizedUpperBound is long upper
+        ? "≤ " + MediaInventory.FormatUpper(upper) : "?? GB";
     private void ResetArchiveSettings()
     {
         cacheRequest?.Cancel();
         cacheProject = null;
         cachePending = false;
         renderCacheBytes = null;
+        mediaInventory = null;
         destinationRequest?.Cancel();
         changeProjectName = false;
         unifyNames = 0;
@@ -169,11 +182,27 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         get => changeProjectName;
         set { changeProjectName = value; if (value) unifyNames = 0; NotifySettings(); }
     }
-    public string NewProjectName { get; set; } = "";
+    public string NewProjectName
+    {
+        get;
+        set { if (field == value) return; field = value; NotifySettings(); }
+    } = "";
     public string? RequestedName => ChangeProjectName && !string.IsNullOrWhiteSpace(NewProjectName) ? NewProjectName.Trim() : null;
     private int unifyNames;
     public bool MatchNamesActive => unifyNames != 0;
-    public string ArchiveTotalDisplay => selected?.SizeMeasured == false ? "-- GB" : "?? GB";
+    public string PlannedArchiveName => RequestedName ?? (unifyNames == 1 ? selected?.Name : FolderNamePlaceholder) ?? "Unavailable";
+    public string ArchiveTotalDisplay
+    {
+        get
+        {
+            if (cachePending) return "-- GB";
+            if (mediaInventory == null) return selected?.SizeMeasured == false ? "-- GB" : "?? GB";
+            if (!mediaInventory.HasBase) return "?? GB";
+            var total = mediaInventory.Estimate(IncludeProxy, IncludeCache, IncludeOptimized);
+            return (total.Bounded ? "≤ " + MediaInventory.FormatUpper(total.Bytes) : "≈ " + MediaInventory.FormatSize(total.Bytes)) + (total.Complete || total.Bounded ? "" : " ± ?");
+        }
+    }
+    public string ArchiveTotalHint => "Working folder size; optional media and external dependencies are not fully classified. The final archive may be smaller or larger.";
     public string UnifyNamesLabel => unifyNames switch { 1 => "Use Resolve Project Name", 2 => "Use Project Folder Name", _ => "Off" };
     public void CycleNames() { unifyNames = (unifyNames + 1) % 3; if (unifyNames != 0) changeProjectName = false; NotifySettings(); }
     public string FolderNamePlaceholder => selected?.Roots.Length == 1 ? System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(selected.Roots[0])) : "Unavailable";
@@ -347,7 +376,13 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                 var bytes = await Task.Run(() => volume.HasNestedMount(group.Key)
                     ? null : (measure ?? ProjectArchiverService.Measure)(group.Key, token));
                 if (token.IsCancellationRequested) return;
-                foreach (var project in group) project.SetSize(bytes);
+                foreach (var project in group)
+                {
+                    project.SetSize(bytes);
+                    var external = await Task.Run(() => MediaPoolPaths.MeasureExternal(group.Key, project.MediaPoolPaths, project.MediaPoolComplete, token));
+                    if (token.IsCancellationRequested) return;
+                    project.SetExternalSize(external.Bytes, external.Complete);
+                }
                 if (bytes is long size && size <= long.MaxValue - sum) sum += size;
                 else incomplete = true;
                 Capacity = volume.Capacity with { Projects = sum, Incomplete = incomplete };
