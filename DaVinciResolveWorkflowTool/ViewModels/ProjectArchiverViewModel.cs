@@ -84,6 +84,10 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public bool SharedCustomSelection { get; private set; }
     public string SharedStrategyLabel => SharedCustomSelection ? "Custom Selection" : "Archive Together";
     public bool ShowSharedSelection => ShowSharedProjectSettings && SharedCustomSelection;
+    public bool ShowNamingSettings => ShowTransferSettings &&
+        (!ShowSharedProjectSettings || SelectedSharedProjects.Length == 1);
+    private Project? NamingProject => ShowSharedProjectSettings && SelectedSharedProjects.Length == 1
+        ? SelectedSharedProjects[0] : selected;
     public SharedProjectChoice[] SharedProjectChoices { get; private set; } = [];
     public Project[] SelectedSharedProjects => SharedProjectChoices
         .Where(choice => !SharedCustomSelection || choice.IsSelected).Select(choice => choice.Project).ToArray();
@@ -98,7 +102,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     }
 
     private void SharedChoiceChanged(object? sender, PropertyChangedEventArgs e) =>
-        NotifyValues(nameof(SelectedSharedProjects), nameof(ShowSharedRetentionWarning));
+        NotifySharedSettings();
 
     private void SetSharedChoices(Project? project)
     {
@@ -112,9 +116,21 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         foreach (var choice in SharedProjectChoices) choice.PropertyChanged += SharedChoiceChanged;
     }
 
-    private void NotifySharedSettings() => NotifyValues(nameof(ShowSharedProjectSettings),
-        nameof(SharedCustomSelection), nameof(SharedStrategyLabel), nameof(ShowSharedSelection),
-        nameof(SharedProjectChoices), nameof(SelectedSharedProjects), nameof(ShowSharedRetentionWarning));
+    private void NotifySharedSettings()
+    {
+        if (!ShowNamingSettings)
+        {
+            changeProjectName = false;
+            unifyNames = 0;
+            resettingSettings = true;
+            NewProjectName = "";
+            resettingSettings = false;
+        }
+        NotifyValues(nameof(ShowSharedProjectSettings), nameof(SharedCustomSelection), nameof(SharedStrategyLabel),
+            nameof(ShowSharedSelection), nameof(SharedProjectChoices), nameof(SelectedSharedProjects),
+            nameof(ShowSharedRetentionWarning), nameof(ShowNamingSettings));
+        NotifySettings();
+    }
 
     public void SelectCard(Project project) => ShowPanel(project, false);
     public void ClosePanel() => ShowPanel(null, false);
@@ -269,18 +285,18 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public bool ChangeProjectName
     {
         get => changeProjectName;
-        set { changeProjectName = value; if (value) unifyNames = 0; NotifySettings(); }
+        set { if (value && !ShowNamingSettings) return; changeProjectName = value; if (value) unifyNames = 0; NotifySettings(); }
     }
     public string NewProjectName
     {
         get;
-        set { if (field == value) return; field = value; NotifySettings(); }
+        set { if (field == value || (!ShowNamingSettings && value.Length != 0)) return; field = value; NotifySettings(); }
     } = "";
-    public string? RequestedName => ChangeProjectName && !string.IsNullOrWhiteSpace(NewProjectName) ? NewProjectName.Trim() : null;
+    public string? RequestedName => ShowNamingSettings && ChangeProjectName && !string.IsNullOrWhiteSpace(NewProjectName) ? NewProjectName.Trim() : null;
     private int unifyNames;
     public bool MatchNamesActive => unifyNames != 0;
     public string PlannedArchiveName => RequestedName ?? (unifyNames == 1
-        ? selected?.ResolveProjectName ?? FolderNamePlaceholder : FolderNamePlaceholder);
+        ? NamingProject?.ResolveProjectName ?? FolderNamePlaceholder : FolderNamePlaceholder);
     public string ArchiveTotalDisplay
     {
         get
@@ -291,7 +307,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     }
     public string ArchiveTotalHint => ShowRestoreSettings ? "Measured archive folder size." : "Working folder size; optional media and external dependencies are not fully classified. The final archive may be smaller or larger.";
     public string UnifyNamesLabel => unifyNames switch { 1 => "Use Resolve Project Name", 2 => "Use Project Folder Name", _ => "Off" };
-    public void CycleNames() { unifyNames = (unifyNames + 1) % 3; if (unifyNames != 0) changeProjectName = false; NotifySettings(); }
+    public void CycleNames() { if (!ShowNamingSettings) return; unifyNames = (unifyNames + 1) % 3; if (unifyNames != 0) changeProjectName = false; NotifySettings(); }
     public string FolderNamePlaceholder
     {
         get
