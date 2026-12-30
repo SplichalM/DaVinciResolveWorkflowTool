@@ -76,6 +76,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     }
 
     private CancellationTokenSource? destinationRequest;
+    private CancellationTokenSource? cacheRequest;
+    private long? renderCacheBytes;
+    private bool cachePending;
     private void SelectedChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(Project.MeasuredBytes)) NotifySettings();
@@ -97,11 +100,43 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         PropertyChanged?.Invoke(this, new(nameof(ShowDetails)));
         PropertyChanged?.Invoke(this, new(nameof(ShowArchiveSettings)));
         NotifySettings();
-        if (ShowArchiveSettings) _ = LoadDestinationAsync();
+        if (ShowArchiveSettings)
+        {
+            _ = LoadDestinationAsync();
+            if (!ReferenceEquals(cacheProject, selected)) _ = LoadRenderCacheAsync(selected!);
+        }
     }
 
+    private Project? cacheProject;
+    private async Task LoadRenderCacheAsync(Project project)
+    {
+        cacheRequest?.Cancel();
+        using var request = new CancellationTokenSource();
+        cacheRequest = request;
+        cacheProject = project;
+        cachePending = true;
+        renderCacheBytes = null;
+        NotifySettings();
+        try
+        {
+            var result = await Task.Run(() => project.Roots.Length == 1 && !project.Shared
+                ? RenderCacheSize.Measure(project.Roots[0], project.Name, request.Token) : null, request.Token);
+            if (!request.IsCancellationRequested && ReferenceEquals(project, selected)) renderCacheBytes = result;
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (ReferenceEquals(cacheRequest, request)) { cacheRequest = null; cachePending = false; NotifySettings(); }
+        }
+    }
+    public string RenderCacheDisplay => cachePending ? "-- GB" : renderCacheBytes is long bytes
+        ? $"≥ {bytes / 1073741824d:0.##} GB" : "?? GB";
     private void ResetArchiveSettings()
     {
+        cacheRequest?.Cancel();
+        cacheProject = null;
+        cachePending = false;
+        renderCacheBytes = null;
         destinationRequest?.Cancel();
         changeProjectName = false;
         unifyNames = 0;
