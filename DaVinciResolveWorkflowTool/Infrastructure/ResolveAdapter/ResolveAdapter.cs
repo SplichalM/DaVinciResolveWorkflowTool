@@ -19,7 +19,7 @@ internal interface IArchiveResolve
     Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
         string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
         bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token);
-    Task RemoveIsolatedAsync(string name, string id, string scratch, CancellationToken token);
+    Task RemoveIsolatedAsync(string name, string id, string scratch, string? expectedDatabaseHash, CancellationToken token);
 }
 
 public sealed class ResolveAdapter : IArchiveResolve
@@ -80,8 +80,8 @@ public sealed class ResolveAdapter : IArchiveResolve
         RequireDatabase(result);
         return result.Warning;
     }
-    async Task IArchiveResolve.RemoveIsolatedAsync(string name, string id, string scratch, CancellationToken token) =>
-        RequireDatabase(await RunAsync(new { Action = "remove_isolated", SourceName = name, Id = id, Scratch = scratch,
+    async Task IArchiveResolve.RemoveIsolatedAsync(string name, string id, string scratch, string? expectedDatabaseHash, CancellationToken token) =>
+        RequireDatabase(await RunAsync(new { Action = "remove_isolated", SourceName = name, Id = id, Scratch = scratch, ExpectedDatabaseHash = expectedDatabaseHash,
             LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token));
 
     private void RequireDatabase(Response response)

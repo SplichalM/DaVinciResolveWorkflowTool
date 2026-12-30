@@ -39,6 +39,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         bool published = false;
         bool preserveScratch = false;
         string? quarantine = null;
+        MoveJournal? journal = null;
         try
         {
             progress?.Invoke("Preparing Resolve project");
@@ -52,6 +53,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             var mandatory = live.Media.Concat(project.AllMediaPaths).Distinct(Paths).ToArray();
             progress?.Invoke("Building file list");
             var plan = ArchiveFileTransfer.Build(project, work, archive, options, mandatory, live.Proxies, token);
+            var excludedHashes = options.Move ? ArchiveMoveSafety.HashExcluded(plan, originalState!, token) : null;
             var free = ProjectVolume.Read(archiveRoot).Capacity;
             if (!free.Ready || checked(plan.Bytes + new FileInfo(snapshot).Length + 16 * 1024 * 1024) > free.Free)
                 throw new IOException("Not enough free space for the files and exported Resolve project.");
@@ -100,6 +102,11 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             { JsonSerializer.Serialize(stream, manifest, new JsonSerializerOptions { WriteIndented = true }); stream.Flush(true); }
             token.ThrowIfCancellationRequested();
             if (ArchiveFileTransfer.Hash(drp, token) != drpHash) throw new IOException("DRP checksum mismatch.");
+            var archiveHashes = manifest.Files.ToDictionary(f => Path.Combine(plan.Destination, f.Path), f => f.SHA256, Paths);
+            if (plan.Files.Any(f => !archiveHashes.TryGetValue(Path.Combine(plan.Destination, f.Relative), out var hash) || hash != hashes[f.Source]))
+                throw new IOException("Incomplete archive manifest.");
+            archiveHashes.Add(manifestPath, ArchiveFileTransfer.Hash(manifestPath, token));
+            var finalState = ArchiveMoveSafety.PublishedState(plan.Destination, archiveHashes, token);
             File.Delete(Path.Combine(plan.Destination, IncompleteMarker));
             published = true;
             if (cleanupWarning != null)
@@ -109,76 +116,64 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             }
             if (!options.Move) return new(plan.Destination, false);
 
-            // Never remove anything outside the original working folder, and never remove a shared folder.
-            // Recheck the project library and all source files just before the irreversible step.
+            // No destructive action until every source and archive file has been rechecked and leased.
             progress?.Invoke("Rechecking original before Move");
-            if (checkLibrary) CheckShared(project, work, library, token);
-            if (database != null && ArchiveFileTransfer.Hash(database, token) != dbHash)
-                return new(plan.Destination, false, "Archive verified; the Resolve project changed. Original retained.");
-            ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, true, token);
-            if (!SameState(originalState!, SourceState(root, token)))
-                return new(plan.Destination, false, "Archive verified; the original folder changed. Original retained.");
             if (!plan.CoversSource(originalState!))
                 return new(plan.Destination, false, "Archive verified; unarchived files outside proven excluded helper categories. Original retained.");
+            var sourceHashes = ArchiveMoveSafety.CombineSourceHashes(hashes, excludedHashes!);
+            using var archiveLease = MoveReadLease.Acquire(archiveHashes, token);
+            using var sourceLease = MoveReadLease.Acquire(sourceHashes, token);
+            void VerifyArchive(CancellationToken ct)
+            {
+                archiveLease.Recheck(ct);
+                ArchiveMoveSafety.VerifyArchiveInventory(plan.Destination, finalState, ct);
+            }
+            VerifyArchive(token);
+            ArchiveMoveSafety.RequireState(root, originalState!, token);
+            sourceLease.Recheck(token);
+            if (checkLibrary) CheckShared(project, work, library, token);
+            ArchiveMoveSafety.RequireState(root, originalState!, token);
+            ArchiveMoveSafety.RequireDatabase(database, dbHash, token); // Last slow check before the native call.
             token.ThrowIfCancellationRequested();
-            // Remove only the precisely identified Resolve entry after all verification. This releases Resolve's
-            // open source handles on Windows; if it fails, do not touch the working folder.
-            token.ThrowIfCancellationRequested();
-            preserveScratch = true; // An uncertain native outcome may still reference the isolated scratch directory.
-            await resolve.RemoveIsolatedAsync(project.Name, project.Id, scratch.FullName, CancellationToken.None);
-            preserveScratch = false;
-            // Once the live entry is removed, complete cleanup or retain the source files with a warning.
-            // Rename when possible; some Windows filesystem/Resolve handles prevent renaming the directory.
             var renamed = Path.Combine(Path.GetDirectoryName(root)!, ".archive-moved-" + Guid.NewGuid().ToString("N"));
+            journal = new MoveJournal(root, plan.Destination, renamed, [project.Id]);
+            journal.Record("before-project-removal", project.Id);
+            preserveScratch = true;
+            await resolve.RemoveIsolatedAsync(project.Name, project.Id, scratch.FullName, dbHash, CancellationToken.None);
+            preserveScratch = false;
+            journal.Record("project-removed", project.Id);
+            // Keep archive handles open through cleanup, but release source handles before renaming.
+            ArchiveMoveSafety.RequireState(root, originalState!, CancellationToken.None);
+            sourceLease.Recheck(CancellationToken.None);
+            VerifyArchive(CancellationToken.None);
+            if (checkLibrary && SharedArchiveExecution.HasRemainingUse(root, work, library, CancellationToken.None))
+                return new(plan.Destination, false, "Archive verified; another project needs the original files. Recovery log: " + journal.Path);
+            sourceLease.Dispose();
             quarantine = root;
             try
             {
                 ArchiveFileTransfer.Check(root);
-                var remaining = SourceState(root, CancellationToken.None);
-                // Resolve's isolated project deletion must leave ALL original working files unchanged.
-                if (!SameState(originalState!, remaining))
-                    throw new IOException("Original changed during isolated project removal.");
-                for (int attempt = 0; attempt < 3; attempt++)
-                {
-                    try { Directory.Move(root, renamed); quarantine = renamed; break; }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    {
-                        if (attempt < 2) await Task.Delay(350);
-                    }
-                }
-                if (!SameState(originalState!, SourceState(quarantine, CancellationToken.None)))
-                    throw new IOException("Original changed during Move.");
-                foreach (var file in plan.Files.Where(f => ArchiveFileTransfer.Inside(root, f.Source)))
-                {
-                    var relative = Path.GetRelativePath(root, file.Source);
-                    var moved = Path.Combine(quarantine, relative);
-                    if (ArchiveFileTransfer.Hash(moved, CancellationToken.None) != hashes[file.Source])
-                        throw new IOException("Original checksum changed.");
-                }
-                // Delete only entries present in the verified inventory, never recursively delete an unfamiliar tree.
-                foreach (var entry in originalState!.Where(x => !x.Value.Directory))
-                {
-                    var path = Path.Combine(quarantine, entry.Key);
-                    ArchiveFileTransfer.Check(path);
-                    var info = new FileInfo(path);
-                    if (info.Length != entry.Value.Length || info.LastWriteTimeUtc != entry.Value.Written)
-                        throw new IOException("Unexpected change in original folder.");
-                    File.Delete(path);
-                }
-                foreach (var entry in originalState!.Where(x => x.Value.Directory).OrderByDescending(x => x.Key.Length))
-                    Directory.Delete(Path.Combine(quarantine, entry.Key), false);
-                Directory.Delete(quarantine, false);
-                quarantine = null;
+                ArchiveMoveSafety.RequireState(root, originalState!, CancellationToken.None);
+                journal.Record("before-quarantine");
+                Directory.Move(root, renamed); // Never fall back to deletion in the active source folder.
+                quarantine = renamed;
+                journal.Record("quarantined");
+                if (checkLibrary && SharedArchiveExecution.HasRemainingUse(root, work, library, CancellationToken.None))
+                    throw new IOException("A new project dependency appeared; quarantined files retained.");
+                journal.Record("before-cleanup");
+                ArchiveMoveSafety.DeleteQuarantine(root, quarantine, originalState!, sourceHashes,
+                    () => VerifyArchive(CancellationToken.None), CancellationToken.None);
+                journal.Record("complete");
                 return new(plan.Destination, true);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return new(plan.Destination, false, "Archive verified; some original files were retained in " + quarantine);
+                return new(plan.Destination, false, "Archive verified; original files retained in " + quarantine + ". " + ex.Message + " Recovery log: " + journal.Path);
             }
         }
         catch (Exception ex) when (published && (ex is IOException or UnauthorizedAccessException or OperationCanceledException))
         {
-            return new(staging!, false, "Archive verified. Original cleanup stopped: " + ex.Message);
+            return new(staging!, false, "Archive verified. Original cleanup stopped: " + ex.Message + (journal != null ? " Recovery log: " + journal.Path : ""));
         }
         catch (Exception ex) when (staging != null && !published && ex is not OperationCanceledException)
         {
@@ -186,6 +181,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         }
         finally
         {
+            journal?.Dispose();
             // Scratch may contain isolated native working folders. Retain them on uncertainty,
             // and never enumerate/delete unexpected contents managed by Resolve.
             if (!preserveScratch)

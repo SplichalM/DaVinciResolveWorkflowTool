@@ -1,4 +1,5 @@
 """Local DaVinci Resolve Studio bridge. JSON request/response, no shell commands."""
+import hashlib
 import json
 import os
 import re
@@ -430,9 +431,20 @@ def relink(pm, request):
                 retained.append(temp_name)
     return {"Success": True, "Warning": "Temporary Resolve projects retained for safety: " + ", ".join(retained) if retained else None}
 
+def verify_source_database(request):
+    expected = request.get("ExpectedDatabaseHash")
+    require(isinstance(expected, str) and re.fullmatch(r"[a-fA-F0-9]{64}", expected),
+            "Original project database checksum is missing")
+    path = os.path.join(request["SourceFolder"], "Project.db")
+    with open(path, "rb") as file:
+        actual = hashlib.file_digest(file, "sha256").hexdigest()
+    require(actual.lower() == expected.lower(), "Original Resolve project changed after export")
+
 def remove_isolated(pm, request):
     """Remove only a verified project from the library, isolating working paths first."""
     check_current(pm, request)
+    if isinstance(pm, GuardedManager):
+        verify_source_database(request)  # Just before loading the original; no native mutations before this check.
     project = locate(pm, request)
     project_id = identity(project)
     require(project_id and project_id == wanted(request) and project.GetName() == request["SourceName"],

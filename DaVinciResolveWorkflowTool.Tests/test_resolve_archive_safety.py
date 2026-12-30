@@ -1,4 +1,5 @@
 """Offline regression tests for the Resolve bridge; never connects to DaVinci Resolve."""
+import hashlib
 import importlib.util
 import pathlib
 import tempfile
@@ -377,6 +378,15 @@ class LibraryGuardTests(unittest.TestCase):
         self.pm.SetCurrentDatabase = lambda _: True
         with self.assertRaises(RuntimeError):
             module.GuardedManager(self.pm, self.request, allow_switch=True)
+        self.assertEqual(self.pm.deleted, [])
+
+    def test_source_database_rechecked_before_native_removal(self):
+        path = pathlib.Path(self.request["SourceFolder"]) / "Project.db"
+        self.request["ExpectedDatabaseHash"] = hashlib.sha256(path.read_bytes()).hexdigest().upper()
+        module.verify_source_database(self.request)
+        path.write_bytes(b"changed")
+        with self.assertRaises(RuntimeError):
+            module.verify_source_database(self.request)
         self.assertEqual(self.pm.deleted, [])
 
     def test_source_folder_in_other_library_rejected(self):

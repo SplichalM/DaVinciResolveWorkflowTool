@@ -52,7 +52,7 @@ public sealed class SharedArchiveExecutionTests
             Drp(output, resolveName);
             return Task.FromResult<string?>(WarnSecond && Exports.Count == 2 ? "Cleanup could not be verified" : null);
         }
-        public Task RemoveIsolatedAsync(string name, string id, string scratch, CancellationToken token)
+        public Task RemoveIsolatedAsync(string name, string id, string scratch, string? expectedDatabaseHash, CancellationToken token)
         {
             Assert.HasCount(Snapshots.Count, Exports);
             Assert.IsTrue(File.Exists(Path.Combine(f.Archive, "Group", ArchiveExecution.Manifest)));
@@ -150,6 +150,24 @@ public sealed class SharedArchiveExecutionTests
         Assert.AreEqual(proxy, File.Exists(Path.Combine(outcome.Folder, "ProxyMedia", Path.GetFileName(f.Proxy))));
         Assert.AreEqual(cache, File.Exists(Path.Combine(outcome.Folder, "CacheClip", "render.dvcc")));
         Assert.AreEqual(optimized, File.Exists(Path.Combine(outcome.Folder, "CacheClip", "OptimizedMedia", "optimized.dvcc")));
+    }
+
+    [TestMethod]
+    public async Task NewFileBetweenSharedRemovalsRetainsRemainingProjects()
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        var added = Path.Combine(f.Root, "new-material.mov");
+        var outcome = await new SharedArchiveExecution(resolve).ExecuteAsync(f.Projects, f.Projects, f.Work, f.Archive, "",
+            new("Group", "Ignored", true, true, true, true), message =>
+            {
+                if (message == "Removing verified Resolve project 2/3") File.WriteAllText(added, "new");
+            }, default, false);
+        Assert.IsFalse(outcome.SourceRemoved);
+        Assert.HasCount(1, resolve.Removed);
+        Assert.IsTrue(File.Exists(added));
+        Assert.IsTrue(Directory.Exists(f.Root));
+        StringAssert.Contains(outcome.Warning!, "Recovery log");
     }
 
     [TestMethod]

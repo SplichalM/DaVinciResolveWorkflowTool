@@ -41,6 +41,8 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
         string? staging = null;
         bool cleanupUncertain = false;
         int removed = 0;
+        MoveJournal? journal = null;
+        string? quarantine = null;
         try
         {
             for (int i = 0; i < chosen.Length; i++)
@@ -60,6 +62,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             var media = items.SelectMany(i => i.Live.Media.Concat(i.Project.AllMediaPaths)).Distinct(Paths);
             var proxies = items.SelectMany(i => i.Live.Proxies).Distinct(Paths);
             var plan = ArchiveFileTransfer.Build(chosen[0], work, archive, options, media, proxies, token, members, chosen);
+            var excludedHashes = options.Move ? ArchiveMoveSafety.HashExcluded(plan, original!, token) : null;
             var free = ProjectVolume.Read(archive).Capacity;
             long exportSize = items.Sum(i => new FileInfo(i.Snapshot).Length);
             if (!free.Ready || checked(plan.Bytes + exportSize + 16 * 1024 * 1024) > free.Free)
@@ -135,79 +138,83 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                     throw new IOException("Archive manifest verification failed.");
             }
             VerifyPublished(token);
+            var archiveHashes = manifest.Files.ToDictionary(e => Path.Combine(plan.Destination, e.Path), e => e.SHA256, Paths);
+            archiveHashes.Add(manifestPath, manifestHash);
+            var finalState = ArchiveMoveSafety.PublishedState(plan.Destination, archiveHashes, token);
             File.Delete(Path.Combine(plan.Destination, ArchiveExecution.IncompleteMarker));
             publishedFolder = plan.Destination;
             if (cleanupWarnings.Count != 0)
                 return new(publishedFolder, false, "Shared archive verified; originals retained. " + string.Join(" ", cleanupWarnings));
             if (!options.Move) return new(publishedFolder, false);
 
-            // Never manually delete any part of a shared working folder if even one project still needs it.
             progress?.Invoke("Rechecking shared projects before Move");
-            if (checkLibrary) retainRoot |= CheckMembership(chosen, members, root, work, library, token, options.Move);
-            ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, true, token);
-            if (!ArchiveExecution.SameState(original!, ArchiveExecution.SourceState(root, token)))
-                return new(publishedFolder, false, "Archive verified; the shared source changed. Originals retained.");
-            // Unknown, unarchived files are not deleted even if all known projects were selected.
-            // Disabled named helper categories in the project root are explicitly excluded.
             retainRoot |= !plan.CoversSource(original!);
-            if (items.Any(i => i.Database != null && ArchiveFileTransfer.Hash(i.Database, token) != i.DatabaseHash))
-                return new(publishedFolder, false, "Archive verified; a Resolve project changed. Originals retained.");
-            VerifyPublished(token);
-            token.ThrowIfCancellationRequested();
+            var sourceHashes = ArchiveMoveSafety.CombineSourceHashes(hashes, excludedHashes!);
+            using var archiveLease = MoveReadLease.Acquire(archiveHashes, token);
+            using var sourceLease = MoveReadLease.Acquire(sourceHashes, token);
+            void VerifyArchive(CancellationToken ct)
+            {
+                archiveLease.Recheck(ct);
+                ArchiveMoveSafety.VerifyArchiveInventory(plan.Destination, finalState, ct);
+            }
+            var removedIds = new HashSet<string>(StringComparer.Ordinal);
+            var renamed = Path.Combine(Path.GetDirectoryName(root)!, ".archive-moved-" + Guid.NewGuid().ToString("N"));
+            journal = new MoveJournal(root, plan.Destination, renamed, chosen.Select(p => p.Id));
             foreach (var item in items)
             {
+                var ct = removed == 0 ? token : CancellationToken.None;
                 progress?.Invoke($"Removing verified Resolve project {removed + 1}/{items.Count}");
-                VerifyPublished(CancellationToken.None);
-                if (!ArchiveExecution.SameState(original!, ArchiveExecution.SourceState(root, CancellationToken.None)))
-                    throw new IOException("Shared source changed; remaining projects retained.");
-                // Isolate generated-media locations in Resolve before deleting the individual
-                // project, so that native cleanup does not intentionally target the shared tree.
-                await resolve.RemoveIsolatedAsync(item.Project.Name, item.Project.Id, scratch.FullName, CancellationToken.None);
+                VerifyArchive(ct);
+                ArchiveMoveSafety.RequireState(root, original!, ct);
+                sourceLease.Recheck(ct);
+                if (checkLibrary)
+                    retainRoot |= CheckMembership(chosen.Where(p => !removedIds.Contains(p.Id)).ToArray(),
+                        members.Where(p => !removedIds.Contains(p.Id)).ToArray(), root, work, library, ct, true, removedIds);
+                ArchiveMoveSafety.RequireState(root, original!, ct);
+                foreach (var remaining in items.Where(i => !removedIds.Contains(i.Project.Id)))
+                    ArchiveMoveSafety.RequireDatabase(remaining.Database, remaining.DatabaseHash, ct);
+                ct.ThrowIfCancellationRequested();
+                journal.Record("before-project-removal", item.Project.Id);
+                await resolve.RemoveIsolatedAsync(item.Project.Name, item.Project.Id, scratch.FullName, item.DatabaseHash, CancellationToken.None);
+                removedIds.Add(item.Project.Id);
                 removed++;
+                journal.Record("project-removed", item.Project.Id);
             }
-            if (!ArchiveExecution.SameState(original!, ArchiveExecution.SourceState(root, CancellationToken.None)))
-                return new(publishedFolder, false, "Archive verified; the working folder changed during native cleanup. No files were removed by the application.");
+            ArchiveMoveSafety.RequireState(root, original!, CancellationToken.None);
+            sourceLease.Recheck(CancellationToken.None);
+            VerifyArchive(CancellationToken.None);
             if (checkLibrary) retainRoot |= HasRemainingUse(root, work, library, CancellationToken.None);
             if (retainRoot)
+            {
+                journal.Record("complete-source-retained");
                 return new(publishedFolder, true, "Selected Resolve projects moved. The entire working folder was retained because it is shared or contains unverified files.");
-
-            // Whole-folder cleanup is allowed only after all projects are safely archived and every file has a verified copy.
-            var quarantine = Path.Combine(Path.GetDirectoryName(root)!, ".archive-moved-" + Guid.NewGuid().ToString("N"));
+            }
+            sourceLease.Dispose();
             ArchiveFileTransfer.Check(root);
-            Directory.Move(root, quarantine); // No fallback to deleting from the active source path.
-            if (!ArchiveExecution.SameState(original!, ArchiveExecution.SourceState(quarantine, CancellationToken.None)))
-                return new(publishedFolder, false, "Archive verified; source retained at " + quarantine);
-            foreach (var file in plan.Files.Where(f => ArchiveFileTransfer.Inside(root, f.Source)))
-            {
-                var path = Path.Combine(quarantine, Path.GetRelativePath(root, file.Source));
-                if (ArchiveFileTransfer.Hash(path, CancellationToken.None) != hashes[file.Source])
-                    return new(publishedFolder, false, "Archive verified; source retained at " + quarantine);
-            }
-            VerifyPublished(CancellationToken.None);
-            // Retain quarantined data if any change invalidates the plan.
-            foreach (var entry in original!.Where(x => !x.Value.Directory))
-            {
-                var path = Path.Combine(quarantine, entry.Key);
-                ArchiveFileTransfer.Check(path);
-                var info = new FileInfo(path);
-                if (info.Length != entry.Value.Length || info.LastWriteTimeUtc != entry.Value.Written)
-                    throw new IOException("Source changed during cleanup: " + quarantine);
-                File.Delete(path);
-            }
-            foreach (var entry in original!.Where(x => x.Value.Directory).OrderByDescending(x => x.Key.Length))
-                Directory.Delete(Path.Combine(quarantine, entry.Key), false);
-            Directory.Delete(quarantine, false);
+            ArchiveMoveSafety.RequireState(root, original!, CancellationToken.None);
+            journal.Record("before-quarantine");
+            Directory.Move(root, renamed);
+            quarantine = renamed;
+            journal.Record("quarantined");
+            if (checkLibrary && HasRemainingUse(root, work, library, CancellationToken.None))
+                throw new IOException("A new project dependency appeared; quarantined files retained.");
+            journal.Record("before-cleanup");
+            ArchiveMoveSafety.DeleteQuarantine(root, quarantine, original!, sourceHashes,
+                () => VerifyArchive(CancellationToken.None), CancellationToken.None);
+            journal.Record("complete");
             return new(publishedFolder, true);
         }
         catch (Exception ex) when (publishedFolder != null)
         {
             cleanupUncertain = true;
-            return new(publishedFolder, false, $"Shared archive verified. Move stopped after {removed}/{items.Count} project removals: {ex.Message}");
+            return new(publishedFolder, false, $"Shared archive verified. Move stopped after {removed}/{items.Count} project removals: {ex.Message}" +
+                (quarantine != null ? " Source retained at " + quarantine : "") + (journal != null ? " Recovery log: " + journal.Path : ""));
         }
         catch (Exception ex) when (staging != null && ex is not OperationCanceledException)
         { cleanupUncertain = true; throw new IOException(ex.Message + " Incomplete archive retained at " + staging, ex); }
         finally
         {
+            journal?.Dispose();
             // Retain scratch whenever a native operation has an uncertain outcome. Never delete
             // unknown contents or traverse a directory managed by Resolve.
             if (!cleanupUncertain)
@@ -233,14 +240,14 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
         ArchiveFileTransfer.OverlappingWorkingFolder(root, p.OfflineCachePath) ||
         ArchiveFileTransfer.OverlappingWorkingFolder(root, p.OfflineGalleryPath);
 
-    private static bool HasRemainingUse(string root, string work, string library, CancellationToken token)
+    internal static bool HasRemainingUse(string root, string work, string library, CancellationToken token)
     {
         var scan = new ProjectArchiverService().Scan(library, work, token, includeUnmapped: true);
         try { return scan.Warnings != 0 || scan.Projects.Any(p => !p.MediaPoolComplete || UsesRoot(p, root)); }
         finally { foreach (var project in scan.Projects) project.DisposeThumbnails(); }
     }
 
-    private static bool CheckMembership(Project[] chosen, Project[] members, string root, string work, string library, CancellationToken token, bool requireComplete)
+    private static bool CheckMembership(Project[] chosen, Project[] members, string root, string work, string library, CancellationToken token, bool requireComplete, HashSet<string>? removedIds = null)
     {
         var scan = new ProjectArchiverService().Scan(library, work, token, includeUnmapped: true);
         try
@@ -248,6 +255,8 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             token.ThrowIfCancellationRequested();
             if (requireComplete && (scan.Warnings != 0 || scan.Projects.Any(p => !p.MediaPoolComplete)))
                 throw new IOException("The full Resolve library could not be verified. No shared projects will be removed.");
+            if (removedIds != null && scan.Projects.Any(p => removedIds.Contains(p.Id)))
+                throw new IOException("A removed Resolve project reappeared. Original retained.");
             foreach (var member in members)
             {
                 var current = scan.Projects.SingleOrDefault(p => p.Id == member.Id);

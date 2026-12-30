@@ -57,7 +57,7 @@ public sealed class ArchiveExecutionTests
             Drp(output);
             return Task.FromResult(CleanupWarning);
         }
-        public Task RemoveIsolatedAsync(string name, string id, string scratch, CancellationToken token)
+        public Task RemoveIsolatedAsync(string name, string id, string scratch, string? expectedDatabaseHash, CancellationToken token)
         {
             Assert.IsTrue(Directory.Exists(f.Root));
             Assert.IsTrue(File.Exists(Path.Combine(f.Archive, "Moved", "project.drp")));
@@ -273,6 +273,83 @@ public sealed class ArchiveExecutionTests
         var script = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ResolveArchive.py"));
         Assert.DoesNotContain(".DeleteFolder(", script);
         StringAssert.Contains(script, "pm.DeleteProject(request[\"SourceName\"])");
+    }
+
+    [TestMethod]
+    [DataRow("source-new")]
+    [DataRow("source-same-timestamp")]
+    [DataRow("excluded-cache")]
+    [DataRow("drp")]
+    [DataRow("manifest")]
+    [DataRow("archive-new")]
+    public async Task FinalMoveRecheckRetainsOriginalOnLateChange(string change)
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        void Change(string progress)
+        {
+            if (progress != "Rechecking original before Move") return;
+            var target = Path.Combine(f.Archive, "Moved");
+            switch (change)
+            {
+                case "source-new": Fixture.Put(Path.Combine(f.Root, "new.mov"), "new"); break;
+                case "source-same-timestamp":
+                    var timestamp = File.GetLastWriteTimeUtc(f.Media);
+                    File.WriteAllText(f.Media, "edit");
+                    File.SetLastWriteTimeUtc(f.Media, timestamp);
+                    break;
+                case "excluded-cache":
+                    var cacheTimestamp = File.GetLastWriteTimeUtc(f.Cache);
+                    File.WriteAllText(f.Cache, "alter");
+                    File.SetLastWriteTimeUtc(f.Cache, cacheTimestamp);
+                    break;
+                case "drp": File.AppendAllText(Path.Combine(target, "project.drp"), "changed"); break;
+                case "manifest": File.AppendAllText(Path.Combine(target, ArchiveExecution.Manifest), "changed"); break;
+                case "archive-new": Fixture.Put(Path.Combine(target, "unexpected.txt"), "new"); break;
+            }
+        }
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, true), Change, default, false);
+        Assert.IsFalse(result.SourceRemoved);
+        Assert.IsFalse(resolve.Removed);
+        Assert.IsTrue(Directory.Exists(f.Root));
+    }
+
+    [TestMethod]
+    public async Task QuarantineCollisionNeverFallsBackToDeletingActiveFolder()
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        resolve.NativeCleanup = () =>
+        {
+            var journal = Directory.GetFiles(f.Archive, ".archive-move-*.jsonl").Single();
+            using var prepared = System.Text.Json.JsonDocument.Parse(File.ReadLines(journal).First());
+            var quarantine = prepared.RootElement.GetProperty("Detail").GetProperty("Quarantine").GetString()!;
+            Directory.CreateDirectory(quarantine);
+            Fixture.Put(Path.Combine(quarantine, "unrelated.txt"), "keep");
+        };
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, true), null, default, false);
+        Assert.IsFalse(result.SourceRemoved);
+        Assert.IsTrue(Directory.Exists(f.Root));
+        Assert.AreEqual("main", File.ReadAllText(f.Media));
+        StringAssert.Contains(result.Warning!, "Recovery log");
+    }
+
+    [TestMethod]
+    public async Task MoveJournalRecordsVerifiedRemovalAndQuarantinePhases()
+    {
+        using var f = new Fixture();
+        var result = await new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, true), null, default, false);
+        Assert.IsTrue(result.SourceRemoved, result.Warning);
+        var journal = Directory.GetFiles(f.Archive, ".archive-move-*.jsonl").Single();
+        var log = File.ReadAllText(journal);
+        StringAssert.Contains(log, "before-project-removal");
+        StringAssert.Contains(log, "project-removed");
+        StringAssert.Contains(log, "before-quarantine");
+        StringAssert.Contains(log, "quarantined");
+        StringAssert.Contains(log, "complete");
     }
 
     [TestMethod]
