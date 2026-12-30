@@ -3,6 +3,7 @@ import importlib.util
 import pathlib
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 bridge = pathlib.Path(__file__).resolve().parents[1] / "DaVinciResolveWorkflowTool" / "Infrastructure" / "ResolveAdapter" / "ResolveArchive.py"
@@ -10,10 +11,15 @@ spec = importlib.util.spec_from_file_location("archive_bridge", bridge)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
+SOURCE_ID = '11111111111111111111111111111111'
+TEMP_ID = '22222222222222222222222222222222'
+OTHER_ID = '33333333333333333333333333333333'
+TRANSFER = module.TRANSFER_PREFIX + 'a' * 32
+
 class FakeProject:
     def __init__(self):
         self.settings = {"perfCacheClipsLocation": "shared-cache", "colorGalleryStillsLocation": "shared-gallery"}
-        self.ident = "temporary-id"
+        self.ident = TEMP_ID
         self.refuse = False
         self.name = "temporary"
         self.proxy = ""
@@ -73,6 +79,8 @@ class FakeManager:
         return self.folder
     def GetProjectListInCurrentFolder(self):
         return self.projects
+    def GetFolderListInCurrentFolder(self):
+        return []
     def GetCurrentProject(self):
         return self.current
     def LoadProject(self, name):
@@ -100,9 +108,9 @@ class CleanupSafetyTests(unittest.TestCase):
         self.scratch = tempfile.TemporaryDirectory()
         self.addCleanup(self.scratch.cleanup)
         self.pm = FakeManager()
-        self.request = {"Id": "source-id", "Snapshot": str(pathlib.Path(self.scratch.name) / "source.drp")}
-    def clean(self, identity="temporaryid"):
-        module.clean_import(self.pm, {"DbName": "test"}, "transfer", "temporary", identity, self.request)
+        self.request = {"Id": SOURCE_ID, "Snapshot": str(pathlib.Path(self.scratch.name) / "source.drp")}
+    def clean(self, identity=TEMP_ID):
+        module.clean_import(self.pm, {"DbName": "test"}, TRANSFER, "temporary", identity, self.request, {"temporary", "another-project"})
     def test_only_exact_individual_project_deleted(self):
         self.clean()
         self.assertEqual(self.pm.deleted, ["temporary"])
@@ -111,12 +119,25 @@ class CleanupSafetyTests(unittest.TestCase):
             self.assertTrue(pathlib.Path(path).is_relative_to(self.scratch.name))
     def test_original_identity_rejected(self):
         with self.assertRaises(RuntimeError):
-            self.clean("sourceid")
+            self.clean(SOURCE_ID)
         self.assertFalse(self.pm.deleted)
         self.assertEqual(self.pm.loads, 0)
+    def test_none_or_zero_identity_is_never_accepted(self):
+        for invalid in [None, "", "None", "0" * 32, "not-a-uuid"]:
+            self.pm.project.ident = invalid
+            with self.assertRaises(RuntimeError):
+                self.clean()
+            self.assertFalse(self.pm.deleted)
+
+    def test_unexpected_project_in_private_folder_blocks_cleanup(self):
+        self.pm.projects.append("unexpected")
+        with self.assertRaises(RuntimeError):
+            self.clean()
+        self.assertFalse(self.pm.deleted)
+
     def test_wrong_identity_rejected(self):
         with self.assertRaises(RuntimeError):
-            self.clean("otherid")
+            self.clean(OTHER_ID)
         self.assertFalse(self.pm.deleted)
         self.assertEqual(self.pm.project.settings["perfCacheClipsLocation"], "shared-cache")
     def test_setting_rejected(self):
@@ -152,11 +173,11 @@ class CleanupSafetyTests(unittest.TestCase):
             self.clean()
         self.assertFalse(self.pm.deleted)
     def remove_shared(self):
-        self.pm.project.ident = "source-id"
+        self.pm.project.ident = SOURCE_ID
         self.pm.project.proxy = "shared-proxy.mov"
         self.pm.project.has_clip = True
         self.pm.folder = "transfer"
-        request = {"Id": "source-id", "SourceName": "temporary", "Scratch": self.scratch.name}
+        request = {"Id": SOURCE_ID, "SourceName": "temporary", "Scratch": self.scratch.name}
         with patch.object(module, "locate", side_effect=lambda pm, req: pm.LoadProject(req["SourceName"])):
             module.remove_isolated(self.pm, request)
 
@@ -208,6 +229,58 @@ class CleanupSafetyTests(unittest.TestCase):
             self.clean()
         self.assertFalse(self.pm.deleted)
 
+class TransferIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.pm = FakeManager()
+        self.db = self.pm.database
+        self.folders = {"__WorkflowTool_ArchiveTransfer": ["old-project"]}
+        self.pm.GetFolderListInCurrentFolder = lambda: list(self.folders) if self.pm.folder == "root" else []
+        self.pm.GetProjectListInCurrentFolder = lambda: self.folders.get(self.pm.folder, [])
+        def create(name):
+            self.folders[name] = []
+            return True
+        self.pm.CreateFolder = create
+        def do_import(_, name):
+            self.folders[self.pm.folder].append(name)
+            self.pm.project.name = name
+            return True
+        self.pm.ImportProject = do_import
+
+    def test_new_unique_folder_never_reuses_previous_container(self):
+        first = module.create_transfer_folder(self.pm, self.db)
+        second = module.create_transfer_folder(self.pm, self.db)
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.folders["__WorkflowTool_ArchiveTransfer"], ["old-project"])
+        self.assertEqual(self.folders[first], [])
+        self.assertEqual(self.folders[second], [])
+
+    def test_uuid_collision_refuses_to_use_existing_folder(self):
+        self.folders[TRANSFER] = []
+        with patch.object(module.uuid, "uuid4", return_value=uuid.UUID("a" * 32)):
+            with self.assertRaises(RuntimeError):
+                module.create_transfer_folder(self.pm, self.db)
+        self.assertFalse(self.pm.deleted)
+
+    def test_import_must_have_independent_uuid_and_exact_name(self):
+        folder = module.create_transfer_folder(self.pm, self.db)
+        project, identity = module.import_owned(self.pm, self.db, folder, "fake.drp", "working", set(), {SOURCE_ID})
+        self.assertEqual(identity, TEMP_ID)
+        self.assertEqual(project.GetName(), "working")
+
+    def test_import_rejects_source_or_previous_uuid(self):
+        folder = module.create_transfer_folder(self.pm, self.db)
+        self.pm.project.ident = SOURCE_ID
+        with self.assertRaises(RuntimeError):
+            module.import_owned(self.pm, self.db, folder, "fake.drp", "working", set(), {SOURCE_ID})
+        self.assertFalse(self.pm.deleted)
+
+    def test_import_rejects_unexpected_folder_contents(self):
+        folder = module.create_transfer_folder(self.pm, self.db)
+        self.folders[folder].append("unexpected")
+        with self.assertRaises(RuntimeError):
+            module.import_owned(self.pm, self.db, folder, "fake.drp", "working", set(), {SOURCE_ID})
+        self.assertFalse(self.pm.deleted)
+
 class LibraryGuardTests(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()
@@ -240,7 +313,7 @@ class LibraryGuardTests(unittest.TestCase):
         source = self.speed / "Users" / "guest" / "Projects" / "Nested" / "Original"
         source.mkdir(parents=True)
         (source / "Project.db").write_bytes(b"synthetic database")
-        self.request = {"LibraryPath": str(self.speed), "SourceFolder": str(source), "Id": "source-id",
+        self.request = {"LibraryPath": str(self.speed), "SourceFolder": str(source), "Id": SOURCE_ID,
                         "SourceName": "temporary", "ExpectedDatabase": None}
 
     def test_read_only_preflight_reports_switch_without_changing_anything(self):
@@ -264,7 +337,7 @@ class LibraryGuardTests(unittest.TestCase):
         self.assertEqual(self.switches, [self.expected])
         self.assertEqual(guarded.GetCurrentDatabase(), self.expected)
         self.assertEqual(module.source_route(self.request), ["Nested"])
-        self.pm.project.ident = "source-id"
+        self.pm.project.ident = SOURCE_ID
         module.locate(guarded, self.request)
         self.assertEqual(self.pm.folder, "Nested")
 

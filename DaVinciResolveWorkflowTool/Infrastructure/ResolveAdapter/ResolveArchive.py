@@ -15,11 +15,20 @@ def require(value, message):
 def norm(path):
     return os.path.normcase(os.path.normpath(path))
 
+def verified_id(value):
+    require(isinstance(value, str) and value.strip(), "Resolve project identity is missing")
+    try:
+        project_id = uuid.UUID(value)
+    except (ValueError, AttributeError):
+        raise RuntimeError("Resolve project identity is not a valid UUID")
+    require(project_id.int != 0, "Resolve project identity is empty")
+    return project_id.hex
+
 def identity(project):
-    return str(project.GetUniqueId()).replace("-", "").strip("{}").lower()
+    return verified_id(project.GetUniqueId())
 
 def wanted(request):
-    return request["Id"].replace("-", "").strip("{}").lower()
+    return verified_id(request["Id"])
 
 def frames(path):
     if not path or not os.path.isabs(path):
@@ -173,13 +182,14 @@ def locate(pm, request):
 
 def check_current(pm, request, allow_source=False):
     current = pm.GetCurrentProject()
-    if current and identity(current) == wanted(request) and not allow_source:
-        raise RuntimeError("The original project was reopened during archiving; save and close it, then retry")
-    if current and identity(current) != wanted(request):
-        # A new empty project is harmless; do not close or overwrite another edit.
-        if current.GetName() != "Untitled Project" or current.GetTimelineCount() != 0:
-            raise RuntimeError("Save and close the currently open Resolve project, then retry")
+    if not current:
+        return current
+    # An empty untitled project has no useful edit to protect and may have no UUID.
+    if current.GetName() == "Untitled Project" and current.GetTimelineCount() == 0:
         require(not list(clips(current)), "Close the currently open Resolve project")
+        return current
+    require(identity(current) == wanted(request), "Save and close the currently open Resolve project, then retry")
+    require(allow_source, "The original project was reopened during archiving; save and close it, then retry")
     return current
 
 def project_files(project):
@@ -221,20 +231,69 @@ def update_settings(project, request, pm):
             require(norm(project.GetSetting(key)) == norm(target), "Resolve did not retain the working folder: " + key)
             # Resolve may reset these settings when a DRP is imported.
 
+TRANSFER_PREFIX = "__WorkflowTool_ArchiveTransfer_"
+
+def exact_names(values):
+    require(isinstance(values, (list, tuple)) and all(isinstance(v, str) and v for v in values)
+            and len(values) == len(set(values)), "Resolve folder inventory unavailable or ambiguous")
+    return set(values)
+
 def open_transfer_folder(pm, database, folder):
+    require(re.fullmatch(re.escape(TRANSFER_PREFIX) + r"[0-9a-f]{32}", folder), "Invalid private transfer folder")
     require(pm.GetCurrentDatabase() == database, "Resolve project library changed")
     require(pm.GotoRootFolder(), "Could not open Resolve library root")
     require(pm.OpenFolder(folder), "Could not open transfer folder")
     require(pm.GetCurrentFolder() == folder, "Resolve transfer folder changed")
 
-def clean_import(pm, database, folder, name, project_id, request):
+def verify_transfer_context(pm, database, folder, names):
+    require(pm.GetCurrentDatabase() == database and pm.GetCurrentFolder() == folder,
+            "Resolve library or private transfer folder changed")
+    require(exact_names(pm.GetProjectListInCurrentFolder()) == set(names) and
+            not exact_names(pm.GetFolderListInCurrentFolder()), "Private transfer folder inventory changed")
+
+def verify_temp_project(pm, database, folder, names, name, project_id):
+    verify_transfer_context(pm, database, folder, names)
+    current = require(pm.GetCurrentProject(), "Temporary Resolve project is not open")
+    require(current.GetName() == name and identity(current) == verified_id(project_id),
+            "Temporary project name or UUID changed")
+    guard(pm)
+
+def create_transfer_folder(pm, database):
+    require(pm.GotoRootFolder(), "Could not open Resolve library root")
+    before = exact_names(pm.GetFolderListInCurrentFolder())
+    folder = TRANSFER_PREFIX + uuid.uuid4().hex
+    require(folder not in before, "Private transfer folder already exists")
+    require(pm.CreateFolder(folder), "Could not create private transfer folder")
+    require(exact_names(pm.GetFolderListInCurrentFolder()) == before | {folder},
+            "Resolve library folders changed during creation")
+    open_transfer_folder(pm, database, folder)
+    verify_transfer_context(pm, database, folder, set())
+    return folder
+
+def import_owned(pm, database, folder, snapshot, name, prior_names, excluded_ids):
+    open_transfer_folder(pm, database, folder)
+    verify_transfer_context(pm, database, folder, prior_names)
+    require(name and name not in prior_names, "Temporary import name collision")
+    require(pm.ImportProject(snapshot, name), "Could not import archive project")
+    names = set(prior_names) | {name}
+    verify_transfer_context(pm, database, folder, names)
+    project = require(pm.LoadProject(name), "Could not load archive working copy")
+    project_id = identity(project)
+    require(project.GetName() == name and project_id not in excluded_ids,
+            "Resolve did not create an independent temporary project")
+    verify_temp_project(pm, database, folder, names, name, project_id)
+    return project, project_id
+
+def clean_import(pm, database, folder, name, project_id, request, owned_names):
     """Delete an identified temporary project only after isolating its effective cache paths."""
-    require(project_id and project_id != wanted(request), "Unsafe temporary project identity")
+    project_id = verified_id(project_id)
+    require(project_id != wanted(request) and name in owned_names, "Unsafe temporary project identity")
     check_current(pm, request)
     open_transfer_folder(pm, database, folder)
-    require(name in (pm.GetProjectListInCurrentFolder() or []), "Temporary project is missing")
+    verify_transfer_context(pm, database, folder, owned_names)
     project = require(pm.LoadProject(name), "Could not load temporary project for cleanup")
     require(identity(project) == project_id and project.GetName() == name, "Temporary project identity changed")
+    verify_temp_project(pm, database, folder, owned_names, name, project_id)
     scratch = tempfile.mkdtemp(prefix="cleanup-", dir=os.path.dirname(request["Snapshot"]))
     try:
         # Never let a temporary import point at shared or archived cache/gallery during deletion.
@@ -243,56 +302,54 @@ def clean_import(pm, database, folder, name, project_id, request):
         for aliases, leaf, mandatory in [
             (("perfCacheClipsLocation", "cacheClipPath", "cacheFilesLocation", "cacheFileLocation"), "CacheClip", True),
             (("colorGalleryStillsLocation", "galleryStillsPath", "galleryStillLocation", "galleryStillsLocation"), "Gallery", True),
-            (("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder"), "ProxyMedia", False)
+            (("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder"), "ProxyMedia", False),
+            (("optimizedMediaPath", "optimizedMediaLocation", "optimizedMediaFolder"), "OptimizedMedia", False)
         ]:
-            key = next((k for k in settings if k.lower() in {a.lower() for a in aliases}), None)
-            require(key or not mandatory, "Cannot isolate temporary working folder: " + leaf)
-            if key:
+            keys = [k for k in settings if k.lower() in {a.lower() for a in aliases}]
+            require(keys or not mandatory, "Cannot isolate temporary working folder: " + leaf)
+            for key in keys:
                 target = os.path.join(scratch, leaf)
-                os.makedirs(target, exist_ok=False)
-                guard(pm)
+                os.makedirs(target, exist_ok=True)
+                verify_temp_project(pm, database, folder, owned_names, name, project_id)
                 require(project.SetSetting(key, target), "Could not isolate temporary working folder")
                 guard(pm)
                 paths[key] = norm(target)
         # Proxy unlink affects only this disposable project's metadata, not media files.
         for clip, _, proxy in clips(project):
             if proxy:
-                guard(pm)
+                verify_temp_project(pm, database, folder, owned_names, name, project_id)
                 require(clip.UnlinkProxyMedia(), "Could not unlink temporary proxy")
                 guard(pm)
+        verify_temp_project(pm, database, folder, owned_names, name, project_id)
         require(pm.SaveProject(), "Could not save temporary cleanup settings")
         require(pm.CloseProject(project), "Could not close temporary project")
         project = None
         open_transfer_folder(pm, database, folder)
+        verify_transfer_context(pm, database, folder, owned_names)
         project = require(pm.LoadProject(name), "Could not verify temporary cleanup settings")
         require(identity(project) == project_id and project.GetName() == name, "Temporary project identity changed")
         require(all(norm(project.GetSetting(k) or "") == v for k, v in paths.items()),
                 "Resolve did not retain isolated working folders")
         require(not any(proxy for _, _, proxy in clips(project)), "Temporary proxy link remained")
+        verify_temp_project(pm, database, folder, owned_names, name, project_id)
         require(pm.CloseProject(project), "Could not close temporary project for deletion")
         project = None
-        require(pm.GetCurrentDatabase() == database and pm.GetCurrentFolder() == folder,
-                "Resolve library or folder changed before cleanup")
+        verify_transfer_context(pm, database, folder, owned_names)
+        check_current(pm, request)
         require(pm.DeleteProject(name), "Resolve did not remove temporary project")
-        require(name not in (pm.GetProjectListInCurrentFolder() or []), "Temporary project remains")
+        verify_transfer_context(pm, database, folder, set(owned_names) - {name})
     finally:
-        if project and identity(project) == project_id:
-            pm.CloseProject(project)
+        if project:
+            current = pm.GetCurrentProject()
+            if current and current.GetName() == name and identity(current) == project_id:
+                verify_temp_project(pm, database, folder, owned_names, name, project_id)
+                pm.CloseProject(project)
 
 def relink(pm, request):
     check_current(pm, request)
-    require(pm.GotoRootFolder(), "Could not open Resolve library root")
     database = require(pm.GetCurrentDatabase(), "Resolve project library unavailable")
-    # Keep one empty transfer container instead of deleting Resolve folders.
-    temp = "__WorkflowTool_ArchiveTransfer"
-    if temp not in (pm.GetFolderListInCurrentFolder() or []):
-        require(pm.CreateFolder(temp), "Could not create temporary Resolve folder")
-    open_transfer_folder(pm, database, temp)
-    if request["ResolveName"] in (pm.GetProjectListInCurrentFolder() or []):
-        require(pm.GotoRootFolder(), "Could not open Resolve library root")
-        temp += "_" + uuid.uuid4().hex
-        require(pm.CreateFolder(temp), "Could not create temporary Resolve folder")
-        open_transfer_folder(pm, database, temp)
+    # Never reuse a container from an earlier operation, even when it looks empty.
+    temp = create_transfer_folder(pm, database)
     project = None
     verification = None
     imports = []
@@ -300,11 +357,10 @@ def relink(pm, request):
     try:
         # Import using the requested name only inside our private temporary folder.
         name = request["ResolveName"]
-        require(pm.ImportProject(request["Snapshot"], name), "Could not import archive working copy")
-        project = require(pm.LoadProject(name), "Could not load archive working copy")
-        require(project.GetName() == name, "Resolve did not retain the requested project name")
-        require(identity(project) and identity(project) != wanted(request), "Resolve did not create an independent project")
-        imports.append((name, identity(project)))
+        project, work_id = import_owned(pm, database, temp, request["Snapshot"], name, set(), {wanted(request)})
+        imports.append((name, work_id))
+        def verify_work():
+            verify_temp_project(pm, database, temp, {name}, name, work_id)
         media, proxy = path_map(request, "Media"), path_map(request, "Proxies")
         groups = defaultdict(list)
         expected = []
@@ -315,32 +371,33 @@ def relink(pm, request):
             source_proxy = original_proxy_links.get(norm(source), source_proxy)
             expected.append((clip, target, mapped_path(source_proxy, proxy) if source_proxy and request["IncludeProxy"] else None))
         for folder, items in groups.items():
-            guard(pm)
+            verify_work()
             require(project.GetMediaPool().RelinkClips(items, folder), "Resolve could not relink all clips in " + folder)
             guard(pm)
         for clip, target, target_proxy in expected:
             require(norm(clip.GetClipProperty("File Path") or "") == target, "Relink verification failed for " + str(clip.GetName()))
             if target_proxy:
-                guard(pm)
+                verify_work()
                 require(clip.LinkProxyMedia(target_proxy), "Failed to link copied proxy")
                 guard(pm)
                 require(norm(clip.GetClipProperty("Proxy Media Path") or "") == target_proxy, "Proxy link verification failed")
             elif clip.GetClipProperty("Proxy Media Path"):
-                guard(pm)
+                verify_work()
                 require(clip.UnlinkProxyMedia(), "Failed to unlink excluded proxy")
                 guard(pm)
+        verify_work()
         update_settings(project, request, pm)
+        verify_work()
         require(pm.SaveProject(), "Could not save relinked project copy")
+        verify_work()
         require(pm.ExportProject(name, request["Output"], True), "Could not export relinked DRP")
         require(os.path.isfile(request["Output"]), "DRP export is missing")
         require(pm.CloseProject(project), "Could not close working copy")
         project = None
         check_name = "__Verified_" + uuid.uuid4().hex
-        require(pm.ImportProject(request["Output"], check_name), "Could not reopen archived DRP")
-        verification = require(pm.LoadProject(check_name), "Could not load verification project")
-        require(verification.GetName() == check_name and identity(verification) and
-                identity(verification) not in {wanted(request), imports[0][1]}, "Verification project is not independent")
-        imports.append((check_name, identity(verification)))
+        verification, check_id = import_owned(pm, database, temp, request["Output"], check_name,
+                                              {name}, {wanted(request), work_id})
+        imports.append((check_name, check_id))
         # Resolve may reset cache/gallery working locations when importing a DRP.
         # The exported copy was configured before export; authoritative media and proxy links
         # must nevertheless survive the reopen. Generated data remains in the archive.
@@ -349,19 +406,27 @@ def relink(pm, request):
         expected_proxy = {norm(v) for v in proxy.values()}
         require(set(actual) == expected_media, "Reopened archive does not reference exactly the copied media")
         require(set(actual_proxies) == expected_proxy, "Reopened archive proxy paths do not match copied proxies")
+        verify_temp_project(pm, database, temp, {name, check_name}, check_name, check_id)
         require(pm.CloseProject(verification), "Could not close verification project")
         verification = None
     finally:
-        # Never close a different project if Resolve failed to return the expected copy.
-        if verification and any(identity(verification) == i for _, i in imports):
-            pm.CloseProject(verification)
-        if project and any(identity(project) == i for _, i in imports):
-            pm.CloseProject(project)
+        # Only names and UUIDs registered by successful imports in this invocation are owned.
+        remaining_names = {n for n, _ in imports}
+        for opened in (verification, project):
+            if opened:
+                try:
+                    name, project_id = opened.GetName(), identity(opened)
+                    require((name, project_id) in imports, "Unverified temporary import")
+                    verify_temp_project(pm, database, temp, remaining_names, name, project_id)
+                    require(pm.CloseProject(opened), "Could not close owned temporary project")
+                except Exception:
+                    retained.append("Unverified open import")
         for temp_name, temp_id in reversed(imports):
             try:
-                clean_import(pm, database, temp, temp_name, temp_id, request)
+                clean_import(pm, database, temp, temp_name, temp_id, request, remaining_names)
+                remaining_names.remove(temp_name)
             except Exception:
-                # A failed identity/path check must not fall back to folder deletion.
+                # A failed identity/path check must never fall back to folder deletion.
                 retained.append(temp_name)
     return {"Success": True, "Warning": "Temporary Resolve projects retained for safety: " + ", ".join(retained) if retained else None}
 
