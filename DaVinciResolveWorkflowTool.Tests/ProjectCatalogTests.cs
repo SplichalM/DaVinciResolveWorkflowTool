@@ -1,0 +1,522 @@
+using System.Buffers.Binary;
+using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
+using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
+using DaVinciResolveWorkflowTool.ViewModels;
+using Microsoft.Data.Sqlite;
+
+namespace DaVinciResolveWorkflowTool.Tests;
+
+[TestClass]
+public sealed class ProjectCatalogTests
+{
+    private readonly DirectoryInfo temp = Directory.CreateTempSubdirectory();
+    private string Library => Path.Combine(temp.FullName, "Library");
+    private string Work => Path.Combine(temp.FullName, "Work");
+    private string Root => Path.Combine(Work, "Černý les");
+    private string Clip => Path.Combine(Root, "raw", "a.mov");
+
+    [TestInitialize]
+    public void Setup() => Directory.CreateDirectory(Path.GetDirectoryName(Clip)!);
+
+    [TestCleanup]
+    public void Cleanup() => temp.Delete(true);
+
+    private string Fixture(string name, params string[] paths)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Library, "Users", "guest",
+            "Projects", "Nested", Guid.NewGuid().ToString()));
+        var path = Path.Combine(folder.FullName, "Project.db");
+        Execute(path, $"""
+            CREATE TABLE SM_Project(ProjectName TEXT, SM_Project_id TEXT, LastModTimeInSecs INTEGER);
+            INSERT INTO SM_Project VALUES ('{name}', 'p1', 1700000000);
+            CREATE TABLE Sm2Timeline(Name TEXT, Sequence INTEGER);
+            CREATE TABLE Sm2Sequence(Sm2Sequence_id INTEGER, Resolution BLOB, FrameRate BLOB);
+            INSERT INTO Sm2Sequence VALUES (1, NULL, NULL), (2, NULL, NULL),
+                (3, X'00000000000004BF0000000000000870', X'00000000000049400000000000000000');
+            INSERT INTO Sm2Timeline VALUES ('A', 1), ('B', 2);
+            CREATE TABLE Sm2TiItem(MediaFilePath TEXT);
+            """);
+        foreach (var media in paths)
+            Execute(path, "INSERT INTO Sm2TiItem VALUES ($path)", media);
+        return path;
+    }
+
+    private static void Execute(string file, string sql, string media = "")
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = file, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("$path", media);
+        command.ExecuteNonQuery();
+    }
+
+    [TestMethod]
+    public void FiltersBySegmentNormalizesAndKeepsSharedProjects()
+    {
+        var outside = Path.Combine(Work + "shop", "other", "a.mov");
+        Fixture("Other", outside, "", "relative/file.mov", Path.Combine(Work, "..", "b.mov"));
+        Fixture("One", Clip, Path.Combine(Root, "raw", "..", "raw", "a.mov"), outside, "");
+        Fixture("Two", OperatingSystem.IsWindows() ? Clip.ToUpperInvariant() : Clip);
+        Fixture("Three", Clip, Path.Combine(Work, "B", "b.mov"));
+        var result = new ProjectArchiverService().Scan(Library, Work);
+        Assert.AreEqual(0, result.Warnings);
+        Assert.HasCount(3, result.Projects);
+        Assert.IsTrue(result.Projects.All(p => p.Shared));
+        var one = result.Projects.Single(p => p.Name == "One");
+        Assert.AreEqual(2, one.MediaCount);
+        Assert.AreEqual(1, one.ExternalCount);
+        Assert.AreEqual(2L, one.Timelines);
+        Assert.AreEqual("p1", one.Id);
+        Assert.AreEqual(1700000000L, one.Modified?.ToUnixTimeSeconds());
+        Assert.AreEqual(Root, ProjectArchiverService.OpenTarget(one)?.FullName);
+        var ambiguous = result.Projects.Single(p => p.Name == "Three");
+        Assert.HasCount(2, ambiguous.Roots);
+        Assert.IsNull(ProjectArchiverService.OpenTarget(ambiguous));
+        Assert.AreEqual(2, ProjectArchiverService.SizeGroups(result.Projects).Single().Count());
+    }
+
+    [TestMethod]
+    public void IncompleteSchemaIsReportedAndSourceUntouched()
+    {
+        Execute(Fixture("Bad", Clip), "ALTER TABLE Sm2TiItem RENAME COLUMN MediaFilePath TO Unknown");
+        Execute(Fixture("Missing", Clip), "DROP TABLE SM_Project");
+        var db = Fixture("Partial", Clip);
+        Execute(db, "DROP TABLE Sm2Timeline; ALTER TABLE SM_Project DROP COLUMN LastModTimeInSecs");
+        var before = File.ReadAllBytes(db);
+        var stamp = File.GetLastWriteTimeUtc(db);
+        var result = new ProjectArchiverService().Scan(Library, Work);
+        Assert.AreEqual(3, result.Warnings);
+        Assert.IsNull(result.Projects.Single().Timelines);
+        Assert.IsNull(result.Projects.Single().Modified);
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(db));
+        Assert.AreEqual(stamp, File.GetLastWriteTimeUtc(db));
+        Assert.HasCount(1, Directory.GetFiles(Path.GetDirectoryName(db)!));
+    }
+
+    [TestMethod]
+    public void SkipsSidecarsAndExclusiveLocks()
+    {
+        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+            File.WriteAllText(Fixture("Busy", Clip) + suffix, "");
+        using var locked = File.Open(Fixture("Locked", Clip), FileMode.Open, FileAccess.Read, FileShare.None);
+        var result = new ProjectArchiverService().Scan(Library, Work);
+        Assert.AreEqual(4, result.Warnings);
+        Assert.IsEmpty(result.Projects);
+    }
+
+    [TestMethod]
+    public void MeasuresNestedFilesAndReportsMissingOrLinkedFolders()
+    {
+        File.WriteAllBytes(Clip, new byte[1000]);
+        File.WriteAllBytes(Path.Combine(Root, "b"), new byte[24]);
+        Fixture("Test", Clip);
+        var p = new ProjectArchiverService().Scan(Library, Work).Projects.Single();
+        Assert.AreEqual(string.Empty, p.CardFolderLabel);
+        Assert.AreEqual("-- B", p.Size);
+        p.SetSize(ProjectArchiverService.Measure(Root));
+        Assert.AreEqual("1 KB", p.Size);
+        Assert.IsTrue(p.CanOpen);
+        Directory.Move(Root, Root + "2");
+        Assert.IsNull(ProjectArchiverService.OpenTarget(p));
+        p.SetSize(ProjectArchiverService.Measure(Root));
+        Assert.AreEqual("?? B", p.Size);
+        Assert.IsFalse(p.CanOpen);
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(Root, Root + "2");
+            Assert.IsNull(ProjectArchiverService.Measure(Root));
+            Directory.CreateSymbolicLink(Path.Combine(Library, "Users", "alias"),
+                Path.Combine(Library, "Users", "guest"));
+            Assert.HasCount(1, new ProjectArchiverService().Scan(Library, Work).Projects);
+        }
+    }
+
+    [TestMethod]
+    public async Task PanelSeparatesCardSelectionFromDetailsAndClearsOnRefresh()
+    {
+        var model = new ProjectArchiverViewModel();
+        var first = new ProjectArchiverDataModel("Edit", "a", [Root], 1, 0, 1, null);
+        var second = first with { Name = "Color", Id = "b" };
+        Assert.IsFalse(model.HasSelection);
+        model.SelectCard(first);
+        Assert.IsTrue(model.ShowArchiveSettings);
+        Assert.IsFalse(model.ShowDetails);
+        model.ToggleDetails(first);
+        Assert.IsTrue(first.DetailsActive);
+        Assert.IsFalse(model.ShowArchiveSettings);
+        model.ToggleDetails(second);
+        Assert.IsFalse(first.DetailsActive);
+        Assert.IsTrue(second.DetailsActive);
+        Assert.AreSame(second, model.SelectedProject);
+        model.SelectCard(second);
+        Assert.IsFalse(second.DetailsActive);
+        Assert.IsTrue(model.ShowArchiveSettings);
+        model.ClosePanel();
+        Assert.IsNull(model.SelectedProject);
+        model.ToggleDetails(first);
+        model.ToggleDetails(first);
+        Assert.IsFalse(model.HasSelection);
+        model.ToggleDetails(second);
+        await model.RefreshAsync();
+        Assert.IsFalse(second.DetailsActive);
+        Assert.IsFalse(model.HasSelection);
+        Assert.IsFalse(model.ShowArchiveSettings);
+        Assert.IsFalse(model.ShowDetails);
+    }
+
+    [TestMethod]
+    public async Task CatalogReportsSingularAndPluralProjectCounts()
+    {
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        {
+            ProjectFolder = Work,
+            ResolveProjectFilesFolder = Library
+        };
+        var model = new ProjectArchiverViewModel(settings);
+        Fixture("A", Clip);
+        await model.RefreshAsync();
+        Assert.AreEqual("1 Project Available to Archive", model.Status);
+        Fixture("B", Clip);
+        await model.RefreshAsync();
+        Assert.AreEqual("2 Projects Available to Archive", model.Status);
+    }
+
+    [TestMethod]
+    public async Task RefreshPublishesCardsBeforeSizingAndDiscardsCancelledResults()
+    {
+        Fixture("First", Clip);
+        Fixture("Second", Clip);
+        File.WriteAllBytes(Clip, new byte[128]);
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        {
+            ProjectFolder = Work,
+            ResolveProjectFilesFolder = Library
+        };
+        var model = new ProjectArchiverViewModel(settings);
+        ProjectArchiverDataModel[]? cancelled = null;
+        model.PropertyChanged += (_, _) =>
+        {
+            if (model.Projects.Length == 0 || cancelled != null) return;
+            cancelled = model.Projects;
+            model.Cancel();
+        };
+        await model.RefreshAsync();
+        await model.RefreshAsync();
+        Assert.IsNotNull(cancelled);
+        Assert.IsTrue(cancelled.All(p => p.Size == "-- B"));
+        Assert.HasCount(2, model.Projects);
+        Assert.IsTrue(model.Projects.All(p => p.Size == "128 B"));
+        Assert.AreEqual(128L, model.Capacity.Projects);
+        Assert.IsFalse(model.Capacity.Pending);
+        Assert.IsFalse(model.Capacity.Incomplete);
+        Assert.IsTrue(model.Capacity.Ready);
+    }
+
+    [TestMethod]
+    public void ReadsOnlyTimelineSequencesAndListsDistinctValidFormats()
+    {
+        var db = Fixture("Formats", Clip);
+        ProjectArchiverDataModel Scan() => new ProjectArchiverService().Scan(Library, Work).Projects.Single();
+        var empty = Scan();
+        Assert.AreEqual("Resolution unavailable", empty.ResolutionLabel);
+        Assert.AreEqual("Frame rate unavailable", empty.FpsLabel);
+        Execute(db, """
+            UPDATE Sm2Sequence SET Resolution=X'0000000000000F000000000000000870',
+                FrameRate=X'00000000000039400000000000000000' WHERE Sm2Sequence_id=1;
+            UPDATE Sm2Sequence SET Resolution=zeroblob(16),
+                FrameRate=X'00000000000039400000000000000000' WHERE Sm2Sequence_id=2;
+            """);
+        var single = Scan();
+        Assert.AreEqual("3840 × 2160", single.ResolutionLabel);
+        Assert.AreEqual("25 fps", single.FpsLabel);
+        Execute(db, """
+            UPDATE Sm2Sequence SET Resolution=X'00000000000008700000000000000F00',
+                FrameRate=X'00000000000049400000000000000000' WHERE Sm2Sequence_id=2;
+            """);
+        var mixed = Scan();
+        Assert.AreEqual("Mixed resolutions", mixed.ResolutionLabel);
+        Assert.AreEqual("Mixed frame rates", mixed.FpsLabel);
+        Assert.AreEqual("2160 × 3840, 3840 × 2160", mixed.ResolutionDetail);
+        Assert.AreEqual("25 fps, 50 fps", mixed.FpsDetail);
+    }
+
+    [TestMethod]
+    public void RejectsUnknownEncodingsAndToleratesMissingSequenceSchema()
+    {
+        var db = Fixture("Unknown", Clip);
+        Execute(db, """
+            UPDATE Sm2Sequence SET Resolution=X'0000000000000F00000000000000087000',
+                FrameRate=X'00000000000039400000000000000001' WHERE Sm2Sequence_id=1;
+            UPDATE Sm2Sequence SET Resolution=X'FFFFFFFFFFFFFFFF0000000000000870',
+                FrameRate=X'000000000000F87F0000000000000000' WHERE Sm2Sequence_id=2;
+            """);
+        var service = new ProjectArchiverService();
+        var project = service.Scan(Library, Work).Projects.Single();
+        Assert.IsEmpty(project.Resolutions);
+        Assert.IsEmpty(project.Rates);
+        foreach (var sql in new[] { "ALTER TABLE Sm2Sequence DROP COLUMN FrameRate", "DROP TABLE Sm2Sequence" })
+        {
+            Execute(db, sql);
+            var result = service.Scan(Library, Work);
+            Assert.AreEqual(1, result.Warnings);
+            Assert.AreEqual(2L, result.Projects.Single().Timelines);
+            Assert.IsEmpty(result.Projects.Single().Rates);
+        }
+    }
+
+    [TestMethod]
+    public void SharedAndAmbiguousRootsPreserveResolveNamesAndIdentities()
+    {
+        Fixture("First edit", Clip);
+        Execute(Fixture("Second edit", Clip), "UPDATE SM_Project SET SM_Project_id='p2'");
+        Fixture("2026_01_02 Conflict", Clip, Path.Combine(Work, "Other", "b.mov"));
+        var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
+        var shared = projects.Where(p => p.Roots.Length == 1 && p.Roots[0] == Root).OrderBy(p => p.Id).ToArray();
+        Assert.HasCount(2, shared);
+        Assert.IsTrue(shared.All(p => p.Shared && p.CardFolderLabel == "Shared"));
+        Assert.AreEqual(("First edit", "p1"), (shared[0].Name, shared[0].Id));
+        Assert.AreEqual(("Second edit", "p2"), (shared[1].Name, shared[1].Id));
+        var conflict = projects.Single(p => p.Roots.Length > 1);
+        Assert.AreEqual("Shared", conflict.CardFolderLabel);
+        Assert.AreEqual("Ambiguous", conflict.Size);
+        Assert.AreEqual("Project Folder · Ambiguous · Shared", conflict.FolderLabel);
+        Assert.AreEqual("2026_01_02 Conflict", conflict.Name);
+        Assert.AreEqual(new DateOnly(2026, 1, 2), conflict.NameDate);
+    }
+
+    [TestMethod]
+    public void SortsByResolveNamesAndDatesRegardlessOfFolderNames()
+    {
+        Fixture("2025_03_04 Later", Path.Combine(Work, "2020_01_01 A", "a.mov"));
+        Fixture("2024_02_29 Earlier", Path.Combine(Work, "Z", "a.mov"));
+        Fixture("2023_02_29 Invalid", Path.Combine(Work, "2019_01_01 B", "a.mov"));
+        var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
+        string[] Sorted(int mode) => ProjectArchiverViewModel.Sort(projects, mode)
+            .Select(p => p.Name).ToArray();
+        CollectionAssert.AreEqual(new[] { "2024_02_29 Earlier", "2025_03_04 Later", "2023_02_29 Invalid" }, Sorted(0));
+        CollectionAssert.AreEqual(new[] { "2023_02_29 Invalid", "2024_02_29 Earlier", "2025_03_04 Later" }, Sorted(1));
+        CollectionAssert.AreEqual(new[] { "2025_03_04 Later", "2024_02_29 Earlier", "2023_02_29 Invalid" }, Sorted(2));
+        Assert.IsNull(projects.Single(p => p.Name == "2023_02_29 Invalid").NameDate);
+    }
+
+    [TestMethod]
+    public void DetailsKeepLibraryAndWorkingFoldersSeparate()
+    {
+        var file = Fixture("Edit", Clip, Path.Combine(temp.FullName, "external.mov"));
+        Fixture("Grade", Clip);
+        var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
+        var edit = projects.Single(p => p.Name == "Edit");
+        Assert.AreEqual(Path.GetDirectoryName(file), edit.ProjectFileFolder);
+        Assert.AreEqual(Root, edit.Roots.Single());
+        Assert.AreEqual("Project Folder · Shared", edit.FolderLabel);
+        Assert.IsTrue(edit.HasExternalPaths);
+        Assert.IsFalse(projects.Single(p => p.Name == "Grade").HasExternalPaths);
+        Assert.AreEqual("Last modified   Unavailable", (edit with { Modified = null }).ModifiedLabel);
+    }
+
+    [TestMethod]
+    public void SortsRealDatesBeforeUndatedNames()
+    {
+        string[] names = ["Z", "2024_02_29 A", "2023_02_29", "2022_01_01", "A"];
+        var items = names.Select(n => new ProjectArchiverDataModel(n, "", [], 0, 0, null, null)).ToArray();
+        CollectionAssert.AreEqual(new[] { names[3], names[1], names[2], "A", "Z" },
+            ProjectArchiverViewModel.Sort(items, 0).Select(p => p.Name).ToArray());
+        Assert.AreEqual(names[2], ProjectArchiverViewModel.Sort(items, 1)[1].Name);
+        Assert.AreEqual("Z", ProjectArchiverViewModel.Sort(items, 2)[0].Name);
+    }
+
+    private static byte[] SetupBlob(byte[] message)
+    {
+        using var encoder = new ZstdSharp.Compressor();
+        var frame = encoder.Wrap(message).ToArray();
+        byte[] blob = [.. Convert.FromHexString(
+            "00000001000000020000000e00530065007400750070004200410000000c0000000000000000010000000081"),
+            .. frame];
+        BinaryPrimitives.WriteInt32BigEndian(blob.AsSpan(31), frame.Length + 9);
+        BinaryPrimitives.WriteInt32BigEndian(blob.AsSpan(39), frame.Length + 1);
+        return blob;
+    }
+
+    private ProjectArchiverDataModel ReadSetup(byte[] blob)
+    {
+        var file = Fixture("Setup", Clip);
+        Execute(file, $"CREATE TABLE SM_Config(FieldsBlob BLOB); INSERT INTO SM_Config VALUES (X'{Convert.ToHexString(blob)}')");
+        return new ProjectArchiverService().Scan(Library, Work).Projects.Single();
+    }
+
+    [TestMethod]
+    [DataRow(45, 10, 3840, 1920)]
+    [DataRow(45, 8, 3840, 1606)]
+    [DataRow(109, 10, 1920, 1080)]
+    [DataRow(45, 12, 3840, 1920)]
+    public void ReadsOnlyVerifiedMonitoringDepthsAndLocalCreationTime(int format, int bits, int width, int height)
+    {
+        var output = new byte[196];
+        output[7] = 5;
+        output[15] = (byte)format;
+        output[63] = (byte)bits;
+        BinaryPrimitives.WriteUInt16BigEndian(output.AsSpan(94), (ushort)width);
+        BinaryPrimitives.WriteUInt16BigEndian(output.AsSpan(102), (ushort)height);
+        output[122] = 0x80;
+        output[123] = 0x3f;
+        output.AsSpan(128, 4).Fill(0xff);
+        output[139] = 1;
+        output[146] = 0x02;
+        output[147] = 0x21;
+        output[191] = output[195] = 0x3f;
+        var project = ReadSetup(SetupBlob([8, 1, 0xea, 7, 20, .. "Feb 29 2024 13:04:05"u8,
+            0xda, 14, 0xc4, 1, .. output]));
+        Assert.AreEqual(new DateTime(2024, 2, 29, 13, 4, 5), project.Created);
+        Assert.AreEqual(DateTimeKind.Unspecified, project.Created?.Kind);
+        Assert.AreEqual(bits == 12 ? null : (int?)bits, project.MonitoringBits);
+        Assert.AreEqual(bits == 12 ? "Bit depth unavailable" : $"{bits} bit", project.MonitoringLabel);
+    }
+
+    [TestMethod]
+    [DataRow("corrupt")]
+    [DataRow("length")]
+    [DataRow("version")]
+    [DataRow("wrongOffset")]
+    [DataRow("badPrefix")]
+    [DataRow("truncated")]
+    [DataRow("oversized")]
+    [DataRow("unknown")]
+    public void InvalidSetupLeavesProjectAvailable(string scenario)
+    {
+        var output = new byte[196];
+        output[3] = scenario == "wrongOffset" ? (byte)5 : (byte)0;
+        if (scenario == "badPrefix") output[0] = 1;
+        output[7] = scenario switch { "version" => 6, "wrongOffset" => 0, _ => (byte)5 };
+        output[63] = 10;
+        var blob = scenario switch
+        {
+            "version" or "wrongOffset" or "badPrefix" => SetupBlob([0xea, 7, 20, .. "Feb 30 2024 13:04:05"u8, 0xda, 14, 0xc4, 1, .. output]),
+            "oversized" => SetupBlob(new byte[1024 * 1024 + 1]),
+            "truncated" => SetupBlob([0xea, 7, 20, 1]),
+            _ => SetupBlob([0xea, 7, 20, .. "Feb 29 2024 13:04:05"u8])
+        };
+        if (scenario == "length") blob[31] = 127;
+        if (scenario == "corrupt") blob[48] = 255;
+        if (scenario == "unknown") blob[43] = 0;
+        var project = ReadSetup(blob);
+        Assert.IsNull(project.Created);
+        Assert.IsNull(project.MonitoringBits);
+    }
+
+    [TestMethod]
+    public void CapacitySharesRespectPhysicalDiskBounds()
+    {
+        var capacity = new DiskCapacity(100, 25, 20, false, false);
+        Assert.AreEqual(0.75, capacity.UsedShare);
+        Assert.AreEqual(0.20, capacity.ProjectShare);
+        var sparse = capacity with { Projects = 90 };
+        Assert.AreEqual(0d, sparse.ProjectShare);
+        StringAssert.Contains(sparse.ProjectsText, "Logical only");
+        Assert.IsFalse((capacity with { Free = 101 }).Ready);
+        Assert.IsTrue(ProjectVolume.Read(Path.Combine(Work, "Missing")).Capacity.Ready);
+        Assert.IsFalse(ProjectVolume.Read("relative").Capacity.Ready);
+        var mounts = new ProjectVolume(capacity, [Path.Combine(Root, "mounted")]);
+        Assert.IsTrue(mounts.HasNestedMount(Root));
+        Assert.IsFalse(mounts.HasNestedMount(Root + "2"));
+    }
+
+    [TestMethod]
+    public async Task DashboardReportsProgressAndPartialResultsWithoutCountingAmbiguousRoots()
+    {
+        File.WriteAllBytes(Clip, new byte[256]);
+        Fixture("Edit", Clip);
+        Fixture("Offline", Path.Combine(Work, "Missing", "clip.mov"));
+        Fixture("Ambiguous", Clip, Path.Combine(Work, "Other", "clip.mov"));
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        {
+            ProjectFolder = Work,
+            ResolveProjectFilesFolder = Library
+        };
+        var model = new ProjectArchiverViewModel(settings);
+        var updates = new List<DiskCapacity>();
+        model.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(model.Capacity)) updates.Add(model.Capacity);
+        };
+        await model.RefreshAsync();
+        Assert.IsTrue(updates.Any(c => c.Pending && c.Projects == 256));
+        Assert.IsFalse(model.Capacity.Pending);
+        Assert.AreEqual(256L, model.Capacity.Projects);
+        Assert.IsTrue(model.Capacity.Incomplete);
+        Assert.IsNotNull(model.Capacity.ProjectsHint);
+        Assert.AreEqual((model.Capacity with { Incomplete = false }).ProjectsText, model.Capacity.ProjectsText);
+        model.ToggleDetails(model.Projects[0]);
+        await model.RefreshAsync();
+        Assert.IsFalse(model.HasSelection);
+        Directory.Delete(Root, true);
+        await model.RefreshAsync();
+        Assert.AreEqual("—", model.Capacity.ProjectsText);
+    }
+
+    [TestMethod]
+    public void DiskHeadingUsesOnlyTheResolvedVolume()
+    {
+        var capacity = new DiskCapacity(100, 25, 20, false, false);
+        foreach (var volume in new[] { "D:", "E:", "/", "/Volumes/Media" })
+            Assert.AreEqual($"Projects Disk Usage: {volume}", (capacity with { VolumeName = volume }).Heading);
+        Assert.AreEqual("Projects Disk Usage", DiskCapacity.Loading.Heading);
+        Assert.AreEqual(ProjectVolume.Read(Work).Capacity.Heading, ProjectVolume.Read(Path.Combine(Work, "missing")).Capacity.Heading);
+        Assert.AreEqual("Projects Disk Usage", (DiskCapacity.Unavailable with { VolumeName = "D:" }).Heading);
+    }
+    [TestMethod]
+    public async Task RefreshHandlesMissingAndRestoredWorkingFolders()
+    {
+        Fixture("Edit", Clip);
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        { ProjectFolder = Work, ResolveProjectFilesFolder = Library };
+        var model = new ProjectArchiverViewModel(settings);
+        await model.RefreshAsync();
+        Assert.HasCount(1, model.Projects);
+        Assert.IsFalse(model.ProjectFolderMissing);
+        settings.ProjectFolder = Path.Combine(temp.FullName, "missing");
+        await model.RefreshAsync();
+        Assert.IsEmpty(model.Projects);
+        Assert.IsTrue(model.ProjectFolderMissing);
+        Assert.IsTrue(model.Capacity.Incomplete);
+        Assert.IsTrue(model.Capacity.Ready);
+        settings.ProjectFolder = "relative";
+        await model.RefreshAsync();
+        Assert.IsEmpty(model.Projects);
+        Assert.IsFalse(model.Capacity.Ready);
+        settings.ProjectFolder = Work;
+        settings.ResolveProjectFilesFolder = Path.Combine(temp.FullName, "missing-library");
+        await model.RefreshAsync();
+        Assert.IsFalse(model.ProjectFolderMissing);
+        settings.ResolveProjectFilesFolder = Library;
+        await model.RefreshAsync();
+        Assert.HasCount(1, model.Projects);
+        Directory.Delete(Root, true);
+        Directory.Delete(Work);
+        await model.RefreshAsync();
+        Assert.IsEmpty(model.Projects);
+        Assert.IsTrue(model.ProjectFolderMissing);
+        Assert.IsTrue(model.Capacity.Incomplete);
+    }
+    [TestMethod]
+    public void VolumeRejectsLinkedAncestorAndUnavailableDrive()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            var link = Path.Combine(temp.FullName, "link");
+            Directory.CreateSymbolicLink(link, Work);
+            Assert.IsFalse(ProjectVolume.Read(Path.Combine(link, "missing")).Capacity.Ready);
+        }
+        else
+        {
+            var unavailable = Enumerable.Range('A', 26).Select(c => $"{(char)c}:\\")
+                .FirstOrDefault(path => !DriveInfo.GetDrives().Any(d => string.Equals(d.Name, path, StringComparison.OrdinalIgnoreCase)));
+            if (unavailable != null) Assert.IsFalse(ProjectVolume.Read(Path.Combine(unavailable, "missing")).Capacity.Ready);
+        }
+    }
+}

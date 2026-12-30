@@ -1,0 +1,151 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Shared palette: change these values, not the individual views. -->
+  <Color x:Key="ButtonBorderColor">#42434A</Color>
+  <SolidColorBrush x:Key="ButtonBorderBrush" Color="{StaticResource ButtonBorderColor}"/>
+  <Color x:Key="ButtonGradientTopColor">#34353A</Color>
+  <Color x:Key="ButtonHoverBorderColor">#5A5B60</Color>
+  <SolidColorBrush x:Key="ButtonHoverBorderBrush" Color="{StaticResource ButtonHoverBorderColor}"/>
+  <Color x:Key="ButtonPressedSurfaceColor">#1B1C1F</Color>
+  <SolidColorBrush x:Key="ButtonPressedSurfaceBrush" Color="{StaticResource ButtonPressedSurfaceColor}"/>
+  <Color x:Key="ButtonSurfaceColor">#2B2C31</Color>
+  <SolidColorBrush x:Key="ButtonSurfaceBrush" Color="{StaticResource ButtonSurfaceColor}"/>
+  <Color x:Key="ButtonTextColor">#D5D5D7</Color>
+  <SolidColorBrush x:Key="ButtonTextBrush" Color="{StaticResource ButtonTextColor}"/>
+  <Color x:Key="ButtonTopHighlightColor">#49FFFFFF</Color>
+  <SolidColorBrush x:Key="ButtonTopHighlightBrush" Color="{StaticResource ButtonTopHighlightColor}"/>
+  <Color x:Key="CapacityOtherUsedColor">#626262</Color>
+  <SolidColorBrush x:Key="CapacityOtherUsedBrush" Color="{StaticResource CapacityOtherUsedColor}"/>
+  <Color x:Key="CapacityFreeColor">#72D69D</Color>
+  <SolidColorBrush x:Key="CapacityFreeBrush" Color="{StaticResource CapacityFreeColor}"/>
+  <Color x:Key="CapacityAccentColor">#D94E3C</Color>
+  <SolidColorBrush x:Key="CapacityAccentBrush" Color="{StaticResource CapacityAccentColor}"/>
+  <Color x:Key="CapacitySegmentMidColor">#494A4F</Color>
+  <SolidColorBrush x:Key="CapacitySegmentMidBrush" Color="{StaticResource CapacitySegmentMidColor}"/>
+  <Color x:Key="ClearColor">#00000000</Color>
+  <SolidColorBrush x:Key="ClearBrush" Color="{StaticResource ClearColor}"/>
+  <Color x:Key="CloseHoverColor">#B94235</Color>
+  <SolidColorBrush x:Key="CloseHoverBrush" Color="{StaticResource CloseHoverColor}"/>
+  <Color x:Key="ComboGradientBottomColor">#24252A</Color>
+  <SolidColorBrush x:Key="ComboGradientBottomBrush" Color="{StaticResource ComboGradientBottomColor}"/>
+  <Color x:Key="ComboGradientTopColor">#303136</Color>
+  <Color x:Key="ComboHoverSurfaceColor">#35363B</Color>
+  <SolidColorBrush x:Key="ComboHoverSurfaceBrush" Color="{StaticResource ComboHoverSurfaceColor}"/>
+  <Color x:Key="ComboTextColor">#DFDFE1</Color>
+  <SolidColorBrush x:Key="ComboTextBrush" Color="{StaticResource ComboTextColor}"/>
+  <Color x:Key="ControlBorderHoverColor">#3A3B40</Color>
+  <SolidColorBrush x:Key="ControlBorderHoverBrush" Color="{StaticResource ControlBorderHoverColor}"/>
+  <Color x:Key="ControlIconColor">#C5C6C9</Color>
+  <SolidColorBrush x:Key="ControlIconBrush" Color="{StaticResource ControlIconColor}"/>
+  <Color x:Key="DropdownHoverColor">#2C2D31</Color>
+  <SolidColorBrush x:Key="DropdownHoverBrush" Color="{StaticResource DropdownHoverColor}"/>
+  <Color x:Key="DropdownSelectedSurfaceColor">#36373B</Color>
+  <SolidColorBrush x:Key="DropdownSelectedSurfaceBrush" Color="{StaticResource DropdownSelectedSurfaceColor}"/>
+  <Color x:Key="DropdownSelectedTextColor">#E7E7E9</Color>
+  <SolidColorBrush x:Key="DropdownSelectedTextBrush" Color="{StaticResource DropdownSelectedTextColor}"/>
+  <Color x:Key="DropdownSurfaceColor">#202124</Color>
+  <SolidColorBrush x:Key="DropdownSurfaceBrush" Color="{StaticResource DropdownSurfaceColor}"/>
+  <Color x:Key="DropdownTextColor">#B0B1B5</Color>
+  <SolidColorBrush x:Key="DropdownTextBrush" Color="{StaticResource DropdownTextColor}"/>
+  <Color x:Key="FieldBorderColor">#414247</Color>
+  <SolidColorBrush x:Key="FieldBorderBrush" Color="{StaticResource FieldBorderColor}"/>
+  <Color x:Key="FocusBorderColor">#57585C</Color>
+  <SolidColorBrush x:Key="FocusBorderBrush" Color="{StaticResource FocusBorderColor}"/>
+  <Color x:Key="GaugeTrackColor">#44454A</Color>
+  <SolidColorBrush x:Key="GaugeTrackBrush" Color="{StaticResource GaugeTrackColor}"/>
+  <Color x:Key="InputSurfaceColor">#1D1E21</Color>
+  <SolidColorBrush x:Key="InputSurfaceBrush" Color="{StaticResource InputSurfaceColor}"/>
+  <Color x:Key="MetricBorderColor">#37383D</Color>
+  <SolidColorBrush x:Key="MetricBorderBrush" Color="{StaticResource MetricBorderColor}"/>
+  <Color x:Key="MetricSurfaceColor">#222327</Color>
+  <SolidColorBrush x:Key="MetricSurfaceBrush" Color="{StaticResource MetricSurfaceColor}"/>
+  <Color x:Key="MicroTextColor">#A7A7AB</Color>
+  <SolidColorBrush x:Key="MicroTextBrush" Color="{StaticResource MicroTextColor}"/>
+  <Color x:Key="MutedIconColor">#8C8D92</Color>
+  <SolidColorBrush x:Key="MutedIconBrush" Color="{StaticResource MutedIconColor}"/>
+  <Color x:Key="MutedSurfaceColor">#2D2E32</Color>
+  <SolidColorBrush x:Key="MutedSurfaceBrush" Color="{StaticResource MutedSurfaceColor}"/>
+  <Color x:Key="NavBarDividerColor">#3A3A3C</Color>
+  <SolidColorBrush x:Key="NavBarDividerBrush" Color="{StaticResource NavBarDividerColor}"/>
+  <Color x:Key="NavBarSurfaceColor">#18191C</Color>
+  <SolidColorBrush x:Key="NavBarSurfaceBrush" Color="{StaticResource NavBarSurfaceColor}"/>
+  <Color x:Key="NavIconColor">#85868B</Color>
+  <SolidColorBrush x:Key="NavIconBrush" Color="{StaticResource NavIconColor}"/>
+  <Color x:Key="NavSelectedBorderColor">#49494F</Color>
+  <SolidColorBrush x:Key="NavSelectedBorderBrush" Color="{StaticResource NavSelectedBorderColor}"/>
+  <Color x:Key="NavSelectedIconColor">#E7E7EA</Color>
+  <SolidColorBrush x:Key="NavSelectedIconBrush" Color="{StaticResource NavSelectedIconColor}"/>
+  <Color x:Key="NavSelectedSurfaceColor">#303035</Color>
+  <SolidColorBrush x:Key="NavSelectedSurfaceBrush" Color="{StaticResource NavSelectedSurfaceColor}"/>
+  <Color x:Key="NavSelectedTextColor">#F2F2F4</Color>
+  <SolidColorBrush x:Key="NavSelectedTextBrush" Color="{StaticResource NavSelectedTextColor}"/>
+  <Color x:Key="OptionBorderColor">#313238</Color>
+  <SolidColorBrush x:Key="OptionBorderBrush" Color="{StaticResource OptionBorderColor}"/>
+  <Color x:Key="OptionHoverBorderColor">#77777B</Color>
+  <SolidColorBrush x:Key="OptionHoverBorderBrush" Color="{StaticResource OptionHoverBorderColor}"/>
+  <Color x:Key="OptionSurfaceColor">#1B1C20</Color>
+  <SolidColorBrush x:Key="OptionSurfaceBrush" Color="{StaticResource OptionSurfaceColor}"/>
+  <Color x:Key="OptionTextColor">#8E8F94</Color>
+  <SolidColorBrush x:Key="OptionTextBrush" Color="{StaticResource OptionTextColor}"/>
+  <Color x:Key="PanelDividerColor">#333438</Color>
+  <SolidColorBrush x:Key="PanelDividerBrush" Color="{StaticResource PanelDividerColor}"/>
+  <Color x:Key="PanelSurfaceColor">#28292D</Color>
+  <SolidColorBrush x:Key="PanelSurfaceBrush" Color="{StaticResource PanelSurfaceColor}"/>
+  <Color x:Key="PopupSurfaceColor">#26272C</Color>
+  <SolidColorBrush x:Key="PopupSurfaceBrush" Color="{StaticResource PopupSurfaceColor}"/>
+  <Color x:Key="PrimaryButtonBorderColor">#AA473B</Color>
+  <SolidColorBrush x:Key="PrimaryButtonBorderBrush" Color="{StaticResource PrimaryButtonBorderColor}"/>
+  <Color x:Key="PrimaryButtonHighlightColor">#D97563</Color>
+  <SolidColorBrush x:Key="PrimaryButtonHighlightBrush" Color="{StaticResource PrimaryButtonHighlightColor}"/>
+  <Color x:Key="PrimaryButtonHoverColor">#A24336</Color>
+  <SolidColorBrush x:Key="PrimaryButtonHoverBrush" Color="{StaticResource PrimaryButtonHoverColor}"/>
+  <Color x:Key="PrimaryButtonHoverBorderColor">#DA5140</Color>
+  <SolidColorBrush x:Key="PrimaryButtonHoverBorderBrush" Color="{StaticResource PrimaryButtonHoverBorderColor}"/>
+  <Color x:Key="PrimaryButtonSurfaceColor">#8A392F</Color>
+  <SolidColorBrush x:Key="PrimaryButtonSurfaceBrush" Color="{StaticResource PrimaryButtonSurfaceColor}"/>
+  <Color x:Key="PrimaryButtonTextColor">#F1F1F1</Color>
+  <SolidColorBrush x:Key="PrimaryButtonTextBrush" Color="{StaticResource PrimaryButtonTextColor}"/>
+  <Color x:Key="ProjectAccentColor">#E04F3D</Color>
+  <SolidColorBrush x:Key="ProjectAccentBrush" Color="{StaticResource ProjectAccentColor}"/>
+  <Color x:Key="ProjectHoverColor">#25262A</Color>
+  <SolidColorBrush x:Key="ProjectHoverBrush" Color="{StaticResource ProjectHoverColor}"/>
+  <Color x:Key="SelectedOptionSurfaceColor">#38393E</Color>
+  <SolidColorBrush x:Key="SelectedOptionSurfaceBrush" Color="{StaticResource SelectedOptionSurfaceColor}"/>
+  <Color x:Key="SelectedOptionTextColor">#F0F0F1</Color>
+  <SolidColorBrush x:Key="SelectedOptionTextBrush" Color="{StaticResource SelectedOptionTextColor}"/>
+  <Color x:Key="SelectionAccentColor">#DF5140</Color>
+  <SolidColorBrush x:Key="SelectionAccentBrush" Color="{StaticResource SelectionAccentColor}"/>
+  <Color x:Key="StatusDotColor">#8B8B8D</Color>
+  <SolidColorBrush x:Key="StatusDotBrush" Color="{StaticResource StatusDotColor}"/>
+  <Color x:Key="TextMutedColor">#98989B</Color>
+  <SolidColorBrush x:Key="TextMutedBrush" Color="{StaticResource TextMutedColor}"/>
+  <Color x:Key="TextPrimaryColor">#DEDEE0</Color>
+  <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimaryColor}"/>
+  <Color x:Key="ThumbnailIconColor">#747477</Color>
+  <SolidColorBrush x:Key="ThumbnailIconBrush" Color="{StaticResource ThumbnailIconColor}"/>
+  <Color x:Key="ThumbnailIndexColor">#929295</Color>
+  <SolidColorBrush x:Key="ThumbnailIndexBrush" Color="{StaticResource ThumbnailIndexColor}"/>
+  <Color x:Key="ThumbnailSurfaceColor">#303135</Color>
+  <SolidColorBrush x:Key="ThumbnailSurfaceBrush" Color="{StaticResource ThumbnailSurfaceColor}"/>
+  <Color x:Key="TitleBarSurfaceColor">#1B1D22</Color>
+  <SolidColorBrush x:Key="TitleBarSurfaceBrush" Color="{StaticResource TitleBarSurfaceColor}"/>
+  <Color x:Key="WindowSurfaceColor">#202125</Color>
+  <SolidColorBrush x:Key="WindowSurfaceBrush" Color="{StaticResource WindowSurfaceColor}"/>
+  <!-- Keep Fluent dropdown presenter layers transparent. -->
+  <SolidColorBrush x:Key="ComboBoxItemBackground" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBackgroundPointerOver" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBackgroundPressed" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBackgroundSelected" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedDisabled" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedPointerOver" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedPressed" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBorderBrush" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBorderBrushPointerOver" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBorderBrushPressed" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBorderBrushSelected" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBorderBrushSelectedDisabled" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBorderBrushSelectedPointerOver" Color="Transparent"/>
+    <SolidColorBrush x:Key="ComboBoxItemBorderBrushSelectedPressed" Color="Transparent"/>
+  <Color x:Key="PrimaryButtonGradientTopColor">#984338</Color>
+  <Color x:Key="ToggleCheckedSurfaceColor">#303136</Color>
+  <SolidColorBrush x:Key="ToggleCheckedSurfaceBrush" Color="{StaticResource ToggleCheckedSurfaceColor}"/>
+</ResourceDictionary>

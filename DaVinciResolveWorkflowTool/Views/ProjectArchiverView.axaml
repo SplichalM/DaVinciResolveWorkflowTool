@@ -1,0 +1,145 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:CompileBindings="False" x:Class="DaVinciResolveWorkflowTool.Views.ProjectArchiverView">
+  <UserControl.Styles>
+    <Style Selector="ListBox#Cards ScrollBar:vertical">
+      <Setter Property="AllowAutoHide" Value="False"/>
+    </Style>
+    <Style Selector="ListBoxItem">
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Classes="project">
+            <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ Border.project">
+      <Setter Property="BorderBrush" Value="{DynamicResource ProjectAccentBrush}"/>
+    </Style>
+    <Style Selector="TextBlock.external">
+      <Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/>
+    </Style>
+  </UserControl.Styles>
+  <Grid Margin="18,12" RowDefinitions="Auto,Auto,*" RowSpacing="8">
+    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+      <TextBlock Classes="heading" Text="Project Archiver" VerticalAlignment="Center"/>
+      <ComboBox Grid.Column="1" Width="184" SelectedIndex="{Binding SortIndex, Mode=TwoWay}">
+        <ComboBoxItem Content="Date in name · Oldest first"/>
+        <ComboBoxItem Content="Name · A–Z"/>
+        <ComboBoxItem Content="Name · Z–A"/>
+      </ComboBox>
+      <Button Grid.Column="2" Content="Refresh" Click="RefreshClicked"/>
+    </Grid>
+    <TextBlock Grid.Row="1" Text="{Binding Status}" TextWrapping="Wrap"/>
+    <Grid Grid.Row="2" ColumnSpacing="12">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="2*"/>
+        <ColumnDefinition Width="*" MinWidth="300" MaxWidth="324"/>
+      </Grid.ColumnDefinitions>
+      <Border Classes="panel" Padding="6">
+        <Grid>
+        <ListBox Name="Cards" SelectedItem="{Binding SelectedProject, Mode=TwoWay}" ItemsSource="{Binding Projects}" Background="Transparent"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+          <ListBox.ItemsPanel>
+            <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+          </ListBox.ItemsPanel>
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <Grid Width="216" Background="Transparent" PointerPressed="CardPressed" RowDefinitions="Auto,Auto,*,Auto">
+                <Border Background="Black" Height="121.5"/>
+                <TextBlock Grid.Row="1" Margin="0,4" Text="{Binding Name}" FontWeight="SemiBold"
+                           FontSize="15" TextWrapping="Wrap"/>
+                <StackPanel Grid.Row="3" Spacing="4">
+                  <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="4">
+                    <TextBlock Classes="muted" Text="{Binding ResolutionLabel}" TextWrapping="Wrap"/>
+                    <TextBlock Grid.Row="1" Classes="muted" Text="{Binding FpsLabel}" TextWrapping="Wrap"/>
+                    <TextBlock Grid.Column="1" Classes="micro" Text="{Binding CardFolderLabel}"
+                               HorizontalAlignment="Right"/>
+                    <TextBlock Grid.Column="1" Grid.Row="1" Text="{Binding Size}" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                               Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Normal" FontSize="15"
+                               ToolTip.Tip="Working folder size · ?? B means incomplete"/>
+                  </Grid>
+                  <Grid ColumnDefinitions="Auto,*,Auto">
+                    <Button Classes="open" Classes.active="{Binding DetailsActive}" Content="Details" Click="DetailsClicked"/>
+                    <Button Grid.Column="2" Classes="open" Content="Folder" IsEnabled="{Binding CanOpen}" Click="FolderClicked"/>
+                  </Grid>
+                </StackPanel>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <TextBlock Classes="muted" Text="Project Folder not found. Check Settings."
+                   IsVisible="{Binding ProjectFolderMissing}" HorizontalAlignment="Center"
+                   VerticalAlignment="Center" TextWrapping="Wrap" IsHitTestVisible="False"/>
+        </Grid>
+      </Border>
+      <Border Grid.Column="1" Classes="panel">
+        <Grid RowDefinitions="Auto,*,Auto">
+          <Grid Grid.RowSpan="3" IsVisible="{Binding !HasSelection}" RowDefinitions="14,*,Auto">
+            <TextBlock Classes="muted" Text="{Binding Capacity.Heading}" TextTrimming="CharacterEllipsis"
+                       ToolTip.Tip="{Binding Capacity.Heading}" VerticalAlignment="Center" Margin="0,-5,0,0"/>
+            <Viewbox Grid.Row="1" MaxWidth="246" MaxHeight="246" Stretch="Uniform">
+              <Grid Width="200" Height="200">
+                <Ellipse Margin="1" StrokeThickness="34" Stroke="{DynamicResource PanelSurfaceBrush}"/>
+                <Path Data="{Binding Capacity.UsedArc}" StrokeThickness="34" Stroke="{DynamicResource CapacityAccentBrush}"/>
+                <Path Data="{Binding Capacity.OtherUsedArc}" StrokeThickness="34" Stroke="{DynamicResource CapacityOtherUsedBrush}"/>
+                <TextBlock Text="{Binding Capacity.Percent}" FontSize="36" FontWeight="SemiBold"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Grid>
+            </Viewbox>
+            <Grid RowDefinitions="Auto,Auto,Auto,Auto" Grid.Row="2" ColumnDefinitions="Auto,*" RowSpacing="7" ColumnSpacing="8">
+              <TextBlock Grid.Row="0" Classes="muted" Text="Total capacity" VerticalAlignment="Center"/>
+              <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Capacity.TotalText}" TextAlignment="Right" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="1" Classes="muted" Text="Used" VerticalAlignment="Center"/>
+              <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Capacity.UsedText}" TextAlignment="Right" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="2" Classes="muted" Text="Free" VerticalAlignment="Center"/>
+              <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Capacity.FreeText}" Foreground="{DynamicResource CapacityFreeBrush}" TextAlignment="Right" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="3" Classes="muted" Text="Projects" VerticalAlignment="Center"/>
+              <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Capacity.ProjectsText}" ToolTip.Tip="{Binding Capacity.ProjectsHint}" TextAlignment="Right" TextWrapping="Wrap" Foreground="{DynamicResource CapacityAccentBrush}"/>
+            </Grid>
+          </Grid>
+          <TextBlock Classes="muted" Text="Archive settings" IsVisible="{Binding ShowArchiveSettings}" VerticalAlignment="Center"/>
+          <TextBlock Classes="muted" Text="Details" IsVisible="{Binding ShowDetails}" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+          <Button HorizontalAlignment="Right" AutomationProperties.Name="Close" ToolTip.Tip="Close" IsVisible="{Binding HasSelection}"
+                  Width="30" Height="30" UseLayoutRounding="False" MinHeight="30" Padding="0" Click="CloseClicked">
+            <PathIcon Width="11" Height="11" UseLayoutRounding="False" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Data="M0,2 L2,0 8,6 14,0 16,2 10,8 16,14 14,16 8,10 2,16 0,14 6,8 Z"/>
+          </Button>
+          <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
+            <StackPanel DataContext="{Binding SelectedProject}" Spacing="4" Margin="0,0,8,0">
+              <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding Id}" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding CreatedLabel}" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding ModifiedLabel}" TextWrapping="Wrap"/>
+              <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
+              <TextBlock Text="{Binding TimelineLabel}"/>
+              <TextBlock Text="{Binding MediaCount, StringFormat='Unique timeline paths   {0}'}"/>
+              <TextBlock Classes.external="{Binding HasExternalPaths}" Text="{Binding ExternalCount, StringFormat='External paths   {0}'}"/>
+              <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
+              <TextBlock Classes="muted" Text="{Binding ResolutionDetail}" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding FpsDetail}" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding MonitoringLabel}" TextWrapping="Wrap"/>
+              <Border Classes="metric" Margin="0,6,0,0">
+                <StackPanel Spacing="4">
+                  <TextBlock Classes="muted" Text="Project File Folder"/>
+                  <TextBlock Text="{Binding ProjectFileFolder}" TextWrapping="Wrap"/>
+                  <TextBlock Classes="muted" Text="{Binding FolderLabel}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                  <ItemsControl ItemsSource="{Binding Roots}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,3"/></DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </ScrollViewer>
+          <TextBlock Grid.Row="2" IsVisible="{Binding ShowDetails}" Text="{Binding SelectedProject.Size}"
+                     HorizontalAlignment="Right" Margin="0,6,0,0" Foreground="{DynamicResource TextPrimaryBrush}"
+                     FontWeight="Normal" FontSize="15"/>
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

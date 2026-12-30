@@ -1,0 +1,108 @@
+using System;
+using System.Buffers.Binary;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using Microsoft.Data.Sqlite;
+using ZstdSharp;
+
+namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
+
+internal static class ProjectSetup
+{
+    private const int Limit = 1024 * 1024;
+    // Map version, entry count, UTF-16BE SetupBA key, QByteArray type and null flag.
+    private static readonly byte[] Header = Convert.FromHexString(
+        "00000001000000020000000e00530065007400750070004200410000000c00");
+
+    public static (DateTime? Created, int? MonitoringBits) Read(SqliteConnection db)
+    {
+        try
+        {
+            using var command = db.CreateCommand();
+            command.CommandText = """
+                SELECT CASE WHEN typeof(FieldsBlob)='blob' AND length(FieldsBlob) <= $limit
+                            THEN FieldsBlob END FROM SM_Config LIMIT 2
+                """;
+            command.Parameters.AddWithValue("$limit", Limit);
+            using var rows = command.ExecuteReader();
+            if (!rows.Read() || rows[0] is not byte[] bytes || rows.Read()) return default;
+            ReadOnlySpan<byte> blob = bytes;
+            if (blob.Length < 48 || !blob.StartsWith(Header)) return default;
+            int length = BinaryPrimitives.ReadInt32BigEndian(blob[31..]);
+            if (length < 13 || length > blob.Length - 35 ||
+                BinaryPrimitives.ReadInt32BigEndian(blob[35..]) != 1 ||
+                BinaryPrimitives.ReadInt32BigEndian(blob[39..]) != length - 8 ||
+                blob[43] != 0x81 || BinaryPrimitives.ReadUInt32BigEndian(blob[44..]) != 0x28B52FFD)
+                return default;
+
+            using var decoder = new Decompressor();
+            var buffer = new byte[Limit];
+            int count = decoder.Unwrap(blob.Slice(44, length - 9), buffer);
+            return Parse(buffer.AsSpan(0, count));
+        }
+        catch (Exception e) when (e is SqliteException or ZstdException or InvalidDataException
+            or ArgumentException or OverflowException)
+        {
+            return default;
+        }
+    }
+
+    private static (DateTime?, int?) Parse(ReadOnlySpan<byte> data)
+    {
+        DateTime? created = null;
+        int? depth = null;
+        bool seenDate = false, seenOutput = false;
+        while (!data.IsEmpty)
+        {
+            uint tag = checked((uint)Varint(ref data));
+            uint field = tag >> 3;
+            if (field == 0) throw new InvalidDataException();
+            int size;
+            switch (tag & 7)
+            {
+                case 0: Varint(ref data); continue;
+                case 1: size = 8; break;
+                case 2: size = checked((int)Varint(ref data)); break;
+                case 5: size = 4; break;
+                default: throw new InvalidDataException();
+            }
+            if (size > data.Length) throw new InvalidDataException();
+            var value = data[..size];
+            data = data[size..];
+            if ((tag & 7) != 2) continue;
+            if (field == 125)
+            {
+                if (seenDate) throw new InvalidDataException();
+                seenDate = true;
+                // Resolve stores local wall time without a time zone.
+                if (size == 20 && DateTime.TryParseExact(Encoding.ASCII.GetString(value),
+                    "MMM dd yyyy HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                    created = date;
+            }
+            if (field == 235)
+            {
+                if (seenOutput) throw new InvalidDataException();
+                seenOutput = true;
+                if (size != 196 || BinaryPrimitives.ReadUInt64BigEndian(value) != 5) continue;
+                uint bits = BinaryPrimitives.ReadUInt32BigEndian(value[60..]);
+                if (bits is 8 or 10) depth = (int)bits;
+            }
+        }
+        return (created, depth);
+    }
+
+    private static ulong Varint(ref ReadOnlySpan<byte> data)
+    {
+        ulong result = 0;
+        for (int shift = 0; shift <= 63; shift += 7)
+        {
+            if (data.IsEmpty || (shift == 63 && data[0] > 1)) throw new InvalidDataException();
+            byte current = data[0];
+            data = data[1..];
+            result |= (ulong)(current & 127) << shift;
+            if (current < 128) return result;
+        }
+        throw new InvalidDataException();
+    }
+}
