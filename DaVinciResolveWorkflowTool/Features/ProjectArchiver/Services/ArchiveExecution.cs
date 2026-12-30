@@ -54,7 +54,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             var mandatory = live.Media.Concat(project.AllMediaPaths).Distinct(Paths).ToArray();
             progress?.Invoke("Building file list");
             var executionProject = live.ApplyWorkingPaths(project, options.Proxy, checkLibrary);
-            var plan = ArchiveFileTransfer.Build(executionProject, work, archive, options, mandatory, live.Proxies, token);
+            var plan = ArchiveFileTransfer.Build(executionProject, work, archive, options, mandatory, live.Proxies, token,
+                fusionPaths: live.FusionBindings?.Select(b => b.Source), supplementalPaths: live.SupplementalFiles);
             var excludedHashes = options.Move ? ArchiveMoveSafety.HashExcluded(plan, originalState!, token) : null;
             var free = ProjectVolume.Read(archiveRoot).Capacity;
             if (!free.Ready || checked(plan.Bytes + new FileInfo(snapshot).Length + 16 * 1024 * 1024) > free.Free)
@@ -79,7 +80,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             progress?.Invoke("Relinking and reopening archived Resolve project");
             var cleanupWarning = await resolve.RelinkAsync(project.Name, project.Id, options.ResolveName, snapshot, drp,
                 plan.CacheFolder, plan.ProxyFolder, plan.WorkingFolders[project.Id].Optimized,
-                Path.Combine(plan.Destination, "Gallery"), liveMedia, liveProxies, options.Proxy, live.ClipBindings, token);
+                Path.Combine(plan.Destination, "Gallery"), liveMedia, liveProxies, options.Proxy, live.ClipBindings, live.FusionBindings,
+                plan.Fusion, token);
             ValidateDrp(drp);
             progress?.Invoke("Verifying final archive");
             ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, false, token);
@@ -87,7 +89,10 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             var copied = plan.Files.ToDictionary(f => f.Relative, f => hashes[f.Source], Paths);
             var manifest = new
             {
-                Version = 1, SourceProjectId = project.Id, ProjectName = options.ResolveName, ProjectFile = Path.GetFileName(drp),
+                Version = 1, HasUnverifiedDependencies = live.DependencyWarnings is { Length: > 0 }, SourceProjectId = project.Id, ProjectName = options.ResolveName, ProjectFile = Path.GetFileName(drp),
+                DependencyWarnings = live.DependencyWarnings ?? [],
+                FusionFiles = plan.Fusion.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
+                SupplementalFiles = plan.Supplemental.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 Files = SourceState(plan.Destination, token).Where(x => !x.Value.Directory).Select(x => Path.Combine(plan.Destination, x.Key))
                     .Where(p => !Paths.Equals(p, Path.Combine(plan.Destination, IncompleteMarker)))
                     .Select(p =>
@@ -111,6 +116,11 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             var finalState = ArchiveMoveSafety.PublishedState(plan.Destination, archiveHashes, token);
             File.Delete(Path.Combine(plan.Destination, IncompleteMarker));
             published = true;
+            if (live.DependencyWarnings is { Length: > 0 })
+            {
+                preserveScratch = cleanupWarning != null;
+                return new(plan.Destination, false, "Archive copy created; original retained because dependencies require verification: " + string.Join("; ", live.DependencyWarnings) + " " + cleanupWarning);
+            }
             if (cleanupWarning != null)
             {
                 preserveScratch = true;

@@ -28,8 +28,10 @@ internal sealed record ResolveWorkingPaths(string Cache, string Gallery, string?
     }
 }
 internal sealed record ResolveClipBinding(string? Id, string[] Bin, string Name, string Source, string Proxy, string[] Attributes);
+internal sealed record ResolveFusionBinding(string Key, string Source);
 internal sealed record ResolveSnapshot(string[] Media, string[] Proxies, ResolveClipBinding[]? ClipBindings = null,
-    ResolveWorkingPaths? WorkingPaths = null)
+    ResolveWorkingPaths? WorkingPaths = null, ResolveFusionBinding[]? FusionBindings = null, string[]? DependencyWarnings = null,
+    string[]? SupplementalFiles = null)
 {
     internal ProjectArchiverDataModel ApplyWorkingPaths(ProjectArchiverDataModel project, bool includeProxy, bool required) =>
         WorkingPaths != null ? WorkingPaths.Apply(project, includeProxy) :
@@ -40,7 +42,7 @@ internal interface IArchiveResolve
     Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token);
     Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
         string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
-        bool includeProxy, ResolveClipBinding[]? clipBindings, CancellationToken token);
+        bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, CancellationToken token);
     Task RemoveIsolatedAsync(string name, string id, string scratch, string? expectedDatabaseHash, CancellationToken token);
 }
 
@@ -60,7 +62,8 @@ public sealed class ResolveAdapter : IArchiveResolve
         throw new IOException("The Resolve project's source folder is unknown.");
     private sealed record Response(bool Success, string? Error, string[]? Media, string[]? Proxies,
         ResolveClipBinding[]? ClipBindings, string? Warning, Dictionary<string, string>? Database,
-        bool SwitchRequired = false, string? CurrentDatabaseName = null, ResolveWorkingPaths? WorkingPaths = null);
+        bool SwitchRequired = false, string? CurrentDatabaseName = null, ResolveWorkingPaths? WorkingPaths = null,
+        ResolveFusionBinding[]? FusionBindings = null, string[]? DependencyWarnings = null, string[]? SupplementalFiles = null);
 
     internal async Task<bool> PrepareArchiveLibraryAsync(Func<ResolveLibrarySwitch, Task<bool>>? confirm, CancellationToken token)
     {
@@ -94,15 +97,19 @@ public sealed class ResolveAdapter : IArchiveResolve
         expectedWorkingPaths.Add(id, workingPaths);
         return new(result.Media ?? throw new IOException("Resolve did not list media."),
             result.Proxies ?? throw new IOException("Resolve did not list proxy media."),
-            result.ClipBindings ?? throw new IOException("Resolve did not list per-clip media bindings."), workingPaths);
+            result.ClipBindings ?? throw new IOException("Resolve did not list per-clip media bindings."), workingPaths,
+            result.FusionBindings ?? throw new IOException("Resolve did not scan Fusion dependencies."),
+            result.DependencyWarnings ?? throw new IOException("Resolve did not report dependency limitations."),
+            result.SupplementalFiles ?? throw new IOException("Resolve did not scan supplemental files."));
     }
     async Task<string?> IArchiveResolve.RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
         string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
-        bool includeProxy, ResolveClipBinding[]? clipBindings, CancellationToken token)
+        bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, CancellationToken token)
     {
         var result = await RunAsync(new { Action = "relink", SourceName = name, Id = id, ResolveName = resolveName, Snapshot = snapshot,
             Output = output, CacheFolder = cache, ProxyFolder = proxy, OptimizedFolder = optimized, GalleryFolder = gallery, Media = media,
             Proxies = proxies, IncludeProxy = includeProxy, ClipBindings = clipBindings ?? throw new IOException("Original clip identities are unavailable."),
+            FusionBindings = fusionBindings ?? throw new IOException("Original Fusion dependencies are unavailable."), Fusion = fusion,
             LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token);
         RequireDatabase(result);
         return result.Warning;

@@ -14,6 +14,8 @@ internal sealed record ArchiveFile(string Source, string Relative, long Length, 
 internal sealed record ArchivePlan(string Source, string Destination, ArchiveFile[] Files, string[] Directories,
     Dictionary<string, string> Media, Dictionary<string, string> Proxies, long Bytes, string CacheFolder, string ProxyFolder)
 {
+    internal Dictionary<string, string> Fusion { get; init; } = new(ArchiveFileTransfer.Paths);
+    internal Dictionary<string, string> Supplemental { get; init; } = new(ArchiveFileTransfer.Paths);
     internal Dictionary<string, (string Cache, string Proxy, string Optimized)> WorkingFolders { get; init; } = new(StringComparer.Ordinal);
     // Only named, project-owned optional directories are eligible for intentionally excluded files.
     internal Dictionary<string, bool> InternalExclusions { get; init; } = new(ArchiveFileTransfer.Paths);
@@ -114,7 +116,7 @@ internal static class ArchiveFileTransfer
         (Inside(root, path) || Inside(path, root));
 
     internal static ArchivePlan Build(Project project, string work, string archive, ArchiveOptions options,
-        IEnumerable<string> mediaPaths, IEnumerable<string> proxyPaths, CancellationToken token, Project[]? sharedMembers = null, Project[]? selectedMembers = null)
+        IEnumerable<string> mediaPaths, IEnumerable<string> proxyPaths, CancellationToken token, Project[]? sharedMembers = null, Project[]? selectedMembers = null, IEnumerable<string>? fusionPaths = null, IEnumerable<string>? supplementalPaths = null)
     {
         if (project.IsArchived || project.Roots.Length != 1) throw new IOException("Select a project with one verified working folder.");
         if (!Path.IsPathFullyQualified(work) || !Path.IsPathFullyQualified(archive)) throw new IOException("Set both project folders first.");
@@ -134,6 +136,8 @@ internal static class ArchiveFileTransfer
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var media = new Dictionary<string, string>(Paths);
         var proxies = new Dictionary<string, string>(Paths);
+        var fusion = new Dictionary<string, string>(Paths);
+        var supplemental = new Dictionary<string, string>(Paths);
         var omit = new HashSet<string>(Paths);
         var optional = new List<(string Source, MediaKind Kind, string CategoryRoot)>();
         var grouped = sharedMembers != null;
@@ -305,6 +309,11 @@ internal static class ArchiveFileTransfer
             }
         }
         AddReferenced(mediaPaths, media, "Sources");
+        AddReferenced(fusionPaths ?? [], fusion, "Fusion");
+        foreach (var category in (supplementalPaths ?? []).Distinct(Paths).GroupBy(p => Path.GetExtension(p).ToLowerInvariant() switch
+        { ".cube" or ".lut" or ".ilut" or ".olut" or ".3dl" or ".clf" or ".csp" => "LUT",
+          ".ttf" or ".otf" or ".ttc" => "Fonts", _ => "Dependencies" }))
+            AddReferenced(category, supplemental, category.Key);
         if (options.Proxy) AddReferenced(proxyPaths, proxies, "Proxy");
         // Parent directories implicitly created for files must not collide with another file.
         foreach (var file in sources.Values)
@@ -317,6 +326,8 @@ internal static class ArchiveFileTransfer
             directories.OrderBy(x => x.Length).ToArray(), media, proxies, bytes, finalCacheFolder, finalProxyFolder)
         {
             WorkingFolders = workingFolders,
+            Fusion = fusion,
+            Supplemental = supplemental,
             InternalExclusions = optional.Where(o => Inside(root, o.CategoryRoot))
                 .GroupBy(o => o.CategoryRoot, Paths).ToDictionary(g => g.Key, g => g.First().Kind switch
                 { MediaKind.Proxy => !options.Proxy, MediaKind.RenderCache => !options.Cache, _ => !options.Optimized }, Paths)

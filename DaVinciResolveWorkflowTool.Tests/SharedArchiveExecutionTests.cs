@@ -39,13 +39,17 @@ public sealed class SharedArchiveExecutionTests
         public readonly List<string> Exports = [];
         public readonly List<string> Removed = [];
         public bool FailSecond, WarnSecond;
+        public bool DependencyWarning;
+        public string? FusionFile;
         public Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
-        { Snapshots.Add(id); Drp(snapshot, name); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy])); }
+        { Snapshots.Add(id); Drp(snapshot, name); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy],
+            FusionBindings: FusionFile == null ? null : [new(id, FusionFile)], DependencyWarnings: DependencyWarning && id == "id-2" ? ["Plugin requires verification"] : [])); }
         public Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
             string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
-            bool includeProxy, ResolveClipBinding[]? clipBindings, CancellationToken token)
+            bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, CancellationToken token)
         {
             Assert.IsTrue(media.Values.All(File.Exists));
+            Assert.IsTrue(fusion.Values.All(File.Exists));
             Assert.HasCount(includeProxy ? 1 : 0, proxies);
             if (FailSecond && Exports.Count == 1) throw new IOException("Second export failed");
             Exports.Add(resolveName);
@@ -66,6 +70,23 @@ public sealed class SharedArchiveExecutionTests
             using var writer = new StreamWriter(zip.CreateEntry("project.xml").Open());
             writer.Write($"<SM_Project><ProjectName>{name}</ProjectName></SM_Project>");
         }
+    }
+
+    [TestMethod]
+    public async Task SharedMoveWithUnverifiedDependencyRetainsEveryProjectAndDeduplicatesFusionFiles()
+    {
+        using var f = new Fixture();
+        var loader = Path.Combine(Path.GetDirectoryName(f.External)!, "load.png");
+        File.WriteAllText(loader, "synthetic");
+        var resolve = new FakeResolve(f) { DependencyWarning = true, FusionFile = loader };
+        var result = await new SharedArchiveExecution(resolve).ExecuteAsync(f.Projects, f.Projects, f.Work, f.Archive, "",
+            new("Group", "Ignored", false, false, false, true), null, default, false);
+        Assert.IsFalse(result.SourceRemoved);
+        Assert.IsEmpty(resolve.Removed);
+        Assert.IsTrue(Directory.Exists(f.Root));
+        Assert.HasCount(1, Directory.GetFiles(result.Folder, "load.png", SearchOption.AllDirectories));
+        StringAssert.Contains(result.Warning!, "Plugin requires verification");
+        Assert.IsTrue(ArchivedProjects.Scan(f.Archive).Projects.Single().HasUnverifiedDependencies);
     }
 
     [TestMethod]

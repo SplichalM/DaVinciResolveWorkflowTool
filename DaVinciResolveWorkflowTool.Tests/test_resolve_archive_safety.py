@@ -230,6 +230,115 @@ class CleanupSafetyTests(unittest.TestCase):
             self.clean()
         self.assertFalse(self.pm.deleted)
 
+class FusionDependencyTests(unittest.TestCase):
+    class Input:
+        def __init__(self, dynamic=False): self.dynamic = dynamic
+        def GetAttrs(self): return {"INPS_ID":"Clip","INPID_InputControl":"ClipControl"}
+        def GetConnectedOutput(self): return None
+        def GetExpression(self): return "some_expression" if self.dynamic else None
+        def GetKeyFrames(self): return {}
+    class Tool:
+        def __init__(self, path, dynamic=False, length=1):
+            self.path = path; self.inp = FusionDependencyTests.Input(dynamic); self.length = length
+        def GetAttrs(self): return {"TOOLS_RegID":"Loader","TOOLS_Name":"Loader1", "TOOLST_Clip_Name":{1:self.path},
+            "TOOLST_AltClip_Name":{1:""}, "TOOLIT_Clip_Length":{1:self.length}}
+        def GetInputList(self): return {1:self.inp}
+        def GetInput(self, name, time): return self.path
+        def SetInput(self, name, path, time): self.path = path
+    class Comp:
+        def __init__(self, tool): self.tool = tool
+        def GetToolList(self, selected): return {1:self.tool}
+        def MapPath(self, path): return path
+        def Lock(self): pass
+        def Unlock(self): pass
+    class Item:
+        def __init__(self, comp): self.comp=comp
+        def GetFusionCompCount(self): return 1
+        def GetFusionCompByIndex(self, i): return self.comp
+        def GetName(self): return "clip"
+        def GetStart(self): return 1
+        def GetEnd(self): return 10
+    class Timeline:
+        def __init__(self,item): self.item=item
+        def GetName(self): return "tl"
+        def GetTrackCount(self, typ): return 1
+        def GetItemListInTrack(self, typ, track): return [self.item]
+    class Project:
+        def __init__(self, timeline): self.timeline=timeline
+        def GetTimelineCount(self): return 1
+        def GetTimelineByIndex(self, i): return self.timeline
+    def fixture(self, path, dynamic=False, length=1):
+        tool=self.Tool(path,dynamic,length)
+        return self.Project(self.Timeline(self.Item(self.Comp(tool)))),tool
+    def test_static_loader_inventory_and_relink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src=pathlib.Path(tmp)/"source.png";dst=pathlib.Path(tmp)/"archive.png"
+            src.write_bytes(b"fixture");dst.write_bytes(src.read_bytes())
+            project,tool=self.fixture(str(src))
+            rows,warnings,extra=module.fusion_inventory(project)
+            original=module.fusion_records(rows)
+            self.assertEqual(len(original),1);self.assertFalse(warnings)
+            expected=module.relink_fusion(project,original,{module.norm(str(src)):module.norm(str(dst))},lambda:None)
+            self.assertEqual(expected,module.fusion_records(module.fusion_inventory(project)[0]))
+            self.assertEqual(module.norm(tool.path),module.norm(str(dst)))
+    def test_loader_changed_before_relink_stops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src=pathlib.Path(tmp)/"source.png";dst=pathlib.Path(tmp)/"archive.png"
+            src.write_bytes(b"fixture");dst.write_bytes(b"changed")
+            project,tool=self.fixture(str(src))
+            original=module.fusion_records(module.fusion_inventory(project)[0])
+            tool.path=str(dst)
+            with self.assertRaises(RuntimeError):module.relink_fusion(project,original,{},lambda:None)
+    def test_dynamic_or_multiframe_loader_never_silently_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src=pathlib.Path(tmp)/"source.png";src.write_bytes(b"fixture")
+            for dynamic,length in ((True,1),(False,10)):
+                project,_=self.fixture(str(src),dynamic,length)
+                rows,warnings,_=module.fusion_inventory(project)
+                self.assertFalse(rows);self.assertTrue(warnings)
+    def test_gallery_copies_only_exact_still_in_album_structure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);source=root/"shared";target=root/"archive"
+            album=source/"album";album.mkdir(parents=True)
+            ident=str(uuid.uuid4());other=str(uuid.uuid4())
+            original=album/(ident+".dpx");original.write_bytes(b"synthetic still")
+            unrelated=album/(other+".dpx");unrelated.write_bytes(b"other")
+            module.copy_gallery_assets(str(source),str(target),{ident})
+            self.assertEqual((target/"album"/original.name).read_bytes(),original.read_bytes())
+            self.assertFalse((target/"album"/unrelated.name).exists())
+            with self.assertRaises((RuntimeError,FileExistsError)):
+                module.copy_gallery_assets(str(source),str(target),{ident})
+            self.assertEqual(unrelated.read_bytes(),b"other")
+    def test_ambiguous_gallery_stills_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);source=root/"gallery";ident=str(uuid.uuid4())
+            for album in ("a","b"):
+                f=source/album/(ident+".dpx");f.parent.mkdir(parents=True);f.write_bytes(b"synthetic")
+            with self.assertRaises(RuntimeError):module.copy_gallery_assets(str(source),str(root/"archive"),{ident})
+    def test_font_face_checksum_metadata_and_restricted_permission(self):
+        import struct
+        with tempfile.TemporaryDirectory() as tmp:
+            p=pathlib.Path(tmp)/"fixture.ttf"
+            family="Fixture Sans".encode("utf-16-be");style="Regular".encode("utf-16-be")
+            names=struct.pack(">HHH",0,2,30)+struct.pack(">HHHHHH",3,1,1033,1,len(family),0)+struct.pack(">HHHHHH",3,1,1033,2,len(style),len(family))+family+style
+            def fixture(fs_type):
+                os2=bytes(8)+struct.pack(">H",fs_type)
+                header=bytes([0,1,0,0])+struct.pack(">HHHH",2,0,0,0)
+                table=struct.pack(">4sIII",b"OS/2",0,44,len(os2))+struct.pack(">4sIII",b"name",0,44+len(os2),len(names))
+                p.write_bytes(header+table+os2+names)
+            fixture(0)
+            self.assertTrue(module.font_matches(str(p),"Fixture Sans","Regular"))
+            self.assertFalse(module.font_matches(str(p),"Fixture Sans","Bold"))
+            fixture(2)
+            self.assertFalse(module.font_matches(str(p),"Fixture Sans","Regular"))
+    def test_linked_audio_is_copied_but_requires_verification(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            source=pathlib.Path(tmp)/"linked.wav";source.write_bytes(b"fixture")
+            warnings,extra=set(),set()
+            module.linked_audio(json.dumps({"linked_audio":{"1":{"path":str(source)}}}),"clip",warnings,extra)
+            self.assertEqual(extra,{module.norm(str(source))});self.assertTrue(warnings)
+
 class ClipBindingTests(unittest.TestCase):
     def binding(self, id, proxy, name="same.mov", bin_name="Camera", source="same.mov"):
         return {"Id": id, "Bin": [bin_name], "Name": name, "Source": source, "Proxy": proxy,

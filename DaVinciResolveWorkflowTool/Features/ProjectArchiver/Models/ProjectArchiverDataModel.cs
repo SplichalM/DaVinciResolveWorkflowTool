@@ -29,6 +29,7 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
             DateTimeStyles.None, out var date) ? date : null;
 
     public bool IsArchived { get; init; }
+    public bool HasUnverifiedDependencies { get; init; }
     public string? ArchivedResolveName { get; init; }
     public string? ResolveProjectName => IsArchived ? ArchivedResolveName : Name;
     public bool IsActive => !IsArchived;
@@ -61,7 +62,7 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
         PropertyChanged?.Invoke(this, new(nameof(CanOpen)));
     }
 
-    public string CardFolderLabel => Shared ? "Shared" : string.Empty;
+    public string CardFolderLabel => HasUnverifiedDependencies ? "Dependencies" : Shared ? "Shared" : string.Empty;
 
     public string ProjectFileFolder { get; init; } = string.Empty;
     public string? OfflineCachePath { get; init; }

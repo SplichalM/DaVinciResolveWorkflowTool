@@ -134,7 +134,7 @@
                   <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="4">
                     <TextBlock Classes="muted" Text="{Binding ResolutionLabel}" TextWrapping="Wrap"/>
                     <TextBlock Grid.Row="1" Classes="muted" Text="{Binding FpsLabel}" TextWrapping="Wrap"/>
-                    <TextBlock Grid.Column="1" Classes="micro sharedLabel" Text="{Binding CardFolderLabel}"
+                    <TextBlock Grid.Column="1" Classes="micro sharedLabel" Classes.external="{Binding HasUnverifiedDependencies}" Text="{Binding CardFolderLabel}"
                                HorizontalAlignment="Right"/>
                     <TextBlock Grid.Column="1" Grid.Row="1" Text="{Binding Size}" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Normal" FontSize="15"
@@ -264,6 +264,7 @@
             <Grid DataContext="{Binding SelectedProject}">
             <StackPanel IsVisible="{Binding IsArchived}" Spacing="8" Margin="0,0,8,0">
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+              <TextBlock IsVisible="{Binding HasUnverifiedDependencies}" Foreground="{DynamicResource SelectionAccentBrush}" Text="Unverified dependencies. Review DependencyWarnings in .archive-checksums.json before restoring." TextWrapping="Wrap"/>
               <TextBlock Classes="muted" Text="Archive folder"/>
               <ItemsControl ItemsSource="{Binding Roots}"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
             </StackPanel>

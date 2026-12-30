@@ -42,17 +42,22 @@ public sealed class ArchiveExecutionTests
         public string? CleanupWarning;
         public Dictionary<string, string>? Linked;
         public ResolveWorkingPaths? WorkingPaths;
+        public ResolveFusionBinding[]? FusionBindings;
+        public string[]? DependencyWarnings, SupplementalFiles;
+        public Dictionary<string, string>? LinkedFusion;
         public Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
-        { Drp(snapshot); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy], WorkingPaths: WorkingPaths)); }
+        { Drp(snapshot); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy], WorkingPaths: WorkingPaths, FusionBindings: FusionBindings, DependencyWarnings: DependencyWarnings, SupplementalFiles: SupplementalFiles)); }
         public Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
             string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
-            bool includeProxy, ResolveClipBinding[]? clipBindings, CancellationToken token)
+            bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, CancellationToken token)
         {
             if (FailRelink) throw new IOException("Relink failed");
             Assert.IsTrue(media.Values.All(File.Exists));
             Assert.HasCount(includeProxy ? 1 : 0, proxies);
             ExportedName = resolveName;
             Linked = media;
+            LinkedFusion = fusion;
+            Assert.IsTrue(fusion.Values.All(File.Exists));
             if (AlterTarget) File.WriteAllText(media[f.Media], "altered");
             if (AlterSource) Fixture.Put(Path.Combine(f.Root, "Documents", "new.txt"), "new file");
             Drp(output);
@@ -74,6 +79,45 @@ public sealed class ArchiveExecutionTests
             using var entry = new StreamWriter(zip.CreateEntry("project.xml").Open());
             entry.Write("<SM_Project><ProjectName>Test</ProjectName></SM_Project>");
         }
+    }
+
+    [TestMethod]
+    public async Task ExtraDependenciesAreCopiedAndUnverifiedMoveRetainsOriginal()
+    {
+        using var f = new Fixture();
+        var loader = Path.Combine(Path.GetDirectoryName(f.External)!, "loader.png");
+        var lut = Path.Combine(Path.GetDirectoryName(f.External)!, "custom.cube");
+        Fixture.Put(loader, "synthetic loader");
+        Fixture.Put(lut, "synthetic LUT");
+        var resolve = new FakeResolve(f) { FusionBindings = [new("timeline/loader", loader)],
+            SupplementalFiles = [lut], DependencyWarnings = ["LUT requires target registration"] };
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, true), null, CancellationToken.None, false);
+        Assert.IsFalse(result.SourceRemoved);
+        Assert.IsFalse(resolve.Removed);
+        Assert.IsTrue(Directory.Exists(f.Root));
+        Assert.IsTrue(File.Exists(loader));
+        Assert.IsTrue(File.Exists(lut));
+        var target = resolve.LinkedFusion![loader];
+        Assert.AreEqual("synthetic loader", File.ReadAllText(target));
+        StringAssert.Contains(target, Path.Combine("External Media", "Fusion"));
+        Assert.IsTrue(Directory.EnumerateFiles(result.Folder, "custom.cube", SearchOption.AllDirectories).Any());
+        StringAssert.Contains(File.ReadAllText(Path.Combine(result.Folder, ".archive-checksums.json")), "LUT requires target registration");
+        StringAssert.Contains(result.Warning!, "original retained");
+        Assert.IsTrue(ArchivedProjects.Scan(f.Archive).Projects.Single().HasUnverifiedDependencies);
+    }
+
+    [TestMethod]
+    public async Task VerifiedFusionLoaderIsIncludedWithoutDuplicatingInsideProject()
+    {
+        using var f = new Fixture();
+        var loader = Path.Combine(f.Root, "Materials", "fusion.png");
+        Fixture.Put(loader, "fusion");
+        var resolve = new FakeResolve(f) { FusionBindings = [new("timeline/loader", loader)] };
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Copied", "Original project", false, false, false, false), null, CancellationToken.None, false);
+        Assert.AreEqual(Path.Combine(result.Folder, "Materials", "fusion.png"), resolve.LinkedFusion![loader]);
+        Assert.HasCount(1, Directory.GetFiles(result.Folder, "fusion.png", SearchOption.AllDirectories));
     }
 
     [TestMethod]

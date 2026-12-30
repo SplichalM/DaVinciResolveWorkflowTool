@@ -68,7 +68,9 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 effectiveChosen.FirstOrDefault(p => p.Id == member.Id) ??
                 member with { OfflineProxyPath = null, OfflineCachePath = null, OfflineGalleryPath = null, OfflineOptimizedPath = null }).ToArray();
             var plan = ArchiveFileTransfer.Build(effectiveChosen[0], work, archive, options, media, proxies, token,
-                effectiveMembers, effectiveChosen);
+                effectiveMembers, effectiveChosen,
+                items.SelectMany(i => i.Live.FusionBindings ?? []).Select(b => b.Source),
+                items.SelectMany(i => i.Live.SupplementalFiles ?? []));
             var excludedHashes = options.Move ? ArchiveMoveSafety.HashExcluded(plan, original!, token) : null;
             var free = ProjectVolume.Read(archive).Capacity;
             long exportSize = items.Sum(i => new FileInfo(i.Snapshot).Length);
@@ -102,7 +104,8 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 var gallery = Path.Combine(staging, "Gallery", stem);
                 progress?.Invoke($"Relinking and verifying project {i + 1}/{items.Count}");
                 var warning = await resolve.RelinkAsync(item.Project.Name, item.Project.Id, item.Name, item.Snapshot, drp,
-                    cache, proxy, optimized, gallery, liveMedia, liveProxy, options.Proxy, item.Live.ClipBindings, token);
+                    cache, proxy, optimized, gallery, liveMedia, liveProxy, options.Proxy, item.Live.ClipBindings, item.Live.FusionBindings,
+                    (item.Live.FusionBindings ?? []).Select(b => Path.GetFullPath(b.Source)).Distinct(Paths).ToDictionary(p => p, p => plan.Fusion[p], Paths), token);
                 if (warning != null) { cleanupWarnings.Add(warning); cleanupUncertain = true; }
                 ArchiveExecution.ValidateDrp(drp);
                 exports.Add(new(item.Project.Id, item.Name, Path.GetFileName(drp), ArchiveFileTransfer.Hash(drp, token)));
@@ -120,8 +123,11 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             var state = ArchiveExecution.SourceState(plan.Destination, token);
             var manifest = new
             {
-                Version = 2, SourceProjectId = exports[0].SourceProjectId, ProjectName = exports[0].ProjectName,
+                Version = 2, HasUnverifiedDependencies = items.Any(i => i.Live.DependencyWarnings is { Length: > 0 }), SourceProjectId = exports[0].SourceProjectId, ProjectName = exports[0].ProjectName,
                 ProjectFile = exports[0].ProjectFile, Projects = exports,
+                DependencyWarnings = items.SelectMany(i => (i.Live.DependencyWarnings ?? []).Select(w => i.Name + ": " + w)).Distinct().ToArray(),
+                FusionFiles = plan.Fusion.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
+                SupplementalFiles = plan.Supplemental.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 Files = state.Where(x => !x.Value.Directory && x.Key != ArchiveExecution.IncompleteMarker)
                     .Select(x => new { Path = x.Key, x.Value.Length,
                         SHA256 = ArchiveFileTransfer.Hash(Path.Combine(plan.Destination, x.Key), token) }).ToArray(),
@@ -150,6 +156,8 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             var finalState = ArchiveMoveSafety.PublishedState(plan.Destination, archiveHashes, token);
             File.Delete(Path.Combine(plan.Destination, ArchiveExecution.IncompleteMarker));
             publishedFolder = plan.Destination;
+            if (manifest.DependencyWarnings.Length != 0)
+                return new(publishedFolder, false, "Archive copy created; originals retained because dependencies require verification: " + string.Join("; ", manifest.DependencyWarnings) + " " + string.Join(" ", cleanupWarnings));
             if (cleanupWarnings.Count != 0)
                 return new(publishedFolder, false, "Shared archive verified; originals retained. " + string.Join(" ", cleanupWarnings));
             if (!options.Move) return new(publishedFolder, false);

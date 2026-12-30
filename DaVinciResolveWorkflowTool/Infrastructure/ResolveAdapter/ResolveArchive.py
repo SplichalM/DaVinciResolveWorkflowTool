@@ -6,6 +6,10 @@ import re
 import sys
 import uuid
 import tempfile
+import zipfile
+import shutil
+import struct
+from collections import Counter
 from collections import defaultdict
 
 def require(value, message):
@@ -291,6 +295,383 @@ def read_working_paths(project):
     optimized, _ = read(("optimizedMediaPath", "optimizedMediaLocation", "optimizedMediaFolder"), False)
     return {"Cache": cache, "Gallery": gallery, "Proxy": proxy, "Optimized": optimized, "ProxyKnown": known}
 
+
+FUSION_STATIC_TIME = -1000000000
+# A small set of native nodes with no opaque third-party dependency is deliberately recognized.
+KNOWN_FUSION_NODES = {"Loader", "MediaIn", "MediaOut", "TextPlus", "Text3D", "Background", "Merge",
+    "Transform", "Resize", "Crop", "Blur", "DirectionalBlur", "ColorCorrector", "BrightnessContrast",
+    "RectangleMask", "EllipseMask", "Polygon", "BSpline", "MatteControl", "ChannelBooleans",
+    "Dissolve", "TimeSpeed", "TimeStretcher", "Tracker", "PlanarTracker", "Paint", "Saver"}
+
+def count(value, description):
+    require(type(value) is int and value >= 0, "Invalid " + description)
+    return value
+
+def dict_values(value, description):
+    require(isinstance(value, dict) and all(v is not None and v is not False for v in value.values()), description)
+    return list(value.values())
+
+def static_input(inp, attrs):
+    return not (attrs.get("INPB_Connected") or inp.GetConnectedOutput() or inp.GetExpression() or inp.GetKeyFrames())
+
+def font_matches(path, family, style):
+    """Verify the exact family/style via SFNT name table, not a guessed filename.
+    Collections, unknown formats and restricted embedding are not silently packaged."""
+    try:
+        with open(path, "rb") as f:
+            header = f.read(12)
+            if len(header) != 12 or header[:4] not in (b"\x00\x01\x00\x00", b"OTTO"): return False
+            count_tables = struct.unpack_from(">H", header, 4)[0]
+            if not 1 <= count_tables <= 512: return False
+            tables = {}
+            for _ in range(count_tables):
+                tag, _, offset, size = struct.unpack(">4sIII", f.read(16))
+                tables[tag] = (offset, size)
+            if b"OS/2" not in tables or b"name" not in tables: return False
+            off, length = tables[b"OS/2"]
+            if length < 10: return False
+            f.seek(off + 8)
+            fs_type = struct.unpack(">H", f.read(2))[0]
+            if fs_type & 0x0202: return False  # Restricted-license embedding; do not assume permission.
+            off, length = tables[b"name"]
+            if not 6 <= length <= 1024 * 1024: return False
+            f.seek(off)
+            data = f.read(length)
+            _, entries, strings = struct.unpack_from(">HHH", data)
+            labels = defaultdict(set)
+            for i in range(entries):
+                platform, _, _, ident, size, offset = struct.unpack_from(">HHHHHH", data, 6 + 12*i)
+                if ident not in (1, 2, 16, 17) or platform not in (0, 3): continue
+                start = strings + offset
+                if start + size > len(data): return False
+                try: labels[ident].add(data[start:start+size].decode("utf-16-be").strip().casefold())
+                except UnicodeError: continue
+            return family.strip().casefold() in (labels[1] | labels[16]) and style.strip().casefold() in (labels[2] | labels[17])
+    except (OSError, ValueError, struct.error):
+        return False
+
+def installed_font_file(family, style):
+    if not sys.platform.startswith("win") or not isinstance(family, str) or not family or not isinstance(style, str) or not style:
+        return None
+    import winreg
+    faces = {f"{family} {style}".casefold()}
+    if style.casefold() == "regular": faces.add(family.casefold())
+    candidates = set()
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts") as key:
+                count_values = winreg.QueryInfoKey(key)[1]
+                for i in range(count_values):
+                    name, file, _ = winreg.EnumValue(key, i)
+                    label = re.sub(r"\s*\((TrueType|OpenType)\)$", "", name, flags=re.IGNORECASE).casefold()
+                    if label not in faces or not isinstance(file, str): continue
+                    full = os.path.expandvars(file)
+                    if not os.path.isabs(full):
+                        full = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", full)
+                    if os.path.isfile(full) and font_matches(full, family, style): candidates.add(norm(full))
+        except OSError:
+            continue
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+def fusion_inventory(project):
+    """Stable structural locations (not regenerated Resolve IDs) and exact single-file paths."""
+    rows, warnings, supplementary = {}, set(), set()
+    for ti in range(1, count(project.GetTimelineCount(), "timeline count") + 1):
+        timeline = require(project.GetTimelineByIndex(ti), "Cannot read timeline")
+        for track in range(1, count(timeline.GetTrackCount("video"), "video track count") + 1):
+            for item in verified_list(timeline.GetItemListInTrack("video", track), "Cannot read video clips"):
+                for ci in range(1, count(item.GetFusionCompCount(), "Fusion composition count") + 1):
+                    comp = require(item.GetFusionCompByIndex(ci), "Cannot read Fusion composition")
+                    tools = dict_values(comp.GetToolList(False), "Cannot list Fusion tools")
+                    for tool in tools:
+                        attrs = tool.GetAttrs()
+                        require(isinstance(attrs, dict), "Cannot read Fusion tool attributes")
+                        reg, name = attrs.get("TOOLS_RegID"), attrs.get("TOOLS_Name")
+                        require(isinstance(reg, str) and reg and isinstance(name, str) and name, "Fusion tool identity unavailable")
+                        key = json.dumps([ti, timeline.GetName(), track, item.GetStart(), item.GetEnd(), item.GetName(), ci, name, reg], ensure_ascii=True)
+                        label = timeline.GetName() + "/" + item.GetName() + "/" + name
+                        inputs = dict_values(tool.GetInputList(), "Cannot list Fusion inputs: " + label)
+                        if reg not in KNOWN_FUSION_NODES:
+                            warnings.add("Unverified Fusion tool or plugin: " + label + " (" + reg + ")")
+                        if reg in ("TextPlus", "Text3D"):
+                            font_inputs = {i.GetAttrs().get("INPS_ID"): i for i in inputs}
+                            if all(k in font_inputs and static_input(font_inputs[k], font_inputs[k].GetAttrs()) for k in ("Font", "Style")):
+                                font = tool.GetInput("Font", FUSION_STATIC_TIME)
+                                style = tool.GetInput("Style", FUSION_STATIC_TIME)
+                                font_path = installed_font_file(font, style)
+                                if font_path:
+                                    supplementary.add(font_path)
+                                warnings.add(("Font copied; target installation/license must be verified: " if font_path else "Font file could not be verified; target font required: ") + label + " (" + str(font) + " / " + str(style) + ")")
+                            else:
+                                warnings.add("Dynamic or unknown Fusion font requires manual verification: " + label)
+                        for inp in inputs:
+                            ia = inp.GetAttrs()
+                            require(isinstance(ia, dict), "Cannot read Fusion input")
+                            iid, control = ia.get("INPS_ID"), ia.get("INPID_InputControl")
+                            is_loader = reg == "Loader" and iid == "Clip"
+                            is_file = control in ("FileControl", "ClipControl") and not ia.get("INPB_FileControl_IsSaver") and not ia.get("INPB_ClipControl_IsSaver")
+                            if not (is_file or is_loader):
+                                continue
+                            if not static_input(inp, ia):
+                                warnings.add("Dynamic/connected file input cannot be safely archived: " + label + "/" + str(iid))
+                                continue
+                            raw = tool.GetInput(iid, FUSION_STATIC_TIME)
+                            if not raw:
+                                if is_loader: warnings.add("Fusion Loader has no verified source: " + label)
+                                continue
+                            if not isinstance(raw, str):
+                                warnings.add("Unrecognized file input: " + label + "/" + str(iid))
+                                continue
+                            path = comp.MapPath(raw)
+                            if not isinstance(path, str) or not os.path.isabs(path) or not os.path.isfile(path):
+                                warnings.add("Missing or unresolved Fusion file: " + label + "/" + str(iid) + " (" + raw + ")")
+                                continue
+                            path = norm(path)
+                            if not is_loader:
+                                supplementary.add(path)
+                                warnings.add("Fusion file copied but automatic relink is unverified: " + label + "/" + str(iid))
+                                continue
+                            clips = attrs.get("TOOLST_Clip_Name")
+                            alts = attrs.get("TOOLST_AltClip_Name", {})
+                            lengths = attrs.get("TOOLIT_Clip_Length")
+                            # A direct image sequence may show only its first frame as a path. Never silently omit the others.
+                            if (not isinstance(clips, dict) or len(clips) != 1 or
+                                not isinstance(alts, dict) or any(alts.values()) or
+                                not isinstance(lengths, dict) or list(lengths.values()) != [1] or
+                                any(c in path for c in "[]%")):
+                                supplementary.add(path)
+                                warnings.add("Multi-frame/alternate Fusion Loader requires manual verification: " + label)
+                                continue
+                            require(key not in rows, "Ambiguous Fusion Loader location: " + label)
+                            rows[key] = (comp, tool, {"Key": key, "Source": path})
+    return rows, warnings, supplementary
+
+def fusion_records(rows):
+    return sorted((entry[2] for entry in rows.values()), key=lambda b: b["Key"])
+
+def relink_fusion(project, originals, mapping, verify):
+    rows, _, _ = fusion_inventory(project)
+    require(fusion_records(rows) == sorted(originals, key=lambda b: b["Key"]), "Fusion Loader inventory changed in imported project")
+    expected = []
+    for original in originals:
+        key, src = original["Key"], norm(original["Source"])
+        require(src in mapping and os.path.isfile(mapping[src]), "Copied Fusion source unavailable")
+        target = mapping[src]
+        comp, tool, _ = rows[key]
+        verify()
+        comp.Lock()
+        try:
+            tool.SetInput("Clip", target, FUSION_STATIC_TIME)
+        finally:
+            comp.Unlock()
+        verify()
+        expected.append({"Key": key, "Source": norm(target)})
+    expected.sort(key=lambda b: b["Key"])
+    require(fusion_records(fusion_inventory(project)[0]) == expected, "Fusion Loader relink verification failed")
+    return expected
+
+def linked_audio(data, label, warnings, extra):
+    if data in (None, ""):
+        return
+    try:
+        value = json.loads(data)
+        linked = value.get("linked_audio", {})
+        require(isinstance(linked, dict), "Unknown audio mapping")
+        for entry in linked.values():
+            path = entry.get("path")
+            if isinstance(path, str) and os.path.isabs(path) and os.path.isfile(path):
+                extra.add(norm(path))
+            warnings.add("Linked audio requires manual relink verification: " + label + " (" + str(path) + ")")
+    except (ValueError, TypeError, AttributeError, RuntimeError):
+        warnings.add("Could not verify linked audio mapping: " + label)
+
+def lut_file(path):
+    if os.path.isabs(path):
+        return norm(path) if os.path.isfile(path) else None
+    if sys.platform.startswith("win"):
+        roots = [os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "Blackmagic Design", "DaVinci Resolve", "Support", "LUT")]
+    elif sys.platform == "darwin":
+        roots = ["/Library/Application Support/Blackmagic Design/DaVinci Resolve/LUT"]
+    else:
+        roots = ["/opt/resolve/LUT"]
+    for root in roots:
+        candidate = os.path.abspath(os.path.join(root, path))
+        if norm(os.path.commonpath([root, candidate])) == norm(root) and os.path.isfile(candidate):
+            return norm(candidate)
+    return None
+
+def dependency_inventory(project):
+    rows, warnings, extra = fusion_inventory(project)
+    # Audio linked to another file is not necessarily a separate Media Pool item.
+    pool = list(clip_rows(project))
+    pool_ids = {b["Id"] for _, b in pool if b["Id"]}
+    pool_media_ids = {clip.GetMediaId() for clip, _ in pool}
+    pool_paths = {b["Source"] for _, b in pool}
+    for clip, b in pool:
+        linked_audio(clip.GetAudioMapping(), b["Name"], warnings, extra)
+    # A standalone generated/compound item may contain dependencies even when it is unused.
+    pending = [require(project.GetMediaPool().GetRootFolder(), "Media Pool root unavailable")]
+    while pending:
+        folder = pending.pop()
+        pending.extend(verified_list(folder.GetSubFolderList(), "Could not read all Media Pool subfolders"))
+        for clip in verified_list(folder.GetClipList(), "Could not read all Media Pool clips"):
+            props = clip.GetClipProperty()
+            if isinstance(props, dict) and not props.get("File Path"):
+                kind = str(props.get("Type", "")).lower()
+                if any(k in kind for k in ("fusion", "compound", "multicam", "nested", "generator", "title", "adjustment")):
+                    warnings.add("Pathless Media Pool item may contain dependencies not exposed by the API: " + str(clip.GetName()))
+    def inspect_graph(graph, label):
+        if not graph: return
+        for node in range(1, count(graph.GetNumNodes(), "color node count") + 1):
+            lut = graph.GetLUT(node)
+            if lut:
+                path = lut_file(lut)
+                if path: extra.add(path)
+                warnings.add(("LUT copied; target registration must be verified: " if path else "LUT file not found; target registration required: ") + label + " / " + str(lut))
+            tools = graph.GetToolsInNode(node)
+            if isinstance(tools, (list, tuple)):
+                for tool in tools:
+                    if any(marker in str(tool).lower() for marker in ("ofx", "plugin", "fuse")):
+                        warnings.add("Color plugin requires target installation: " + label + " / " + str(tool))
+            elif tools is not None:
+                warnings.add("Could not verify color node tools: " + label)
+    for ti in range(1, count(project.GetTimelineCount(), "timeline count") + 1):
+        timeline = require(project.GetTimelineByIndex(ti), "Cannot read timeline")
+        inspect_graph(timeline.GetNodeGraph(), timeline.GetName())
+        for track_type in ("video", "audio", "subtitle"):
+            for track in range(1, count(timeline.GetTrackCount(track_type), "track count") + 1):
+                for item in verified_list(timeline.GetItemListInTrack(track_type, track), "Cannot read track items"):
+                    label = timeline.GetName() + "/" + item.GetName()
+                    media_item = item.GetMediaPoolItem()
+                    if media_item:
+                        path = media_item.GetClipProperty("File Path")
+                        if path and (media_item.GetUniqueId() not in pool_ids or norm(path) not in pool_paths):
+                            for file in frames(path):
+                                if os.path.isfile(file): extra.add(file)
+                            warnings.add("Timeline media not in project Media Pool (possible Power Bin): " + label)
+                    if track_type in ("video", "audio"):
+                        linked_audio(item.GetSourceAudioChannelMapping(), label, warnings, extra)
+                    if track_type == "video":
+                        fusion_count = count(item.GetFusionCompCount(), "Fusion composition count")
+                        if not media_item and not fusion_count:
+                            warnings.add("Generated timeline item has no inspectable media or Fusion composition: " + label)
+                        for ci in range(1, fusion_count + 1):
+                            comp = require(item.GetFusionCompByIndex(ci), "Cannot read Fusion composition")
+                            for tool in dict_values(comp.GetToolList(False), "Cannot list Fusion MediaIn tools"):
+                                attrs = tool.GetAttrs()
+                                if attrs.get("TOOLS_RegID") == "MediaIn":
+                                    media_id = tool.GetInput("MediaID", FUSION_STATIC_TIME)
+                                    if isinstance(media_id, str) and media_id and media_id not in pool_media_ids:
+                                        warnings.add("Fusion MediaIn references media outside the project Media Pool: " + label + "/" + str(attrs.get("TOOLS_Name")))
+                        layers = project.GetSetting("nodeStackLayers")
+                        try: layers = int(layers or 1)
+                        except (TypeError, ValueError): layers = 1; warnings.add("Unknown color node layers: " + label)
+                        if not 1 <= layers <= 100:
+                            warnings.add("Unknown color node layers: " + label)
+                        else:
+                            for layer in range(1, layers + 1): inspect_graph(item.GetNodeGraph(layer), label)
+    return fusion_records(rows), sorted(warnings), sorted(extra)
+
+def gallery_still_types(drp_path):
+    with zipfile.ZipFile(drp_path) as drp:
+        return Counter(os.path.splitext(n)[1] for n in drp.namelist() if n.startswith("stills/"))
+
+def gallery_still_ids(drp_path):
+    with zipfile.ZipFile(drp_path) as drp:
+        names = drp.namelist()
+    ids = {os.path.basename(name)[:-4] for name in names if name.startswith("stills/") and name.endswith(".xml")}
+    for ident in ids:
+        verified_id(ident)
+    return ids, names
+
+def unlinked_path(path):
+    current = os.path.abspath(path)
+    while True:
+        if os.path.islink(current) or (hasattr(os.path, "isjunction") and os.path.isjunction(current)):
+            return False
+        parent = os.path.dirname(current)
+        if parent == current: return True
+        current = parent
+
+def gallery_matches(root, ids):
+    candidates = defaultdict(list)
+    if not ids: return candidates, True
+    if not os.path.isabs(root) or not os.path.isdir(root) or os.path.dirname(root) == root or not unlinked_path(root):
+        return candidates, False
+    # Match exact UUIDs, never enumerate outside the configured Gallery directory.
+    scanned = 0
+    for folder, dirs, files in os.walk(root, followlinks=False):
+        scanned += 1
+        if scanned > 512: return candidates, False
+        dirs[:] = [d for d in dirs if unlinked_path(os.path.join(folder, d))]
+        for file in files:
+            stem, ext = os.path.splitext(file)
+            if stem in ids and ext.lower() in (".dpx", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".exr"):
+                path = os.path.join(folder, file)
+                if unlinked_path(path): candidates[stem].append(norm(path))
+    return candidates, True
+
+def gallery_export_dependencies(project, snapshot, root):
+    """Check exported project-specific stills, not global PowerGrade albums."""
+    warnings, extra = [], []
+    gallery = project.GetGallery()
+    if not gallery:
+        return ["Gallery inventory unavailable"], []
+    albums = gallery.GetGalleryStillAlbums()
+    if not isinstance(albums, (list, tuple)):
+        return ["Gallery album inventory unavailable"], []
+    still_count = sum(len(verified_list(album.GetStills(), "Cannot read Gallery stills")) for album in albums)
+    if not still_count: return [], []
+    ids, names = gallery_still_ids(snapshot)
+    if len(ids) != still_count:
+        warnings.append("Gallery still count does not match native DRP export")
+    for ident in ids:
+        if not any(n.startswith("stills/" + ident + ".") and not n.endswith(".xml") for n in names):
+            warnings.append("Native DRP lacks a picture for Gallery still " + ident)
+    candidates, complete = gallery_matches(root, ids)
+    if not complete:
+        warnings.append("Gallery directory could not be completely verified")
+    for ident in ids:
+        found = candidates[ident]
+        if len(found) == 1: extra.append(found[0])
+        else: warnings.append("Original Gallery still image could not be uniquely located: " + ident)
+    return sorted(warnings), sorted(extra)
+
+def copy_gallery_assets(source_root, target_root, ids):
+    """Copy only exact imported still IDs, preserving album paths. No overwrites or deletion."""
+    matches, complete = gallery_matches(source_root, ids)
+    require(complete, "Cannot verify imported Gallery directory")
+    for ident in sorted(ids):
+        require(len(matches[ident]) == 1, "Imported Gallery still image missing or ambiguous: " + ident)
+        source = matches[ident][0]
+        relative = os.path.relpath(source, source_root)
+        require(not os.path.isabs(relative) and relative != ".." and not relative.startswith(".." + os.sep), "Gallery path outside root")
+        target = os.path.join(target_root, relative)
+        require(norm(os.path.commonpath([target_root, target])) == norm(target_root) and unlinked_path(target),
+                "Unsafe archived Gallery path")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        require(unlinked_path(target), "Linked archived Gallery path")
+        if norm(source) != norm(target):
+            with open(source, "rb") as src, open(target, "xb") as dst:
+                shutil.copyfileobj(src, dst, 1024 * 1024)
+            with open(source, "rb") as src, open(target, "rb") as dst:
+                require(hashlib.file_digest(src, "sha256").digest() == hashlib.file_digest(dst, "sha256").digest(), "Gallery copy checksum mismatch")
+
+def preserve_imported_gallery(pm, project, name, request, verify):
+    original_types = gallery_still_types(request["Snapshot"])
+    if not original_types:
+        return
+    scratch = os.path.dirname(request["Snapshot"])
+    interim = os.path.join(scratch, "gallery-" + uuid.uuid4().hex + ".drp")
+    verify()
+    require(pm.SaveProject() and pm.ExportProject(name, interim, True), "Could not enumerate imported Gallery stills")
+    ids, _ = gallery_still_ids(interim)
+    require(len(ids) == original_types[".xml"], "Imported Gallery still count changed")
+    verify()
+    current_gallery = read_working_paths(project)["Gallery"]
+    copy_gallery_assets(current_gallery, request["GalleryFolder"], ids)
+    verify()
+
 def snapshot_inventory(project):
     media, proxies, bindings = set(), set(), []
     for _, binding in clip_rows(project):
@@ -494,14 +875,22 @@ def relink(pm, request):
                 require(clip.UnlinkProxyMedia(), "Failed to unlink excluded proxy")
                 guard(pm)
         expected_bindings = [binding for _, binding in expected]
+        original_fusion = request.get("FusionBindings")
+        require(isinstance(original_fusion, list), "Original Fusion Loader bindings unavailable")
+        expected_fusion = relink_fusion(project, original_fusion, path_map(request, "Fusion"), verify_work)
         match_clip_bindings(expected_bindings, list(clip_rows(project)), verify_proxy=True)
         verify_work()
+        preserve_imported_gallery(pm, project, name, request, verify_work)
         update_settings(project, request, pm)
         verify_work()
         require(pm.SaveProject(), "Could not save relinked project copy")
         verify_work()
         require(pm.ExportProject(name, request["Output"], True), "Could not export relinked DRP")
         require(os.path.isfile(request["Output"]), "DRP export is missing")
+        original_types = gallery_still_types(request["Snapshot"])
+        output_types = gallery_still_types(request["Output"])
+        require(original_types[".xml"] == output_types[".xml"] and all(output_types[key] >= number for key, number in original_types.items()),
+                "Native Gallery still export lost records or images during relink")
         require(pm.CloseProject(project), "Could not close working copy")
         project = None
         check_name = "__Verified_" + uuid.uuid4().hex
@@ -512,12 +901,19 @@ def relink(pm, request):
         # The exported copy was configured before export; authoritative media and proxy links
         # must nevertheless survive the reopen. Generated data remains in the archive.
         match_clip_bindings(expected_bindings, list(clip_rows(verification)), verify_proxy=True)
+        require(fusion_records(fusion_inventory(verification)[0]) == expected_fusion, "Reopened archive Fusion Loader paths do not match copied files")
         actual, actual_proxies = project_files(verification)
         expected_media = {norm(v) for v in media.values()}
         expected_proxy = {norm(v) for v in proxy.values()}
         require(set(actual) == expected_media, "Reopened archive does not reference exactly the copied media")
         require(set(actual_proxies) == expected_proxy, "Reopened archive proxy paths do not match copied proxies")
         verify_temp_project(pm, database, temp, {name, check_name}, check_name, check_id)
+        if output_types:
+            check_drp = os.path.join(os.path.dirname(request["Snapshot"]), "gallery-verify-" + uuid.uuid4().hex + ".drp")
+            require(pm.ExportProject(check_name, check_drp, True), "Could not verify reopened Gallery")
+            reopened_types = gallery_still_types(check_drp)
+            require(reopened_types[".xml"] == output_types[".xml"] and all(reopened_types[k] >= n for k,n in output_types.items()),
+                    "Reopened archive Gallery lost records or images")
         require(pm.CloseProject(verification), "Could not close verification project")
         verification = None
     finally:
@@ -696,15 +1092,21 @@ def run_action(pm, request):
         require(identity(project) == wanted(request), "Wrong Resolve project")
         # A failed enumeration must abort before saving or exporting anything.
         before = snapshot_inventory(project)
+        deps_before = dependency_inventory(project)
         working_paths = read_working_paths(project)
         require(pm.SaveProject(), "Could not save original project")
         media, proxies, clip_bindings = snapshot_inventory(project)
         require((media, proxies, clip_bindings) == before, "Media Pool changed while preparing the source project")
+        deps = dependency_inventory(project)
+        require(deps == deps_before, "Additional dependencies changed while preparing source project")
         require(read_working_paths(project) == working_paths, "Working folder settings changed while preparing the source project")
         require(pm.ExportProject(project.GetName(), request["Snapshot"], True), "Could not export original DRP")
         require(os.path.isfile(request["Snapshot"]), "Source DRP is missing")
+        gallery_warnings, gallery_files = gallery_export_dependencies(project, request["Snapshot"], working_paths["Gallery"])
         require(pm.CloseProject(project), "Could not close original project")
-        return {"Success": True, "Media": media, "Proxies": proxies, "ClipBindings": clip_bindings, "WorkingPaths": working_paths}
+        return {"Success": True, "Media": media, "Proxies": proxies, "ClipBindings": clip_bindings, "WorkingPaths": working_paths,
+                "FusionBindings": deps[0], "DependencyWarnings": sorted(set(deps[1] + gallery_warnings)),
+                "SupplementalFiles": sorted(set(deps[2] + gallery_files))}
     if action == "relink":
         return relink(pm, request)
     if action == "remove_isolated":

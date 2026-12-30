@@ -26,12 +26,34 @@ public static class ArchivedProjects
                 if (entry is not DirectoryInfo || entry.Name.StartsWith(".archive-", StringComparison.OrdinalIgnoreCase) ||
                     File.Exists(Path.Combine(entry.FullName, ArchiveExecution.IncompleteMarker))) continue;
                 projects.Add(new ProjectArchiverDataModel(entry.Name, string.Empty, [entry.FullName], 0, 0, null, null)
-                { IsArchived = true, ArchivedResolveName = ReadResolveName(entry.FullName) });
+                { IsArchived = true, ArchivedResolveName = ReadResolveName(entry.FullName), HasUnverifiedDependencies = HasDependencyWarning(entry.FullName) });
             }
             return (projects.ToArray(), warnings);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         { return ([], 1); }
+    }
+
+    private static bool HasDependencyWarning(string folder)
+    {
+        try
+        {
+            var path = Path.Combine(folder, ArchiveExecution.Manifest);
+            if (!File.Exists(path)) return false;
+            ProjectSnapshot.CheckPath(path);
+            using var input = File.OpenRead(path);
+            var buffer = new byte[8192];
+            int read = input.Read(buffer);
+            var json = new Utf8JsonReader(buffer.AsSpan(0, read), isFinalBlock: read == input.Length, state: default);
+            while (json.Read())
+            {
+                if (json.TokenType != JsonTokenType.PropertyName || json.CurrentDepth != 1 || !json.ValueTextEquals("HasUnverifiedDependencies")) continue;
+                return !json.Read() || json.TokenType != JsonTokenType.False;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
+        { return true; }
+        return false;
     }
 
     private static string? ReadResolveName(string folder)
