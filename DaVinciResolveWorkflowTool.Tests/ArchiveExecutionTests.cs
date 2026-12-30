@@ -78,6 +78,21 @@ public sealed class ArchiveExecutionTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task IncompleteCatalogMediaInventoryStopsBeforeCopyOrMove(bool move)
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        await Assert.ThrowsExactlyAsync<IOException>(() => new ArchiveExecution(resolve).ExecuteAsync(
+            f.Project with { MediaPoolComplete = false }, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, move), null, default, false));
+        Assert.IsTrue(File.Exists(f.Media));
+        Assert.IsFalse(resolve.Removed);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(f.Archive));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task LibraryPreflightOnlyPreparesAfterUserConfirmation(bool accepted)
     {
         var asked = false;

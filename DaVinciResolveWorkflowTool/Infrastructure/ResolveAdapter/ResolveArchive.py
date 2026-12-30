@@ -44,16 +44,26 @@ def frames(path):
         raise RuntimeError("Invalid media sequence: " + path)
     return [norm(prefix + str(i).zfill(len(first)) + ext) for i in range(int(first), int(last) + 1)]
 
+def verified_list(value, message):
+    # [] is a successful empty result; None, False and other types are not inventories.
+    require(isinstance(value, (list, tuple)) and all(item is not None and item is not False for item in value), message)
+    return value
+
 def clips(project):
-    pending = [require(project.GetMediaPool().GetRootFolder(), "Media Pool unavailable")]
+    pool = require(project.GetMediaPool(), "Media Pool unavailable")
+    pending = [require(pool.GetRootFolder(), "Media Pool root unavailable")]
     while pending:
         folder = pending.pop()
-        pending.extend(folder.GetSubFolderList() or [])
-        for clip in folder.GetClipList() or []:
-            props = clip.GetClipProperty() or {}
+        pending.extend(verified_list(folder.GetSubFolderList(), "Could not read all Media Pool subfolders"))
+        for clip in verified_list(folder.GetClipList(), "Could not read all Media Pool clips"):
+            props = clip.GetClipProperty()
+            require(isinstance(props, dict) and props, "Could not read Media Pool clip properties")
             path = props.get("File Path", "")
             if path:
-                yield clip, path, props.get("Proxy Media Path", "") or ""
+                require(isinstance(path, str), "Invalid Media Pool clip path")
+                proxy = props.get("Proxy Media Path", "")
+                require(isinstance(proxy, str), "Could not read the Media Pool proxy path")
+                yield clip, path, proxy
             else:
                 kind = str(props.get("Type", "")).lower()
                 if not any(t in kind for t in ("timeline", "compound", "multicam", "fusion", "generator", "title", "adjustment", "nested")):
@@ -193,13 +203,20 @@ def check_current(pm, request, allow_source=False):
     require(allow_source, "The original project was reopened during archiving; save and close it, then retry")
     return current
 
-def project_files(project):
-    media, proxies = set(), set()
+def snapshot_inventory(project):
+    media, proxies, links = set(), set(), {}
     for _, path, proxy in clips(project):
         media.update(frames(path))
         if proxy:
             proxies.update(frames(proxy))
-    return sorted(media), sorted(proxies)
+            key = norm(path)
+            require(key not in links or norm(links[key]) == norm(proxy), "Conflicting proxies for one source clip")
+            links[key] = proxy
+    return sorted(media), sorted(proxies), links
+
+def project_files(project):
+    media, proxies, _ = snapshot_inventory(project)
+    return media, proxies
 
 def mapped_path(source, mapping):
     entries = frames(source)
@@ -581,15 +598,11 @@ def run_action(pm, request):
         current = check_current(pm, request, allow_source=True)
         project = locate(pm, request)
         require(identity(project) == wanted(request), "Wrong Resolve project")
-        # Save only the precisely selected project before exporting the source snapshot.
+        # A failed enumeration must abort before saving or exporting anything.
+        before = snapshot_inventory(project)
         require(pm.SaveProject(), "Could not save original project")
-        media, proxies = project_files(project)
-        proxy_links = {}
-        for _, path, proxy in clips(project):
-            if proxy:
-                key = norm(path)
-                require(key not in proxy_links or norm(proxy_links[key]) == norm(proxy), "Conflicting proxies for one source clip")
-                proxy_links[key] = proxy
+        media, proxies, proxy_links = snapshot_inventory(project)
+        require((media, proxies, proxy_links) == before, "Media Pool changed while preparing the source project")
         require(pm.ExportProject(project.GetName(), request["Snapshot"], True), "Could not export original DRP")
         require(os.path.isfile(request["Snapshot"]), "Source DRP is missing")
         require(pm.CloseProject(project), "Could not close original project")

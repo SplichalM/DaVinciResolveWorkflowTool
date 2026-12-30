@@ -24,6 +24,8 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             members.Select(p => p.Id).Distinct(StringComparer.Ordinal).Count() != members.Length ||
             chosen.Select(p => p.Id).Distinct(StringComparer.Ordinal).Count() != chosen.Length)
             throw new IOException("Choose at least one project from a verified shared project folder.");
+        if (chosen.Any(p => !p.MediaPoolComplete))
+            throw new IOException("A selected project's Media Pool inventory is incomplete. Refresh the catalog before archiving.");
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(chosen[0].Roots[0]));
         if (members.Any(p => !Paths.Equals(root, Path.TrimEndingDirectorySeparator(Path.GetFullPath(p.Roots[0])))))
             throw new IOException("Shared projects must have exactly the same working folder.");

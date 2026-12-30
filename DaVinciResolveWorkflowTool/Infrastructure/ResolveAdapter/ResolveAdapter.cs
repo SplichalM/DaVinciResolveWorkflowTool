@@ -67,7 +67,9 @@ public sealed class ResolveAdapter : IArchiveResolve
         var result = await RunAsync(new { Action = "snapshot", SourceName = name, Id = id, Snapshot = snapshot,
             LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token);
         RequireDatabase(result);
-        return new(result.Media ?? throw new IOException("Resolve did not list media."), result.Proxies ?? [], result.ProxyLinks);
+        return new(result.Media ?? throw new IOException("Resolve did not list media."),
+            result.Proxies ?? throw new IOException("Resolve did not list proxy media."),
+            result.ProxyLinks ?? throw new IOException("Resolve did not list proxy links."));
     }
     async Task<string?> IArchiveResolve.RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
         string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,

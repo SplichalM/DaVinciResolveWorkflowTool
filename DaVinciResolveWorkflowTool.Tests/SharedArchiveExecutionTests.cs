@@ -101,6 +101,21 @@ public sealed class SharedArchiveExecutionTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AnySelectedIncompleteMediaPoolStopsBeforeGroupSnapshot(bool move)
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        var projects = f.Projects.Select((p, i) => i == 1 ? p with { MediaPoolComplete = false } : p).ToArray();
+        await Assert.ThrowsExactlyAsync<IOException>(() => new SharedArchiveExecution(resolve).ExecuteAsync(projects, projects,
+            f.Work, f.Archive, "", new("Group", "Ignored", true, true, true, move), null, default, false));
+        Assert.IsEmpty(resolve.Snapshots);
+        Assert.IsEmpty(resolve.Removed);
+        Assert.IsTrue(File.Exists(f.Media));
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public async Task PartialMoveRetainsEntireWorkingFolder(bool includeHelpers)

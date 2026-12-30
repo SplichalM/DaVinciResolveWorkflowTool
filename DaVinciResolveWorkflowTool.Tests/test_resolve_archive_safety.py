@@ -230,6 +230,51 @@ class CleanupSafetyTests(unittest.TestCase):
             self.clean()
         self.assertFalse(self.pm.deleted)
 
+class MediaInventorySafetyTests(unittest.TestCase):
+    def test_explicit_empty_media_pool_is_valid(self):
+        project = FakeProject()
+        self.assertEqual(module.snapshot_inventory(project), ([], [], {}))
+
+    def test_none_or_false_folder_list_is_not_empty(self):
+        for value in (None, False, {}):
+            project = FakeProject()
+            project.GetSubFolderList = lambda: value
+            with self.assertRaises(RuntimeError):
+                module.snapshot_inventory(project)
+
+    def test_none_or_false_clip_list_is_not_empty(self):
+        for value in (None, False, {}):
+            project = FakeProject()
+            project.GetClipList = lambda: value
+            with self.assertRaises(RuntimeError):
+                module.snapshot_inventory(project)
+
+    def test_failed_clip_properties_are_not_ignored(self):
+        project = FakeProject()
+        project.has_clip = True
+        project.GetClipProperty = lambda *_: None
+        with self.assertRaises(RuntimeError):
+            module.snapshot_inventory(project)
+
+    def test_nested_failed_folder_never_disappears_silently(self):
+        project = FakeProject()
+        nested = FakeProject()
+        nested.GetClipList = lambda: None
+        project.GetSubFolderList = lambda: [nested]
+        with self.assertRaises(RuntimeError):
+            module.snapshot_inventory(project)
+
+    def test_snapshot_failure_precedes_save(self):
+        pm = FakeManager()
+        pm.project.ident = SOURCE_ID
+        pm.project.GetClipList = lambda: None
+        pm.SaveProject = lambda: self.fail("Save attempted after failed inventory")
+        request = {"Action": "snapshot", "Id": SOURCE_ID, "SourceName": "temporary"}
+        with patch.object(module, "locate", side_effect=lambda manager, req: manager.LoadProject(req["SourceName"])):
+            with self.assertRaises(RuntimeError):
+                module.run_action(pm, request)
+        self.assertFalse(pm.deleted)
+
 class TransferIdentityTests(unittest.TestCase):
     def setUp(self):
         self.pm = FakeManager()

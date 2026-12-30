@@ -157,15 +157,18 @@ public sealed class ProjectArchiverService
 
         var media = new HashSet<string>(Paths);
         var roots = new HashSet<string>(Paths);
-        bool incomplete = false;
-        command.CommandText = "SELECT MediaFilePath FROM Sm2TiItem WHERE typeof(MediaFilePath)='text'";
-        using (var rows = command.ExecuteReader())
+        bool incomplete = false, timelinePathsComplete = true;
+        try
         {
+            command.CommandText = "SELECT MediaFilePath FROM Sm2TiItem WHERE typeof(MediaFilePath)='text'";
+            using var rows = command.ExecuteReader();
             while (rows.Read())
             {
                 if (token.IsCancellationRequested) return (null, false);
                 var path = rows.GetString(0);
-                if (!Path.IsPathFullyQualified(path) || Path.EndsInDirectorySeparator(path)) continue;
+                if (string.IsNullOrEmpty(path)) continue; // Internal, non-file timeline items.
+                if (!Path.IsPathFullyQualified(path) || Path.EndsInDirectorySeparator(path))
+                { timelinePathsComplete = false; continue; }
                 try
                 {
                     path = Path.GetFullPath(path);
@@ -175,9 +178,10 @@ public sealed class ProjectArchiverService
                     if (ArchiveFileTransfer.Inside(work, path) && split > 0)
                         roots.Add(Path.Combine(work, relative[..split]));
                 }
-                catch (Exception e) when (IsFileError(e)) { incomplete = true; }
+                catch (Exception e) when (IsFileError(e)) { incomplete = true; timelinePathsComplete = false; }
             }
         }
+        catch (SqliteException) { incomplete = true; timelinePathsComplete = false; }
 
         long? timelines = null;
         DateTimeOffset? modified = null;
@@ -214,7 +218,7 @@ public sealed class ProjectArchiverService
         var workingPaths = ProjectSetup.ReadPaths(db);
         var project = new Project(name, id, roots.Order(Paths).ToArray(),
             media.Count, external, timelines, modified)
-        { Created = setup.Created, MonitoringBits = setup.MonitoringBits, TimelinePaths = media.ToArray(), MediaPoolPaths = inventory.Paths, MediaPoolComplete = inventory.Complete && !incomplete, OfflineCachePath = workingPaths.Cache, OfflineProxyPath = workingPaths.Proxy, OfflineGalleryPath = workingPaths.Gallery };
+        { Created = setup.Created, MonitoringBits = setup.MonitoringBits, TimelinePaths = media.ToArray(), TimelinePathsComplete = timelinePathsComplete, MediaPoolPaths = inventory.Paths, MediaPoolComplete = inventory.Complete && timelinePathsComplete, OfflineCachePath = workingPaths.Cache, OfflineProxyPath = workingPaths.Proxy, OfflineGalleryPath = workingPaths.Gallery };
         if (token.IsCancellationRequested) return (null, false);
         if (!includeUnmapped && timelines > 0)
         {

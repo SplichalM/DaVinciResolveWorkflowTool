@@ -100,6 +100,35 @@ public sealed class ProjectCatalogTests
     }
 
     [TestMethod]
+    public void IncompletePoolIsNoneButVerifiedEmptyPoolIsZero()
+    {
+        var db = Fixture("Edit", Clip);
+        var service = new ProjectArchiverService();
+        var unknown = service.Scan(Library, Work).Projects.Single();
+        Assert.AreEqual("Unique media paths   None", unknown.UniqueMediaPathLabel);
+        Assert.AreEqual("External paths   None", unknown.ExternalPathLabel);
+        Assert.IsTrue(unknown.IncompleteMediaPaths && unknown.ExternalPathWarning);
+        Pool(db);
+        var complete = service.Scan(Library, Work).Projects.Single();
+        Assert.AreEqual("Unique media paths   1", complete.UniqueMediaPathLabel);
+        Assert.AreEqual("External paths   0", complete.ExternalPathLabel);
+        Assert.IsFalse(complete.IncompleteMediaPaths || complete.ExternalPathWarning);
+    }
+
+    [TestMethod]
+    public void FailedTimelineInventoryRemainsVisibleFromMediaPoolButShowsNone()
+    {
+        var db = Fixture("Edit", Clip);
+        Pool(db, Clip);
+        Execute(db, "ALTER TABLE Sm2TiItem RENAME COLUMN MediaFilePath TO Unknown");
+        var project = new ProjectArchiverService().Scan(Library, Work).Projects.Single();
+        Assert.AreEqual("Unique timeline paths   None", project.TimelinePathLabel);
+        Assert.AreEqual("Unique media paths   None", project.UniqueMediaPathLabel);
+        Assert.AreEqual(Root, project.Roots.Single());
+        Assert.IsTrue(project.IncompleteTimelinePaths && project.IncompleteMediaPaths);
+    }
+
+    [TestMethod]
     public void PoolOnlyProjectIsSharedAndBlocksSingleMove()
     {
         var db = Fixture("Edit", Clip);

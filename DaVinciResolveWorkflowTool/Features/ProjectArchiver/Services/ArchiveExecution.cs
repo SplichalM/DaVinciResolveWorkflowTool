@@ -22,6 +22,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         ArchiveOptions options, Action<string>? progress, CancellationToken token, bool checkLibrary = true)
     {
         if (project.IsArchived || project.Roots.Length != 1) throw new IOException("Project has no unique working folder.");
+        if (!project.MediaPoolComplete) throw new IOException("Media Pool inventory is incomplete. Refresh the catalog before archiving.");
         if (options.Move && project.Shared) throw new IOException("Move is not available for a shared project folder. Use Copy.");
         ArchiveFileTransfer.Name(options.FolderName);
         if (string.IsNullOrWhiteSpace(options.ResolveName)) throw new IOException("Project name is empty.");

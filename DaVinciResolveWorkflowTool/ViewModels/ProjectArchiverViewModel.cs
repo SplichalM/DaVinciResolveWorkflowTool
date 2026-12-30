@@ -90,6 +90,11 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         var project = selected;
         var group = ShowSharedProjectSettings ? SharedProjectChoices.Select(c => c.Project).ToArray() : [];
         var chosen = ShowSharedProjectSettings ? SelectedSharedProjects : [project];
+        if (chosen.Any(p => !p.MediaPoolComplete))
+        {
+            SetArchiveProgress("Archive failed: Media Pool inventory is incomplete. Refresh the catalog and retry.");
+            return;
+        }
         var renamed = RequestedName ?? (MatchNamesActive ? PlannedArchiveName : chosen[0].Name);
         var options = new ArchiveOptions(PlannedArchiveName, renamed,
             IncludeProxy, IncludeCache, IncludeOptimized, MoveArchive);
