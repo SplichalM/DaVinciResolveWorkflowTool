@@ -13,6 +13,28 @@ public sealed record ArchiveRecovery(string Id, string Request, string? Staging,
 
 public enum ArchiveRecoveryChoice { Cancel, Resume, StartNew }
 
+public sealed record ArchiveStepProgress(string Key, string Label, long Current, long? Target, string State)
+{
+    public string Counter => State == "Skipped" ? "Skipped" : $"{Current} / {(Target.HasValue ? Target.Value.ToString() : "-")}";
+    public bool Complete => State == "Complete";
+    public bool Running => State == "Running";
+    public bool Skipped => State == "Skipped";
+}
+public sealed record ArchiveRunProgress(ArchiveStepProgress[] Steps)
+{
+    // Each applicable workflow stage has equal weight; this is completion, not an ETA.
+    public int Percent
+    {
+        get
+        {
+            var applicable = Steps.Where(s => !s.Skipped).ToArray();
+            if (applicable.Length == 0) return 0;
+            double sum = applicable.Sum(s => s.Complete ? 1d : s.Target > 0 ? Math.Min(1d, (double)s.Current / s.Target.Value) : 0d);
+            return applicable.All(s => s.Complete) ? 100 : Math.Min(99, (int)Math.Floor(100 * sum / applicable.Length));
+        }
+    }
+}
+
 internal sealed class ArchiveProgressJournal : IDisposable
 {
     private readonly FileStream lease;
@@ -21,6 +43,8 @@ internal sealed class ArchiveProgressJournal : IDisposable
     private SqliteTransaction? batch;
     private int batchCount;
     private string? id;
+    private long lastProgressTimestamp;
+    internal Action<ArchiveRunProgress>? ProgressChanged { get; set; }
     internal string? ResumeStaging { get; private set; }
     private string? resumeIdentity;
     internal string DatabasePath { get; }
@@ -36,6 +60,58 @@ internal sealed class ArchiveProgressJournal : IDisposable
         ("CheckRemaining", "Control", false), ("Quarantine", "Irreversible", false),
         ("RemoveSourceEntries", "Irreversible", true), ("ScratchCleanup", "Mutation", false)
     ];
+
+    private static string Label(string key) => key switch
+    {
+        "Library" => "Verify Resolve project library",
+        "Selection" => "Verify selected projects and settings",
+        "Preflight" => "Check archive prerequisites",
+        "Snapshots" => "Export original Resolve projects",
+        "SourceInventory" => "Scan source files and dependencies",
+        "Plan" => "Build archive file list",
+        "Capacity" => "Check available disk space",
+        "Staging" => "Prepare archive folder",
+        "CopyFiles" => "Copy project files",
+        "VerifyCopiedFiles" => "Verify copied files",
+        "PlaceArchive" => "Place archive in final location",
+        "RelinkProjects" => "Relink and verify Resolve projects",
+        "VerifyFinalFiles" => "Verify final archive files",
+        "Manifest" => "Write checksum manifest",
+        "Publish" => "Validate and complete archive",
+        "MovePreflight" => "Recheck originals before Move",
+        "RemoveProjects" => "Remove verified Resolve projects",
+        "CheckRemaining" => "Check remaining project dependencies",
+        "Quarantine" => "Isolate original working folder",
+        "RemoveSourceEntries" => "Remove verified original files",
+        "ScratchCleanup" => "Clean verified temporary files",
+        _ => key
+    };
+
+    internal static ArchiveRunProgress InitialProgress(int projects, bool move) =>
+        new(Steps.Select(s => new ArchiveStepProgress(s.Key, Label(s.Key), 0,
+            s.Key is "Snapshots" or "RelinkProjects" or "RemoveProjects" ? projects : s.Dynamic ? null : 1,
+            !move && (s.Key is "MovePreflight" or "RemoveProjects" or "CheckRemaining" or "Quarantine" or "RemoveSourceEntries") ? "Skipped" : "Pending")).ToArray());
+
+    internal ArchiveRunProgress ReadProgress()
+    {
+        using var command = Command("SELECT name,currentCount,targetCount,state FROM steps WHERE runId=$id ORDER BY ordinal", ("$id", Run));
+        using var reader = command.ExecuteReader();
+        var rows = new List<ArchiveStepProgress>();
+        while (reader.Read()) rows.Add(new(reader.GetString(0), Label(reader.GetString(0)), reader.GetInt64(1),
+            reader.IsDBNull(2) ? null : reader.GetInt64(2), reader.GetString(3)));
+        return new(rows.ToArray());
+    }
+
+    private void NotifyProgress(bool force = true)
+    {
+        if (ProgressChanged == null || id == null) return;
+        long now = Environment.TickCount64;
+        if (!force && now - lastProgressTimestamp < 100) return;
+        lastProgressTimestamp = now;
+        // Presentation must never authorize, block, or change a durable archive operation.
+        try { ProgressChanged(ReadProgress()); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine("Archive progress display: " + ex.Message); }
+    }
 
     internal static ArchiveProgressJournal OpenLocal()
     {
@@ -187,6 +263,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             tx.Commit();
         }
         finally { batch = null; }
+        NotifyProgress();
     }
 
     internal void Paths(string? staging = null, string? destination = null, string? scratch = null, string? quarantine = null, PhysicalIdentity? stagingIdentity = null)
@@ -230,6 +307,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             ("$target", target), ("$detail", detail), ("$id", Run), ("$name", step)) != 1)
             throw new IOException("Invalid archive step: " + step);
         Event(step, "Running", detail);
+        NotifyProgress();
     }
     internal void Advance(string step, string? detail = null)
     {
@@ -241,6 +319,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             """, ("$detail", detail), ("$id", Run), ("$name", step)) != 1)
             throw new IOException("Invalid archive advancement: " + step);
         Event(step, "Advanced", detail);
+        NotifyProgress();
     }
     internal void Done(string step, string? detail = null)
     {
@@ -249,6 +328,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             ("$detail", detail), ("$id", Run), ("$name", step)) != 1)
             throw new IOException("Invalid archive completion: " + step);
         Event(step, "Complete", detail);
+        NotifyProgress();
     }
     internal void Skip(string step, string detail)
     {
@@ -256,6 +336,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
         Execute("UPDATE steps SET state='Skipped',detail=$detail WHERE runId=$id AND name=$name AND state IN ('Pending','Running')",
             ("$detail", detail), ("$id", Run), ("$name", step));
         Event(step, "Skipped", detail);
+        NotifyProgress();
     }
 
     internal void PlanFiles(ArchivePlan plan)
@@ -276,6 +357,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             tx.Commit();
         }
         finally { batch = null; }
+        NotifyProgress();
     }
 
     internal void Copied(ArchiveFile file, string sha256)
@@ -286,6 +368,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             ("$hash", sha256), ("$id", Run), ("$path", file.Relative)) != 1) throw new IOException("Unexpected file receipt.");
         Execute("UPDATE steps SET currentCount=currentCount+1 WHERE runId=$id AND name='CopyFiles' AND state='Running'", ("$id", Run));
         if (++batchCount >= 32) Flush();
+        NotifyProgress(false);
     }
 
     internal void Removed(string path)
@@ -298,6 +381,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             """, ("$path", path), ("$id", Run)) != 1) throw new IOException("Unexpected source cleanup receipt.");
         Event("RemoveSourceEntries", "Removed", path);
         if (++batchCount >= 32) Flush();
+        NotifyProgress(false);
     }
 
     internal void Verified(string step)
@@ -306,6 +390,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
         if (Execute("UPDATE steps SET currentCount=currentCount+1 WHERE runId=$id AND name=$step AND state='Running' AND currentCount<targetCount",
             ("$id", Run), ("$step", step)) != 1) throw new IOException("Unexpected checksum receipt.");
         if (++batchCount >= 32) Flush();
+        NotifyProgress(false);
     }
 
     internal void Flush()

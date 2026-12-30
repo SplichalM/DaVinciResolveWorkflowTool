@@ -234,6 +234,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             preserveScratch = false;
             journal.Record("project-removed", project.Id);
             run?.Advance("RemoveProjects", project.Id);
+            token.ThrowIfCancellationRequested();
             // Keep archive handles open through cleanup, but release source handles before renaming.
             ArchiveMoveSafety.RequireState(root, originalState!, CancellationToken.None);
             sourceLease.Recheck(CancellationToken.None);
@@ -249,6 +250,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 ArchiveFileTransfer.Check(root);
                 ArchiveMoveSafety.RequireState(root, originalState!, CancellationToken.None);
                 run?.Paths(quarantine: renamed);
+                token.ThrowIfCancellationRequested();
                 run?.Start("Quarantine");
                 journal.Record("before-quarantine");
                 PhysicalPathSafety.Require(root, originalRootIdentity);
@@ -262,12 +264,12 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 run?.Start("RemoveSourceEntries", originalState!.Count + 1);
                 journal.Record("before-cleanup");
                 ArchiveMoveSafety.DeleteQuarantine(root, quarantine, originalState!, sourceHashes, originalRootIdentity,
-                    () => VerifyArchive(CancellationToken.None), CancellationToken.None, path => run?.Removed(path));
+                    () => VerifyArchive(CancellationToken.None), token, path => run?.Removed(path));
                 run?.Flush();
                 journal.Record("complete");
                 return new(plan.Destination, true);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
             {
                 return new(plan.Destination, false, (File.Exists(Path.Combine(plan.Destination, IncompleteMarker)) ? "Archive verification failed; remaining original files retained in " : "Archive verified; original files retained in ") + quarantine + ". " + ex.Message + " Recovery log: " + journal.Path);
             }

@@ -29,6 +29,7 @@ public partial class App : Application
                 Height = 690,
                 Content = new Views.MainView { DataContext = shell }
             };
+            desktop.MainWindow.Closing += (_, e) => { if (shell.ProjectArchiver.ArchiveRunning) e.Cancel = true; };
             desktop.MainWindow.Closed += (_, _) => shell.ProjectArchiver.Dispose();
         }
         base.OnFrameworkInitializationCompleted();

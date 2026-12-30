@@ -148,4 +148,6 @@
   <Color x:Key="PrimaryButtonGradientTopColor">#984338</Color>
   <Color x:Key="ToggleCheckedSurfaceColor">#303136</Color>
   <SolidColorBrush x:Key="ToggleCheckedSurfaceBrush" Color="{StaticResource ToggleCheckedSurfaceColor}"/>
+  <Color x:Key="ArchiveCompleteColor">#82B78A</Color>
+  <SolidColorBrush x:Key="ArchiveCompleteBrush" Color="{StaticResource ArchiveCompleteColor}"/>
 </ResourceDictionary>

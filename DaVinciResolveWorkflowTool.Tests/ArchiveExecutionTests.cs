@@ -96,6 +96,44 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public void LiveProgressUsesKnownAndUnknownTargetsWithoutClaimingEarlyCompletion()
+    {
+        var initial = ArchiveProgressJournal.InitialProgress(3, false);
+        Assert.HasCount(21, initial.Steps);
+        Assert.AreEqual(0, initial.Percent);
+        Assert.AreEqual("0 / 3", initial.Steps.Single(s => s.Key == "Snapshots").Counter);
+        Assert.AreEqual("0 / -", initial.Steps.Single(s => s.Key == "CopyFiles").Counter);
+        Assert.AreEqual("Skipped", initial.Steps.Single(s => s.Key == "RemoveProjects").Counter);
+        using var f = new Fixture();
+        using var journal = new ArchiveProgressJournal(Path.Combine(f.Archive, "test-progress.db"));
+        var updates = new List<ArchiveRunProgress>();
+        journal.ProgressChanged = updates.Add;
+        journal.Begin("synthetic", 3, false);
+        journal.Start("Library"); journal.Done("Library");
+        journal.Start("Snapshots"); journal.Advance("Snapshots");
+        var snapshot = updates.Last();
+        Assert.AreEqual("1 / 3", snapshot.Steps.Single(s => s.Key == "Snapshots").Counter);
+        Assert.IsTrue(snapshot.Steps.Single(s => s.Key == "Library").Complete);
+        Assert.IsTrue(snapshot.Steps.Single(s => s.Key == "Snapshots").Running);
+        Assert.IsTrue(snapshot.Percent > 0 && snapshot.Percent < 100);
+    }
+
+    [TestMethod]
+    public async Task CancelAfterNativeDeletionRetainsOriginalWorkingFiles()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        using var cancel = new CancellationTokenSource();
+        var resolve = new FakeResolve(f) { NativeCleanup = () => cancel.Cancel() };
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, true), null, cancel.Token, false);
+        Assert.IsTrue(resolve.Removed);
+        Assert.IsFalse(result.SourceRemoved);
+        Assert.IsTrue(File.Exists(f.Media));
+        Assert.IsTrue(File.Exists(Path.Combine(result.Folder, "project.drp")));
+    }
+
+    [TestMethod]
     public void RecoveryBlocksNewRunUntilPreviousNativeSessionStops()
     {
         using var f = new Fixture();

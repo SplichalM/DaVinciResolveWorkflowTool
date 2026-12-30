@@ -246,7 +246,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             run?.Start("RemoveProjects");
             foreach (var item in items)
             {
-                var ct = removed == 0 ? token : CancellationToken.None;
+                var ct = token;
                 progress?.Invoke($"Removing verified Resolve project {removed + 1}/{items.Count}");
                 VerifyArchive(ct);
                 ArchiveMoveSafety.RequireState(root, original!, ct);
@@ -270,6 +270,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 removed++;
                 journal.Record("project-removed", item.Project.Id);
                 run?.Advance("RemoveProjects", item.Project.Id);
+                token.ThrowIfCancellationRequested();
             }
             ArchiveMoveSafety.RequireState(root, original!, CancellationToken.None);
             sourceLease.Recheck(CancellationToken.None);
@@ -288,6 +289,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             ArchiveFileTransfer.Check(root);
             ArchiveMoveSafety.RequireState(root, original!, CancellationToken.None);
             run?.Paths(quarantine: renamed);
+            token.ThrowIfCancellationRequested();
             run?.Start("Quarantine");
             journal.Record("before-quarantine");
             PhysicalPathSafety.Require(root, originalRootIdentity);
@@ -301,7 +303,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             run?.Start("RemoveSourceEntries", original!.Count + 1);
             journal.Record("before-cleanup");
             ArchiveMoveSafety.DeleteQuarantine(root, quarantine, original!, sourceHashes, originalRootIdentity,
-                () => VerifyArchive(CancellationToken.None), CancellationToken.None, path => run?.Removed(path));
+                () => VerifyArchive(CancellationToken.None), token, path => run?.Removed(path));
             run?.Flush();
                 journal.Record("complete");
             return new(publishedFolder, true);

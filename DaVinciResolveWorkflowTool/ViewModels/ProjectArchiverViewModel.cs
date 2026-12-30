@@ -73,6 +73,51 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public string TransferActionHint => ShowRestoreSettings ? "Restoring is not implemented yet" : "Create and verify an archive of the selected project.";
     private CancellationTokenSource? archiveExecution;
     public bool ArchiveRunning => archiveExecution != null;
+    public sealed class ProgressRow(ArchiveStepProgress value) : INotifyPropertyChanged
+    {
+        private ArchiveStepProgress step = value;
+        public string Key => step.Key;
+        public string Label => step.Label;
+        public string Counter => step.Counter;
+        public bool Complete => step.Complete;
+        public bool Running => step.Running;
+        public bool Skipped => step.Skipped;
+        public event PropertyChangedEventHandler? PropertyChanged;
+        internal void Update(ArchiveStepProgress next)
+        {
+            if (next == step) return;
+            step = next;
+            PropertyChanged?.Invoke(this, new(nameof(Counter)));
+            PropertyChanged?.Invoke(this, new(nameof(Complete)));
+            PropertyChanged?.Invoke(this, new(nameof(Running)));
+            PropertyChanged?.Invoke(this, new(nameof(Skipped)));
+        }
+    }
+
+    public ProgressRow[] ArchiveSteps { get; private set; } = [];
+    public int ArchivePercent { get; private set; }
+    public string ArchivePercentLabel => ArchivePercent + "%";
+    public string ArchiveRunName { get; private set; } = "";
+    public bool ArchiveStopping { get; private set; }
+    private bool archiveFinished;
+    public bool CanCancelArchive => ArchiveRunning && !ArchiveStopping && !archiveFinished;
+    public string ArchiveCancelLabel => ArchiveStopping ? "Stopping..." : "Cancel";
+
+    private void SetRunProgress(ArchiveRunProgress value)
+    {
+        if (ArchiveSteps.Length != value.Steps.Length ||
+            !ArchiveSteps.Select(s => s.Key).SequenceEqual(value.Steps.Select(s => s.Key)))
+        {
+            ArchiveSteps = value.Steps.Select(s => new ProgressRow(s)).ToArray();
+            NotifyValues(nameof(ArchiveSteps));
+        }
+        else
+            for (int i = 0; i < ArchiveSteps.Length; i++) ArchiveSteps[i].Update(value.Steps[i]);
+        ArchivePercent = value.Percent;
+        NotifyValues(nameof(ArchivePercent), nameof(ArchivePercentLabel));
+    }
+
+    private void NotifyRunControls() => NotifyValues(nameof(ArchiveRunName), nameof(ArchiveStopping), nameof(CanCancelArchive), nameof(ArchiveCancelLabel));
     public bool CanArchive => ShowArchiveSettings && !ArchiveRunning && settings != null && selected?.Roots.Length == 1 &&
         (!ShowSharedProjectSettings || (SelectedSharedProjects.Length > 0 && SharedProjectChoices.Length > 1 &&
             SharedProjectChoices.All(c => c.Project.Roots.Length == 1)));
@@ -83,7 +128,14 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         ArchiveProgress = message;
         NotifyValues(nameof(ArchiveProgress), nameof(ShowArchiveProgress), nameof(ArchiveRunning), nameof(CanArchive));
     }
-    public void CancelArchive() => archiveExecution?.Cancel();
+    public void CancelArchive()
+    {
+        if (!CanCancelArchive) return;
+        ArchiveStopping = true;
+        NotifyRunControls();
+        archiveExecution?.Cancel();
+        SetArchiveProgress("Stopping safely. Copied data will be retained.");
+    }
     public async Task ArchiveProjectAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch = null, Func<string, Task>? showArchiveError = null,
         Func<ArchiveRecovery, bool, Task<ArchiveRecoveryChoice>>? chooseRecovery = null)
     {
@@ -104,14 +156,21 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         var library = settings.ResolveProjectFilesFolder;
         using var request = new CancellationTokenSource();
         archiveExecution = request;
+        ArchiveStopping = false;
+        archiveFinished = false;
+        ArchiveRunName = options.FolderName;
+        SetRunProgress(ArchiveProgressJournal.InitialProgress(chosen.Length, options.Move));
+        NotifyRunControls();
         SetArchiveProgress("Preparing archive…");
-        var progress = new Progress<string>(message => { if (ReferenceEquals(archiveExecution, request)) SetArchiveProgress(message); });
+        var progress = new Progress<string>(message => { if (ReferenceEquals(archiveExecution, request) && !ArchiveStopping) SetArchiveProgress(message); });
         string? outcomeMessage = null;
         ArchiveProgressJournal? run = null;
         bool startedRun = false;
         try
         {
             run = ArchiveProgressJournal.OpenLocal();
+            var stepProgress = new Progress<ArchiveRunProgress>(value => { if (ReferenceEquals(archiveExecution, request)) SetRunProgress(value); });
+            run.ProgressChanged = ((IProgress<ArchiveRunProgress>)stepProgress).Report;
             var signature = System.Text.Json.JsonSerializer.Serialize(new
             {
                 Work = work, Library = library, Archive = destination, Options = options,
@@ -158,12 +217,15 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                     : new ArchiveExecution(adapter).ExecuteAsync(project, work, destination, library, options,
                         ((IProgress<string>)progress).Report, request.Token, run: run);
             });
+            archiveFinished = true;
+            NotifyRunControls();
             outcomeMessage = result.Warning ?? (result.SourceRemoved ? "Archive verified. Original moved." : "Archive verified. Original retained.");
             if (showArchiveError != null && result.Warning != null &&
                 System.IO.File.Exists(System.IO.Path.Combine(result.Folder, ArchiveExecution.IncompleteMarker)))
                 await showArchiveError(result.Warning + "\nArchive: " + result.Folder);
             run.Finish(result.Warning == null || result.SourceRemoved, result.Warning);
             startedRun = false;
+            SetArchiveProgress(outcomeMessage);
             ClosePanel();
             DisposeUncachedVisible();
             Projects = [];
@@ -186,6 +248,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                 finally { run.Dispose(); }
             }
             archiveExecution = null;
+            ArchiveStopping = false;
+            archiveFinished = false;
+            NotifyRunControls();
             SetArchiveProgress(outcomeMessage ?? "Archive stopped.");
         }
     }

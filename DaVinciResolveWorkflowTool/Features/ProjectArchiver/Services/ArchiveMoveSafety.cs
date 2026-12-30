@@ -239,12 +239,14 @@ internal static class ArchiveMoveSafety
         }
         foreach (var entry in initial.Where(e => e.Value.Directory && e.Value.LinkTarget == null).OrderByDescending(e => e.Key.Length))
         {
+            token.ThrowIfCancellationRequested();
             var path = Path.Combine(quarantine, entry.Key);
             ArchiveFileTransfer.Check(path);
             PhysicalPathSafety.Require(quarantine, rootIdentity);
             PhysicalPathSafety.DeleteDirectory(path, entry.Value.Identity ?? throw new IOException("Unverified physical directory identity"));
             removed?.Invoke(path);
         }
+        token.ThrowIfCancellationRequested();
         PhysicalPathSafety.DeleteDirectory(quarantine, rootIdentity ?? throw new IOException("Unverified physical source root"));
         removed?.Invoke(quarantine);
     }
