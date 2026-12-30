@@ -120,8 +120,28 @@ public class ArchiveSettingsUiTests
         Dispatcher.UIThread.RunJobs();
         Assert.IsFalse(model.MoveArchive);
         Assert.AreEqual("Copy", mode.Content);
-        // Exactly one selected project enables naming; selecting a second clears it.
+        // Exactly one selected project enables naming. Keep the lower settings anchored
+        // when the newly visible controls above it change the scroll extent.
+        window.Height = 440;
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        var scroll = view.FindControl<ScrollViewer>("ArchiveSettingsPanel")!;
+        Assert.IsGreaterThan(0d, scroll.Extent.Height - scroll.Viewport.Height);
+        scroll.Offset = new Vector(0, scroll.Extent.Height - scroll.Viewport.Height);
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        var beforeY = sharedPanel.TranslatePoint(new Point(0, 0), scroll)!.Value.Y;
         checks[0].IsChecked = false;
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        var afterY = sharedPanel.TranslatePoint(new Point(0, 0), scroll)!.Value.Y;
+        Assert.AreEqual(beforeY, afterY, 2.0, "The lower Shared Project Settings section moved on screen.");
+        checks[0].IsChecked = true;
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        Assert.AreEqual(beforeY, sharedPanel.TranslatePoint(new Point(0, 0), scroll)!.Value.Y, 2.0);
+        checks[0].IsChecked = false;
+        window.UpdateLayout();
         Dispatcher.UIThread.RunJobs();
         Assert.HasCount(1, model.SelectedSharedProjects);
         Assert.IsTrue(namingSettings.IsEffectivelyVisible);
