@@ -13,6 +13,9 @@ namespace DaVinciResolveWorkflowTool.ViewModels;
 public sealed class ProjectArchiverViewModel(SettingsService? settings = null) : INotifyPropertyChanged
 {
     private CancellationTokenSource? active;
+    private readonly System.Collections.Generic.Dictionary<(string Folder, string Id), int> thumbnailSelections = new();
+    private static (string Folder, string Id) ThumbnailKey(Project project) =>
+        (OperatingSystem.IsWindows() ? project.ProjectFileFolder.ToUpperInvariant() : project.ProjectFileFolder, project.Id);
     public event PropertyChangedEventHandler? PropertyChanged;
     public DiskCapacity Capacity
     {
@@ -102,7 +105,12 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         active = request;
         var token = request.Token;
         ClosePanel();
-        foreach (var project in Projects) project.DisposeThumbnails();
+        foreach (var project in Projects)
+        {
+            if (!string.IsNullOrEmpty(project.ProjectFileFolder))
+                thumbnailSelections[ThumbnailKey(project)] = project.SelectedThumbnailIndex;
+            project.DisposeThumbnails();
+        }
         Projects = [];
         ProjectFolderMissing = false;
         Capacity = DiskCapacity.Loading;
@@ -126,6 +134,10 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
                 token.ThrowIfCancellationRequested();
             }
             ProjectFolderMissing = !System.IO.Directory.Exists(work);
+            foreach (var project in result.Projects)
+                if (!string.IsNullOrEmpty(project.ProjectFileFolder) &&
+                    thumbnailSelections.TryGetValue(ThumbnailKey(project), out var index))
+                    project.RestoreThumbnail(index);
             Projects = Sort(result.Projects, SortIndex);
             Status = Projects.Length switch
             {

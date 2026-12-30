@@ -9,9 +9,11 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
     public Avalonia.Media.Imaging.Bitmap[] Thumbnails { get; init; } = [];
     private int thumbnailIndex;
     public Avalonia.Media.Imaging.Bitmap? Thumbnail => Thumbnails.Length == 0 ? null : Thumbnails[thumbnailIndex];
-    public void SelectThumbnail(double x, double width)
+    public int SelectedThumbnailIndex => thumbnailIndex;
+    public void SelectThumbnail(double x, double width) => RestoreThumbnail(ThumbnailIndex(x, width, Thumbnails.Length));
+    public void RestoreThumbnail(int index)
     {
-        int index = ThumbnailIndex(x, width, Thumbnails.Length);
+        if (index < 0 || index >= Thumbnails.Length) index = 0;
         if (index == thumbnailIndex) return;
         thumbnailIndex = index;
         PropertyChanged?.Invoke(this, new(nameof(Thumbnail)));

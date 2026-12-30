@@ -48,7 +48,7 @@
           <ListBox.ItemTemplate>
             <DataTemplate>
               <Grid Width="216" Background="Transparent" PointerPressed="CardPressed" RowDefinitions="Auto,Auto,*,Auto">
-                <Border Background="Black" Height="121.5" PointerMoved="ThumbnailMoved" PointerExited="ThumbnailExited"><Image Source="{Binding Thumbnail}" Stretch="Uniform"/></Border>
+                <Border Background="Black" Height="121.5" PointerMoved="ThumbnailMoved"><Image Source="{Binding Thumbnail}" Stretch="Uniform"/></Border>
                 <TextBlock Grid.Row="1" Margin="0,4" Text="{Binding Name}" FontWeight="SemiBold"
                            FontSize="15" TextWrapping="Wrap"/>
                 <StackPanel Grid.Row="3" Spacing="4">

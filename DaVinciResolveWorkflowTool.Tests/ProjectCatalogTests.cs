@@ -529,4 +529,16 @@ public sealed class ProjectCatalogTests
         Assert.AreEqual(0, ProjectArchiverDataModel.ThumbnailIndex(50, 0, 4));
         Assert.AreEqual(0, ProjectArchiverDataModel.ThumbnailIndex(50, 100, 0));
     }
+    [TestMethod]
+    public void RestoredThumbnailIndexMustRemainValid()
+    {
+        var project = new ProjectArchiverDataModel("Edit", "id", [], 0, 0, null, null)
+        { Thumbnails = [null!, null!] };
+        project.RestoreThumbnail(1);
+        Assert.AreEqual(1, project.SelectedThumbnailIndex);
+        project.RestoreThumbnail(2);
+        Assert.AreEqual(0, project.SelectedThumbnailIndex);
+        project.RestoreThumbnail(-1);
+        Assert.AreEqual(0, project.SelectedThumbnailIndex);
+    }
 }
