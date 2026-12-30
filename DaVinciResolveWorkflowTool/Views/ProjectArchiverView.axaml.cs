@@ -148,7 +148,34 @@ public partial class ProjectArchiverView : UserControl
             if (!await dialog.ShowDialog<bool>(parent) || !ReferenceEquals(selected, model.SelectedProject) || !model.MoveArchive ||
                 !selectedIds.SequenceEqual((model.ShowSharedProjectSettings ? model.SelectedSharedProjects : new[] { model.SelectedProject! }).Select(p => p.Id))) return;
         }
-        await model.ArchiveProjectAsync();
+        await model.ArchiveProjectAsync(ConfirmLibrarySwitchAsync);
+    }
+
+    private async System.Threading.Tasks.Task<bool> ConfirmLibrarySwitchAsync(
+        Infrastructure.ResolveAdapter.ResolveLibrarySwitch change)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window parent) return false;
+        var dialog = new Window
+        {
+            Title = "Switch Project Library", Width = 430, SizeToContent = SizeToContent.Height,
+            CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var cancel = new Button { Content = "Cancel", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
+        var proceed = new Button { Content = "Continue", Classes = { "primary" } };
+        var message = new TextBlock
+        {
+            Text = $"The active Resolve project library must be switched before continuing.\n\nCurrent: {change.Current}\nRequired: {change.Required}\n\nSave and close any open project in DaVinci Resolve first. Then click Continue to switch libraries and start archiving, or Cancel to stop the operation.",
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+        };
+        dialog.Content = new StackPanel
+        {
+            Margin = new Avalonia.Thickness(18), Spacing = 16,
+            Children = { message, new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal,
+                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right, Spacing = 8, Children = { cancel, proceed } } }
+        };
+        cancel.Click += (_, _) => dialog.Close(false);
+        proceed.Click += (_, _) => dialog.Close(true);
+        return await dialog.ShowDialog<bool>(parent);
     }
 
     private void SharedStrategyClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)

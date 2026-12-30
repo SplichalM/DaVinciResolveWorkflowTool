@@ -101,20 +101,29 @@ def current_matches(pm, database):
     except RuntimeError:
         return False
 
+def check_library(pm, request):
+    database = registered_database(request["LibraryPath"])
+    expected = request.get("ExpectedDatabase")
+    require(expected is None or expected == database, "Resolve library registration changed during archive")
+    available = require(pm.GetDatabaseList(), "Resolve database list unavailable")
+    candidates = [x for x in available if isinstance(x, dict) and
+                  str(x.get("DbName", "")).casefold() == database["DbName"].casefold()]
+    require(len(candidates) == 1 and database_identity(candidates[0]) == database,
+            "The registered Settings library is not uniquely available in Resolve")
+    current = pm.GetCurrentDatabase()
+    return {"Success": True, "Database": database,
+            "SwitchRequired": not current_matches(pm, database),
+            "CurrentDatabaseName": current.get("DbName", "Unknown") if isinstance(current, dict) else "Unknown"}
+
 class GuardedManager:
-    """Fail closed before and after each manager API call; only initial connection can switch."""
-    def __init__(self, pm, request):
+    """Fail closed before and after each manager call; no switch without explicit preflight approval."""
+    def __init__(self, pm, request, allow_switch=False):
         self.raw = pm
         self.library = request["LibraryPath"]
-        self.database = registered_database(self.library)
-        expected = request.get("ExpectedDatabase")
-        require(expected is None or expected == self.database, "Resolve library registration changed during archive")
-        available = require(pm.GetDatabaseList(), "Resolve database list unavailable")
-        candidates = [x for x in available if isinstance(x, dict) and
-                      str(x.get("DbName", "")).casefold() == self.database["DbName"].casefold()]
-        require(len(candidates) == 1 and database_identity(candidates[0]) == self.database,
-                "The registered Settings library is not uniquely available in Resolve")
+        status = check_library(pm, request)
+        self.database = status["Database"]
         if not current_matches(pm, self.database):
+            require(allow_switch, "Resolve project library changed; restart the archive to confirm switching")
             current = pm.GetCurrentProject()
             if current:
                 require(current.GetName() == "Untitled Project" and current.GetTimelineCount() == 0 and not list(clips(current)),
@@ -457,8 +466,15 @@ def remove_shared(pm, request):
 def run(request):
     import DaVinciResolveScript as dvr
     resolve = require(dvr.scriptapp("Resolve"), "Start DaVinci Resolve Studio and enable Local external scripting in Preferences")
+    raw = require(resolve.GetProjectManager(), "Resolve project manager unavailable")
+    action = request["Action"]
+    if action == "check_library":
+        return check_library(raw, request)
+    if action == "prepare_library":
+        pm = GuardedManager(raw, request, allow_switch=request.get("AllowSwitch") is True)
+        return {"Success": True, "Database": pm.database}
     source_route(request)
-    pm = GuardedManager(require(resolve.GetProjectManager(), "Resolve project manager unavailable"), request)
+    pm = GuardedManager(raw, request)
     result = run_action(pm, request)
     pm.guard()
     result["Database"] = pm.database

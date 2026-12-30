@@ -84,7 +84,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         NotifyValues(nameof(ArchiveProgress), nameof(ShowArchiveProgress), nameof(ArchiveRunning), nameof(CanArchive));
     }
     public void CancelArchive() => archiveExecution?.Cancel();
-    public async Task ArchiveProjectAsync()
+    public async Task ArchiveProjectAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch = null)
     {
         if (!CanArchive || selected == null || settings == null) return;
         var project = selected;
@@ -103,9 +103,19 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         string? outcomeMessage = null;
         try
         {
+            var adapter = new Infrastructure.ResolveAdapter.ResolveAdapter(library, chosen);
+            SetArchiveProgress("Checking Resolve project library");
+            if (!await adapter.PrepareArchiveLibraryAsync(confirmLibrarySwitch, request.Token))
+            {
+                outcomeMessage = "Archive cancelled. Original retained.";
+                return;
+            }
+            request.Token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(project, selected) || settings.ResolveProjectFilesFolder != library ||
+                settings.ProjectFolder != work || settings.ArchiveFolder != destination)
+                throw new InvalidOperationException("Archive selection or settings changed. Please retry.");
             var result = await Task.Run(() =>
             {
-                var adapter = new Infrastructure.ResolveAdapter.ResolveAdapter(library, chosen);
                 return group.Length > 1
                     ? new SharedArchiveExecution(adapter).ExecuteAsync(chosen, group, work, destination, library, options,
                         ((IProgress<string>)progress).Report, request.Token)

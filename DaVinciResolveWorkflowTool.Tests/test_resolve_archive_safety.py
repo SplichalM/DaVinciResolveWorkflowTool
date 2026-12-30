@@ -218,8 +218,24 @@ class LibraryGuardTests(unittest.TestCase):
         self.request = {"LibraryPath": str(self.speed), "SourceFolder": str(source), "Id": "source-id",
                         "SourceName": "temporary", "ExpectedDatabase": None}
 
+    def test_read_only_preflight_reports_switch_without_changing_anything(self):
+        status = module.check_library(self.pm, self.request)
+        self.assertTrue(status["SwitchRequired"])
+        self.assertEqual(status["CurrentDatabaseName"], "Local Database")
+        self.assertEqual(status["Database"], self.expected)
+        self.assertEqual(self.switches, [])
+        self.assertEqual(self.pm.database, self.other)
+        self.assertEqual(self.pm.loads, 0)
+        self.assertEqual(self.pm.deleted, [])
+
+    def test_later_action_cannot_switch_without_preflight_confirmation(self):
+        with self.assertRaises(RuntimeError):
+            module.GuardedManager(self.pm, self.request)
+        self.assertEqual(self.switches, [])
+        self.assertEqual(self.pm.deleted, [])
+
     def test_selects_configured_library_and_expected_route(self):
-        guarded = module.GuardedManager(self.pm, self.request)
+        guarded = module.GuardedManager(self.pm, self.request, allow_switch=True)
         self.assertEqual(self.switches, [self.expected])
         self.assertEqual(guarded.GetCurrentDatabase(), self.expected)
         self.assertEqual(module.source_route(self.request), ["Nested"])
@@ -229,18 +245,18 @@ class LibraryGuardTests(unittest.TestCase):
 
     def test_already_selected_library_does_not_switch(self):
         self.pm.database = self.expected
-        module.GuardedManager(self.pm, self.request)
+        module.GuardedManager(self.pm, self.request, allow_switch=True)
         self.assertEqual(self.switches, [])
 
     def test_refuses_to_close_a_different_open_edit(self):
         self.pm.current = self.pm.project
         with self.assertRaises(RuntimeError):
-            module.GuardedManager(self.pm, self.request)
+            module.GuardedManager(self.pm, self.request, allow_switch=True)
         self.assertEqual(self.switches, [])
         self.assertIs(self.pm.current, self.pm.project)
 
     def test_mid_action_switch_prevents_next_api_call(self):
-        guarded = module.GuardedManager(self.pm, self.request)
+        guarded = module.GuardedManager(self.pm, self.request, allow_switch=True)
         self.pm.database = self.other
         with self.assertRaises(RuntimeError):
             guarded.DeleteProject("temporary")
@@ -249,11 +265,11 @@ class LibraryGuardTests(unittest.TestCase):
     def test_original_library_identity_is_preserved_between_calls(self):
         self.request["ExpectedDatabase"] = self.other
         with self.assertRaises(RuntimeError):
-            module.GuardedManager(self.pm, self.request)
+            module.GuardedManager(self.pm, self.request, allow_switch=True)
         self.assertEqual(self.switches, [])
 
     def test_registration_change_prevents_next_api_call(self):
-        guarded = module.GuardedManager(self.pm, self.request)
+        guarded = module.GuardedManager(self.pm, self.request, allow_switch=True)
         self.registry.write_text("invalid", encoding="utf-8")
         with self.assertRaises(RuntimeError):
             guarded.DeleteProject("temporary")
@@ -262,7 +278,7 @@ class LibraryGuardTests(unittest.TestCase):
     def test_switch_confirmation_is_required(self):
         self.pm.SetCurrentDatabase = lambda _: True
         with self.assertRaises(RuntimeError):
-            module.GuardedManager(self.pm, self.request)
+            module.GuardedManager(self.pm, self.request, allow_switch=True)
         self.assertEqual(self.pm.deleted, [])
 
     def test_source_folder_in_other_library_rejected(self):
@@ -273,7 +289,7 @@ class LibraryGuardTests(unittest.TestCase):
     def test_duplicate_library_name_rejected(self):
         self.pm.GetDatabaseList = lambda: [self.expected, self.expected]
         with self.assertRaises(RuntimeError):
-            module.GuardedManager(self.pm, self.request)
+            module.GuardedManager(self.pm, self.request, allow_switch=True)
         self.assertEqual(self.switches, [])
 
 if __name__ == "__main__":

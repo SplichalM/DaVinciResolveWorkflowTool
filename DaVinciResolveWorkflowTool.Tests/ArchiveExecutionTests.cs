@@ -78,6 +78,31 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task LibraryPreflightOnlyPreparesAfterUserConfirmation(bool accepted)
+    {
+        var asked = false;
+        var prepared = false;
+        var result = await ResolveAdapter.ConfirmAndPrepareLibraryAsync(new ResolveLibrarySwitch("Local", "Speed"),
+            change => { asked = true; Assert.AreEqual("Speed", change.Required); return Task.FromResult(accepted); },
+            allowSwitch => { Assert.IsTrue(asked); Assert.IsTrue(allowSwitch); prepared = true; return Task.CompletedTask; }, default);
+        Assert.IsTrue(asked);
+        Assert.AreEqual(accepted, prepared);
+        Assert.AreEqual(accepted, result);
+    }
+
+    [TestMethod]
+    public async Task LibraryPreflightDoesNotPromptOrPermitSwitchWhenAlreadyCorrect()
+    {
+        var prepared = false;
+        var result = await ResolveAdapter.ConfirmAndPrepareLibraryAsync(null,
+            _ => throw new InvalidOperationException("Unexpected warning"),
+            allowSwitch => { Assert.IsFalse(allowSwitch); prepared = true; return Task.CompletedTask; }, default);
+        Assert.IsTrue(result && prepared);
+    }
+
+    [TestMethod]
     public async Task CopyIncludesUnusedExternalPoolAndTimelineFiles()
     {
         using var f = new Fixture();

@@ -11,6 +11,7 @@ using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 
 namespace DaVinciResolveWorkflowTool.Infrastructure.ResolveAdapter;
 
+public sealed record ResolveLibrarySwitch(string Current, string Required);
 internal sealed record ResolveSnapshot(string[] Media, string[] Proxies, Dictionary<string, string>? ProxyLinks = null);
 internal interface IArchiveResolve
 {
@@ -36,7 +37,32 @@ public sealed class ResolveAdapter : IArchiveResolve
     private string SourceFolder(string id) => sourceFolders.TryGetValue(id, out var folder) ? folder :
         throw new IOException("The Resolve project's source folder is unknown.");
     private sealed record Response(bool Success, string? Error, string[]? Media, string[]? Proxies,
-        Dictionary<string, string>? ProxyLinks, string? Warning, Dictionary<string, string>? Database);
+        Dictionary<string, string>? ProxyLinks, string? Warning, Dictionary<string, string>? Database,
+        bool SwitchRequired = false, string? CurrentDatabaseName = null);
+
+    internal async Task<bool> PrepareArchiveLibraryAsync(Func<ResolveLibrarySwitch, Task<bool>>? confirm, CancellationToken token)
+    {
+        var status = await RunAsync(new { Action = "check_library", LibraryPath = libraryPath, ExpectedDatabase = expectedDatabase }, token);
+        RequireDatabase(status);
+        return await ConfirmAndPrepareLibraryAsync(
+            status.SwitchRequired ? new ResolveLibrarySwitch(status.CurrentDatabaseName ?? "Unknown", expectedDatabase!["DbName"]) : null,
+            confirm, async allowSwitch =>
+            {
+                var response = await RunAsync(new { Action = "prepare_library", LibraryPath = libraryPath,
+                    ExpectedDatabase = expectedDatabase, AllowSwitch = allowSwitch }, token);
+                RequireDatabase(response);
+            }, token);
+    }
+
+    internal static async Task<bool> ConfirmAndPrepareLibraryAsync(ResolveLibrarySwitch? change,
+        Func<ResolveLibrarySwitch, Task<bool>>? confirm, Func<bool, Task> prepare, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (change != null && (confirm == null || !await confirm(change))) return false;
+        token.ThrowIfCancellationRequested();
+        await prepare(change != null);
+        return true;
+    }
     async Task<ResolveSnapshot> IArchiveResolve.SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
     {
         var result = await RunAsync(new { Action = "snapshot", SourceName = name, Id = id, Snapshot = snapshot,
