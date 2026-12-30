@@ -1,4 +1,5 @@
 using System;
+using Avalonia;
 using Avalonia.Input;
 using Avalonia.VisualTree;
 using Avalonia.Platform.Storage;
@@ -10,7 +11,47 @@ namespace DaVinciResolveWorkflowTool.Views;
 
 public partial class ProjectArchiverView : UserControl
 {
-    public ProjectArchiverView() => InitializeComponent();
+    private ProjectArchiverDataModel? scrollAnchorProject;
+    private bool previousNamingVisible;
+    private double previousSharedY, previousSharedHeight, previousScrollY;
+
+    public ProjectArchiverView()
+    {
+        InitializeComponent();
+        LayoutUpdated += PreserveSharedSettingsPosition;
+        Unloaded += (_, _) => scrollAnchorProject = null;
+    }
+
+    private void PreserveSharedSettingsPosition(object? sender, EventArgs e)
+    {
+        var scroll = this.FindControl<ScrollViewer>("ArchiveSettingsPanel");
+        var shared = this.FindControl<StackPanel>("SharedProjectSettingsPanel");
+        if (DataContext is not ViewModels.ProjectArchiverViewModel model || model.SelectedProject == null ||
+            scroll is not { IsEffectivelyVisible: true } || shared is not { IsEffectivelyVisible: true } ||
+            shared.TranslatePoint(new Point(0, 0), scroll) is not Point position)
+        {
+            scrollAnchorProject = null;
+            return;
+        }
+
+        var namingVisible = model.ShowNamingSettings;
+        // Only compensate content inserted or removed above the visible shared section.
+        // Leave ordinary scrolling, resizing, and switching to another project untouched.
+        var sameProject = ReferenceEquals(scrollAnchorProject, model.SelectedProject);
+        var wasVisible = previousSharedY < scroll.Viewport.Height && previousSharedY + previousSharedHeight > 0;
+        if (sameProject && previousNamingVisible != namingVisible && previousScrollY > 0 && wasVisible)
+        {
+            var targetY = Math.Clamp(scroll.Offset.Y + position.Y - previousSharedY, 0,
+                Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
+            scroll.Offset = new Vector(scroll.Offset.X, targetY);
+        }
+
+        scrollAnchorProject = model.SelectedProject;
+        previousNamingVisible = namingVisible;
+        previousSharedY = position.Y;
+        previousSharedHeight = shared.Bounds.Height;
+        previousScrollY = scroll.Offset.Y;
+    }
 
     private async void ActiveClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     { if (DataContext is ViewModels.ProjectArchiverViewModel model) await model.SetModeAsync(false); }
@@ -101,6 +142,9 @@ public partial class ProjectArchiverView : UserControl
         }
         await model.ArchiveProjectAsync();
     }
+
+    private void SharedStrategyClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.ToggleSharedStrategy(); }
 
     private void ArchiveModeClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.ToggleArchiveMode(); }
