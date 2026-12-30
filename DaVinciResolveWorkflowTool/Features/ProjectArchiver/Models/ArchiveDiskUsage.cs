@@ -3,10 +3,11 @@ using Avalonia.Media;
 
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 
-public sealed record ArchiveDiskUsage(DiskCapacity Destination, long? ArchiveBytes)
+public sealed record ArchiveDiskUsage(DiskCapacity Destination, long? ArchiveBytes, bool IsRestore = false)
 {
+    private string UsageTitle => IsRestore ? "Restore Disk Usage" : "Archive Disk Usage";
     public string Heading => Destination.Ready && !string.IsNullOrWhiteSpace(Destination.VolumeName)
-        ? $"Archive Disk Usage: {Destination.VolumeName}" : "Archive Disk Usage";
+        ? $"{UsageTitle}: {Destination.VolumeName}" : UsageTitle;
 
     public bool Ready => Destination.Ready && ArchiveBytes is >= 0;
     public bool OverCapacity => Ready && ArchiveBytes!.Value > Destination.Free;

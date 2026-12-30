@@ -224,7 +224,8 @@ public sealed class ProjectCatalogTests
         Assert.AreEqual("", model.NewProjectName);
         model.SelectCard(archived);
         Assert.IsFalse(model.ShowArchiveSettings);
-        Assert.IsTrue(model.ShowDetails);
+        Assert.IsTrue(model.ShowRestoreSettings);
+        Assert.IsFalse(model.ShowDetails);
         await model.SetModeAsync(true);
         Assert.IsFalse(model.HasSelection);
         model.Dispose();

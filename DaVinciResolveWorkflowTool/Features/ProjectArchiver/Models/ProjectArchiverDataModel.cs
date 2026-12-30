@@ -28,6 +28,8 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
             DateTimeStyles.None, out var date) ? date : null;
 
     public bool IsArchived { get; init; }
+    public string? ArchivedResolveName { get; init; }
+    public string? ResolveProjectName => IsArchived ? ArchivedResolveName : Name;
     public bool IsActive => !IsArchived;
     public bool Shared { get; init; }
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
