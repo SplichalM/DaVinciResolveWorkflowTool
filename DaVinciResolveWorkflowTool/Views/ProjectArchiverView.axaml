@@ -18,6 +18,32 @@
     <Style Selector="ListBoxItem:selected /template/ Border.project">
       <Setter Property="BorderBrush" Value="{DynamicResource ProjectAccentBrush}"/>
     </Style>
+    <Style Selector="Button.catalogTab">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Padding" Value="14,5"/>
+      <Setter Property="MinHeight" Value="28"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="TabSurface" Background="{TemplateBinding Background}" CornerRadius="7,7,0,0"
+                  BorderBrush="Transparent" BorderThickness="1,1,1,0">
+            <Grid>
+              <ContentPresenter Content="{TemplateBinding Content}" Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Grid>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Button.catalogTab:pointerover /template/ Border#TabSurface">
+      <Setter Property="Background" Value="{DynamicResource ProjectHoverBrush}"/>
+    </Style>
+    <Style Selector="Button.catalogTab.active /template/ Border#TabSurface">
+      <Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource SelectionAccentBrush}"/>
+    </Style>
+    <Style Selector="Button.catalogTab.active">
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryButtonTextBrush}"/>
+    </Style>
     <Style Selector="TextBlock.external">
       <Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/>
     </Style>
@@ -38,10 +64,10 @@
         <ColumnDefinition Width="2*"/>
         <ColumnDefinition Width="*" MinWidth="300" MaxWidth="324"/>
       </Grid.ColumnDefinitions>
-      <Grid RowDefinitions="Auto,*" RowSpacing="6">
-        <StackPanel Orientation="Horizontal" Spacing="6">
-          <Button Classes="open" Classes.active="{Binding ActiveMode}" Content="Active Projects" Click="ActiveClicked"/>
-          <Button Classes="open" Classes.active="{Binding Archived}" Content="Archived Projects" Click="ArchivedClicked"/>
+      <Grid RowDefinitions="Auto,*">
+        <StackPanel Orientation="Horizontal" Margin="8,0,0,-1" ZIndex="1">
+          <Button Classes="catalogTab" Classes.active="{Binding ActiveMode}" Content="Active Projects" Click="ActiveClicked"/>
+          <Button Classes="catalogTab" Classes.active="{Binding Archived}" Content="Archived Projects" Click="ArchivedClicked"/>
         </StackPanel>
       <Border Grid.Row="1" Classes="panel" Padding="6">
         <Grid>
