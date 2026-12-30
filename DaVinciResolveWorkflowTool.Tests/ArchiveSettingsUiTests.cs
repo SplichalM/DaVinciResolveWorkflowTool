@@ -37,6 +37,14 @@ public class ArchiveSettingsUiTests
         view.FindControl<TextBox>("ArchiveName")!.Text = "New project";
         Dispatcher.UIThread.RunJobs();
         Assert.AreEqual("New project", planned.Text);
+        Assert.AreEqual(Avalonia.Media.TextWrapping.Wrap, planned.TextWrapping);
+        Assert.AreEqual(Avalonia.Media.TextTrimming.None, planned.TextTrimming);
+        var totalSize = view.FindControl<TextBlock>("ArchiveTotalSize")!;
+        Assert.AreEqual(26d, totalSize.FontSize);
+        Assert.AreSame(planned.Parent, totalSize.Parent!.Parent);
+        view.FindControl<TextBox>("ArchiveName")!.Text = "A long project name that needs the full width of the panel";
+        Dispatcher.UIThread.RunJobs();
+        Assert.AreEqual("A long project name that needs the full width of the panel", planned.Text);
         var proxy = view.FindControl<Button>("ProxyToggle")!;
         proxy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();

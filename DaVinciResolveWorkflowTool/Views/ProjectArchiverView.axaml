@@ -187,11 +187,9 @@
                 </Grid>
               </StackPanel>
             </Border>
-            <Grid ColumnDefinitions="*,Auto">
-            <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
-              <TextBlock Name="PlannedArchiveName" Text="{Binding PlannedArchiveName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding PlannedArchiveName}"/>
-              <TextBlock Text="{Binding ArchiveTotalDisplay}" ToolTip.Tip="{Binding ArchiveTotalHint}"/>
-            </StackPanel>
+            <TextBlock Name="PlannedArchiveName" Text="{Binding PlannedArchiveName}" TextWrapping="Wrap" ToolTip.Tip="{Binding PlannedArchiveName}"/>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBlock Name="ArchiveTotalSize" Text="{Binding ArchiveTotalDisplay}" FontSize="26" VerticalAlignment="Center" ToolTip.Tip="{Binding ArchiveTotalHint}"/>
             <Button Name="ArchiveAction" Grid.Column="1" Classes="primary archiveAction" Content="Archive Project" IsEnabled="False" ToolTip.Tip="Archiving is not implemented yet"/>
             </Grid>
           </StackPanel>
