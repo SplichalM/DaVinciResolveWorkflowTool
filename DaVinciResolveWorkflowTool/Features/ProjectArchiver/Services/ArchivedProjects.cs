@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.IO.Compression;
+using System.Xml;
 using System.Linq;
 using System.Threading;
 using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
@@ -22,11 +24,44 @@ public static class ArchivedProjects
                 if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) { warnings++; continue; }
                 if (entry is not DirectoryInfo) continue;
                 projects.Add(new ProjectArchiverDataModel(entry.Name, string.Empty, [entry.FullName], 0, 0, null, null)
-                { IsArchived = true });
+                { IsArchived = true, ArchivedResolveName = ReadResolveName(entry.FullName) });
             }
             return (projects.ToArray(), warnings);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         { return ([], 1); }
+    }
+
+    private static string? ReadResolveName(string folder)
+    {
+        try
+        {
+            var files = new DirectoryInfo(folder).EnumerateFiles()
+                .Where(f => f.Extension.Equals(".drp", StringComparison.OrdinalIgnoreCase)
+                    && (f.Attributes & FileAttributes.ReparsePoint) == 0).Take(2).ToArray();
+            if (files.Length != 1) return null;
+            using var archive = ZipFile.OpenRead(files[0].FullName);
+            var project = archive.GetEntry("project.xml");
+            if (project == null) return null;
+            using var input = project.Open();
+            using var xml = XmlReader.Create(input, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = 8 * 1024 * 1024
+            });
+            if (xml.MoveToContent() != XmlNodeType.Element || xml.LocalName != "SM_Project") return null;
+            while (xml.Read())
+            {
+                if (xml.Depth == 1 && xml.NodeType == XmlNodeType.Element && xml.LocalName == "ProjectName")
+                {
+                    var name = xml.ReadElementContentAsString().Trim();
+                    return name.Length > 0 ? name : null;
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or XmlException or ArgumentException or NotSupportedException)
+        { }
+        return null;
     }
 }

@@ -19,7 +19,8 @@ public class ArchiveSettingsUiTests
             .UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
         var model = new ProjectArchiverViewModel();
         var project = new ProjectArchiverDataModel("Example", "1", ["/tmp/example"], 0, 0, 1, null);
-        typeof(ProjectArchiverViewModel).GetProperty(nameof(model.Projects))!.SetValue(model, new[] { project });
+        var archived = project with { IsArchived = true, ArchivedResolveName = "Archived Resolve name" };
+        typeof(ProjectArchiverViewModel).GetProperty(nameof(model.Projects))!.SetValue(model, new[] { project, archived });
         var view = new ProjectArchiverView { DataContext = model };
         var window = new Window { Content = view, Width = 1100, Height = 700 };
         window.Show();
@@ -54,6 +55,13 @@ public class ArchiveSettingsUiTests
         Dispatcher.UIThread.RunJobs();
         Assert.IsFalse(view.FindControl<ScrollViewer>("ArchiveSettingsPanel")!.IsVisible);
         Assert.IsFalse(view.FindControl<Border>("ArchiveDestinationPanel")!.IsEffectivelyVisible);
+        view.FindControl<ListBox>("Cards")!.SelectedIndex = 1;
+        Dispatcher.UIThread.RunJobs();
+        Assert.IsTrue(view.FindControl<ScrollViewer>("ArchiveSettingsPanel")!.IsEffectivelyVisible);
+        Assert.IsFalse(view.FindControl<StackPanel>("OptionalMediaSettings")!.IsEffectivelyVisible);
+        Assert.IsTrue(view.FindControl<Border>("ArchiveDestinationPanel")!.IsEffectivelyVisible);
+        Assert.AreEqual("Restore Project", view.FindControl<Button>("ArchiveAction")!.Content);
+        Assert.IsFalse(view.FindControl<Button>("ArchiveAction")!.IsEnabled);
         window.Close();
         model.Dispose();
     }
