@@ -4,7 +4,7 @@
   <UserControl.Styles>
     <Style Selector="TextBlock.archiveStep"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Style>
     <Style Selector="TextBlock.archiveStep.complete"><Setter Property="Foreground" Value="{DynamicResource ArchiveCompleteBrush}"/></Style>
-    <Style Selector="TextBlock.archiveStep.running"><Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/></Style>
+    <Style Selector="TextBlock.archiveStep.running"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Style>
     <Style Selector="TextBlock.archiveStep.warning"><Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/></Style>
     <Style Selector="TextBlock.archiveStep.skipped"><Setter Property="Foreground" Value="{DynamicResource OptionTextBrush}"/></Style>
     <Style Selector="Border.stepRow"><Setter Property="Background" Value="{DynamicResource InputSurfaceBrush}"/></Style>
