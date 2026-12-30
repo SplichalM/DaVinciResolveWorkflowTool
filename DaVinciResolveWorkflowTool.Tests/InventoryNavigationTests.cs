@@ -64,7 +64,7 @@ public class InventoryNavigationTests
             model.SelectCard(b);
             await model.InventoryTask;
             Assert.AreSame(b, model.SelectedProject);
-            Assert.AreEqual("≈ " + MediaInventory.FormatSize(80), model.ArchiveTotalDisplay);
+            Assert.AreEqual("0 GB", model.ArchiveTotalDisplay);
         }
         finally { release.Set(); model.Dispose(); temp.Delete(true); }
     }

@@ -224,7 +224,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             if (mediaInventory == null) return selected?.SizeMeasured == false ? "-- GB" : "?? GB";
             if (!mediaInventory.HasBase) return "?? GB";
             var total = mediaInventory.Estimate(IncludeProxy, IncludeCache, IncludeOptimized);
-            return (total.Bounded ? "≤ " + MediaInventory.FormatUpper(total.Bytes) : "≈ " + MediaInventory.FormatSize(total.Bytes)) + (total.Complete || total.Bounded ? "" : " ± ?");
+            return $"{total.Bytes / 1073741824d:0.##} GB";
         }
     }
     public string ArchiveTotalHint => "Working folder size; optional media and external dependencies are not fully classified. The final archive may be smaller or larger.";

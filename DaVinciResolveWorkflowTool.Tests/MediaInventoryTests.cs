@@ -41,7 +41,7 @@ public class MediaInventoryTests
                 Assert.IsTrue(estimate.Complete);
                 model.IncludeProxy = p; model.IncludeCache = c; model.IncludeOptimized = o;
                 Assert.AreSame(task, model.InventoryTask);
-                Assert.AreEqual("≈ " + MediaInventory.FormatSize(estimate.Bytes), model.ArchiveTotalDisplay);
+                Assert.AreEqual($"{estimate.Bytes / 1073741824d:0.##} GB", model.ArchiveTotalDisplay);
             }
             model.Dispose();
         }
