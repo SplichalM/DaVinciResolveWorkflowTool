@@ -59,6 +59,9 @@
  </Style>
  <Style Selector="Button.primary /template/ Border#TopEdge"><Setter Property="Background" Value="{DynamicResource PrimaryButtonHighlightBrush}"/></Style>
  <Style Selector="Button.primary:pointerover /template/ Border#Surface"><Setter Property="Background" Value="{DynamicResource PrimaryButtonHoverBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource PrimaryButtonHoverBorderBrush}"/></Style>
+ <Style Selector="Button:pressed /template/ Border#TopEdge, Button.active /template/ Border#TopEdge">
+   <Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/>
+ </Style>
  <Style Selector="Button.open"><Setter Property="MinHeight" Value="26"/><Setter Property="MinWidth" Value="68"/></Style>
  <Style Selector="ToggleButton.option">
    <Setter Property="Background" Value="{DynamicResource OptionSurfaceBrush}"/>
@@ -210,4 +213,35 @@
   <Style Selector="Border.capacitySegment.accent"><Setter Property="Background" Value="{DynamicResource CapacityAccentBrush}"/></Style>
   <Style Selector="Border.capacitySegment.mid"><Setter Property="Background" Value="{DynamicResource CapacitySegmentMidBrush}"/></Style>
   <Style Selector="Border.capacitySegment.muted"><Setter Property="Background" Value="{DynamicResource MutedIconBrush}"/></Style>
+  <!-- Keep the native track and hit area fixed while the visible thumb expands. -->
+  <Style Selector="ScrollBar /template/ Rectangle#TrackRect,
+                   ScrollBar /template/ RepeatButton#PART_LineUpButton,
+                   ScrollBar /template/ RepeatButton#PART_LineDownButton,
+                   ScrollBar /template/ RepeatButton#PART_LineLeftButton,
+                   ScrollBar /template/ RepeatButton#PART_LineRightButton">
+    <Setter Property="IsVisible" Value="False"/>
+  </Style>
+  <Style Selector="ScrollBar /template/ Thumb">
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Background="Transparent">
+          <Border Name="Grip" Background="{DynamicResource TextMutedBrush}" CornerRadius="4"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ScrollBar:vertical /template/ Thumb /template/ Border#Grip">
+    <Setter Property="Width" Value="2"/>
+  </Style>
+  <Style Selector="ScrollBar:vertical:pointerover /template/ Thumb /template/ Border#Grip,
+                   ScrollBar:vertical /template/ Thumb:pressed /template/ Border#Grip">
+    <Setter Property="Width" Value="8"/>
+  </Style>
+  <Style Selector="ScrollBar:horizontal /template/ Thumb /template/ Border#Grip">
+    <Setter Property="Height" Value="2"/>
+  </Style>
+  <Style Selector="ScrollBar:horizontal:pointerover /template/ Thumb /template/ Border#Grip,
+                   ScrollBar:horizontal /template/ Thumb:pressed /template/ Border#Grip">
+    <Setter Property="Height" Value="8"/>
+  </Style>
 </Styles>

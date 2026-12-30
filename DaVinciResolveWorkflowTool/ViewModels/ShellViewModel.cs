@@ -8,7 +8,7 @@ public sealed class ShellViewModel(SettingsService? service = null) : INotifyPro
 {
     private int selectedIndex;
     public ProjectStarterViewModel ProjectStarter { get; } = new();
-    public ProjectArchiverViewModel ProjectArchiver { get; } = new();
+    public ProjectArchiverViewModel ProjectArchiver { get; } = new(service);
     public SettingsViewModel Settings { get; } = new(service);
 
     public int SelectedIndex
@@ -18,6 +18,8 @@ public sealed class ShellViewModel(SettingsService? service = null) : INotifyPro
         {
             if (value is < 0 or > 2 || value == selectedIndex) return;
             selectedIndex = value;
+            if (value == 1) _ = ProjectArchiver.RefreshAsync();
+            else ProjectArchiver.Cancel();
             OnPropertyChanged();
         }
     }

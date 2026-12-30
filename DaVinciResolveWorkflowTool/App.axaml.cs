@@ -24,7 +24,7 @@ public partial class App : Application
                 WindowDecorations = WindowDecorations.None,
                 MinWidth = 850,
                 MinHeight = 550,
-                Width = 1100,
+                Width = 1112,
                 Height = 690,
                 Content = new Views.MainView { DataContext = new ViewModels.ShellViewModel(settings) }
             };

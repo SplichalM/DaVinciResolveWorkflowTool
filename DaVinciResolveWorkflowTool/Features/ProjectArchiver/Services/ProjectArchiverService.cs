@@ -1,5 +1,207 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using Microsoft.Data.Sqlite;
+using Project = DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.ProjectArchiverDataModel;
+
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
 public sealed class ProjectArchiverService
 {
+    private static readonly StringComparer Paths = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    public (Project[] Projects, int Warnings) Scan(string library, string work, CancellationToken token = default)
+    {
+        if (!Path.IsPathFullyQualified(library) || !Path.IsPathFullyQualified(work))
+            throw new ArgumentException("Select both folders.");
+        library = Path.GetFullPath(library);
+        work = Path.GetFullPath(work);
+        if (!Directory.Exists(library) || !Directory.Exists(work)) return ([], 1);
+        try
+        {
+            ProjectSnapshot.CheckPath(library);
+            ProjectSnapshot.CheckPath(work);
+        }
+        catch (Exception e) when (IsFileError(e)) { return ([], 1); }
+        var temp = Path.GetRelativePath(library, Path.GetTempPath());
+        if (!Path.IsPathRooted(temp) && temp != ".." &&
+            !temp.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new IOException("Temporary files would be inside the library.");
+        var users = Path.Combine(library, "Users");
+        if (!Directory.Exists(users)) return ([], 1);
+        try { ProjectSnapshot.CheckPath(users); }
+        catch (Exception e) when (IsFileError(e)) { return ([], 1); }
+        var projects = new List<Project>();
+        int warnings = 0;
+        var pending = new Stack<string>();
+        foreach (var user in Directory.GetDirectories(users))
+        {
+            try
+            {
+                ProjectSnapshot.CheckPath(user);
+                var folder = Path.Combine(user, "Projects");
+                ProjectSnapshot.CheckPath(folder);
+                pending.Push(folder);
+            }
+            catch (Exception e) when (IsFileError(e)) { warnings++; }
+        }
+
+        while (pending.TryPop(out var folder))
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                ProjectSnapshot.CheckPath(folder);
+                foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos())
+                {
+                    token.ThrowIfCancellationRequested();
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) { warnings++; continue; }
+                    if (entry is DirectoryInfo) pending.Push(entry.FullName);
+                    else if (Paths.Equals(entry.Name, "Project.db"))
+                    {
+                        try
+                        {
+                            var result = ProjectSnapshot.Read(entry.FullName, token,
+                                db => Load(db, work, token));
+                            if (result.Incomplete) warnings++;
+                            if (result.Project != null) projects.Add(result.Project with
+                                { ProjectFileFolder = folder });
+                        }
+                        catch (Exception e) when (IsFileError(e) || e is SqliteException or InvalidDataException)
+                        { warnings++; }
+                    }
+                }
+            }
+            catch (Exception e) when (IsFileError(e)) { warnings++; }
+        }
+
+        var counts = projects.SelectMany(p => p.Roots).CountBy(x => x, Paths).ToDictionary(Paths);
+        return (projects.Select(p => p with { Shared = p.Roots.Any(root => counts[root] > 1) })
+            .ToArray(), warnings);
+    }
+
+    public static IEnumerable<IGrouping<string, Project>> SizeGroups(IEnumerable<Project> projects) =>
+        projects.Where(p => p.Roots.Length == 1).GroupBy(p => p.Roots[0], Paths);
+
+    private static bool IsFileError(Exception e) => e is IOException or UnauthorizedAccessException
+        or ArgumentException or NotSupportedException;
+
+    public static DirectoryInfo? OpenTarget(Project project)
+    {
+        if (project.Roots.Length != 1) return null;
+        var folder = new DirectoryInfo(project.Roots[0]);
+        if (!folder.Exists || folder.Parent == null) return null;
+        ProjectSnapshot.CheckPath(folder.Parent.FullName);
+        ProjectSnapshot.CheckPath(folder.FullName);
+        return folder;
+    }
+
+    public static long? Measure(string root, CancellationToken token = default)
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            ProjectSnapshot.CheckPath(Directory.GetParent(root)!.FullName);
+            long bytes = 0;
+            var pending = new Stack<string>();
+            pending.Push(root);
+            while (pending.TryPop(out var folder))
+            {
+                ProjectSnapshot.CheckPath(folder);
+                foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos())
+                {
+                    token.ThrowIfCancellationRequested();
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+                    if (entry is DirectoryInfo) pending.Push(entry.FullName);
+                    else bytes = checked(bytes + ((FileInfo)entry).Length);
+                }
+            }
+            return bytes;
+        }
+        catch (Exception e) when (IsFileError(e) || e is OverflowException) { return null; }
+    }
+
+    private static (Project? Project, bool Incomplete) Load(
+        SqliteConnection db, string work, CancellationToken token)
+    {
+        using var command = db.CreateCommand();
+        command.CommandText = "SELECT ProjectName, SM_Project_id FROM SM_Project LIMIT 2";
+        string name, id;
+        using (var row = command.ExecuteReader())
+        {
+            if (!row.Read() || row[0] is not string title || string.IsNullOrWhiteSpace(title)
+                || row.IsDBNull(1)) throw new InvalidDataException();
+            name = title;
+            id = row[1] switch
+            {
+                byte[] blob => Convert.ToHexString(blob),
+                string text => text,
+                long number => number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                _ => throw new InvalidDataException()
+            };
+            if (string.IsNullOrWhiteSpace(id) || row.Read()) throw new InvalidDataException();
+        }
+
+        var media = new HashSet<string>(Paths);
+        var roots = new HashSet<string>(Paths);
+        int external = 0;
+        bool incomplete = false;
+        command.CommandText = "SELECT MediaFilePath FROM Sm2TiItem WHERE typeof(MediaFilePath)='text'";
+        using (var rows = command.ExecuteReader())
+        {
+            while (rows.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var path = rows.GetString(0);
+                if (!Path.IsPathFullyQualified(path) || Path.EndsInDirectorySeparator(path)) continue;
+                try
+                {
+                    path = Path.GetFullPath(path);
+                    if (!media.Add(path)) continue;
+                    var relative = Path.GetRelativePath(work, path);
+                    int split = relative.IndexOf(Path.DirectorySeparatorChar);
+                    if (Path.IsPathRooted(relative) || relative == ".." ||
+                        relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                        external++;
+                    else if (split > 0) roots.Add(Path.Combine(work, relative[..split]));
+                }
+                catch (Exception e) when (IsFileError(e)) { incomplete = true; }
+            }
+        }
+
+        long? timelines = null;
+        DateTimeOffset? modified = null;
+        try
+        {
+            command.CommandText = "SELECT COUNT(*) FROM Sm2Timeline";
+            timelines = (long?)command.ExecuteScalar();
+        }
+        catch (SqliteException) { incomplete = true; }
+        try
+        {
+            command.CommandText = "SELECT LastModTimeInSecs FROM SM_Project";
+            if (command.ExecuteScalar() is long seconds and > 0 and <= 253402300799)
+                modified = DateTimeOffset.FromUnixTimeSeconds(seconds);
+        }
+        catch (SqliteException) { incomplete = true; }
+
+        if (roots.Count == 0) return (null, incomplete);
+        var setup = ProjectSetup.Read(db);
+        var project = new Project(name, id, roots.Order(Paths).ToArray(),
+            media.Count, external, timelines, modified)
+        { Created = setup.Created, MonitoringBits = setup.MonitoringBits };
+        if (timelines > 0)
+        {
+            try
+            {
+                var formats = TimelineFormats.Read(db);
+                project = project with { Resolutions = formats.Resolutions, Rates = formats.Rates };
+            }
+            catch (SqliteException) { incomplete = true; }
+        }
+        return (project, incomplete);
+    }
 }
