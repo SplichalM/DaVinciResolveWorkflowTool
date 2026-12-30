@@ -171,7 +171,7 @@
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
                   <TextBlock Text="Project Selection" VerticalAlignment="Center" TextWrapping="Wrap"/>
                   <Button Name="SharedStrategyToggle" Grid.Column="1" Content="{Binding SharedStrategyLabel}"
-                          Classes.active="{Binding SharedCustomSelection}" Click="SharedStrategyClicked"/>
+                          Classes="active" Click="SharedStrategyClicked"/>
                 </Grid>
                 <ItemsControl Name="SharedProjectList" IsVisible="{Binding ShowSharedSelection}" ItemsSource="{Binding SharedProjectChoices}">
                   <ItemsControl.ItemTemplate>

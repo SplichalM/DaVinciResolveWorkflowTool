@@ -70,12 +70,14 @@ public class ArchiveSettingsUiTests
         var warning = view.FindControl<TextBlock>("SharedRetentionWarning")!;
         Assert.IsTrue(sharedPanel.IsEffectivelyVisible);
         Assert.AreEqual("Archive Together", strategy.Content);
+        Assert.IsTrue(strategy.Classes.Contains("active"));
         Assert.HasCount(3, model.SelectedSharedProjects);
         Assert.IsFalse(sharedList.IsVisible);
         Assert.IsFalse(warning.IsVisible);
         strategy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         Assert.AreEqual("Custom Selection", strategy.Content);
+        Assert.IsTrue(strategy.Classes.Contains("active"));
         Assert.IsTrue(sharedList.IsVisible);
         Assert.HasCount(3, model.SharedProjectChoices);
         var checks = sharedList.GetVisualDescendants().OfType<CheckBox>().ToArray();
@@ -96,6 +98,7 @@ public class ArchiveSettingsUiTests
         strategy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         Assert.AreEqual("Archive Together", strategy.Content);
+        Assert.IsTrue(strategy.Classes.Contains("active"));
         Assert.HasCount(3, model.SelectedSharedProjects);
         Assert.IsFalse(warning.IsVisible);
         strategy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
