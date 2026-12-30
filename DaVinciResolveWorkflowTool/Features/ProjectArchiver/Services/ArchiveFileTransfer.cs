@@ -14,7 +14,7 @@ internal sealed record ArchiveFile(string Source, string Relative, long Length, 
 internal sealed record ArchivePlan(string Source, string Destination, ArchiveFile[] Files, string[] Directories,
     Dictionary<string, string> Media, Dictionary<string, string> Proxies, long Bytes, string CacheFolder, string ProxyFolder)
 {
-    internal Dictionary<string, (string Cache, string Proxy)> WorkingFolders { get; init; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, (string Cache, string Proxy, string Optimized)> WorkingFolders { get; init; } = new(StringComparer.Ordinal);
     // Only named, project-owned optional directories are eligible for intentionally excluded files.
     internal Dictionary<string, bool> InternalExclusions { get; init; } = new(ArchiveFileTransfer.Paths);
     internal bool CoversSource(Dictionary<string, ArchiveExecution.SourceEntry> state)
@@ -103,6 +103,7 @@ internal static class ArchiveFileTransfer
             (!Path.IsPathFullyQualified(path) || !Inside(root, path));
         if (External(project.OfflineProxyPath)) retained.Add("Proxy Media");
         if (External(project.OfflineCachePath)) { retained.Add("Render Cache"); retained.Add("Optimized Media"); }
+        if (External(project.OfflineOptimizedPath) && !retained.Contains("Optimized Media")) retained.Add("Optimized Media");
         if (External(project.OfflineGalleryPath)) retained.Add("Gallery");
         return retained.ToArray();
     }
@@ -139,16 +140,18 @@ internal static class ArchiveFileTransfer
         var chosen = selectedMembers ?? [project];
         var chosenIds = chosen.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
         var optimizedRoots = Named(root, OptimizedNames).ToList();
-        var workingFolders = new Dictionary<string, (string Cache, string Proxy)>(StringComparer.Ordinal);
+        var workingFolders = new Dictionary<string, (string Cache, string Proxy, string Optimized)>(StringComparer.Ordinal);
         var categoryTargets = new Dictionary<string, string>(Paths);
 
         string[] Roots(string? configured, params string[] aliases)
         {
-            var path = ExistingFolder(configured);
-            // A misconfigured internal path (e.g. Documents, Materials or the project root)
-            // must remain mandatory data, not an optional helper category.
-            if (path != null && !ValidInternalConfiguration(root, path, aliases)) path = null;
-            var results = path == null ? Named(root, aliases) : [path];
+            // An explicitly configured but missing folder is not permission to guess a different folder.
+            // Misconfigured internal ordinary directories remain mandatory data.
+            string[] results;
+            if (!string.IsNullOrWhiteSpace(configured) && Path.IsPathFullyQualified(configured) &&
+                ValidInternalConfiguration(root, Path.GetFullPath(configured), aliases))
+                results = ExistingFolder(configured) is string path ? [path] : [];
+            else results = Named(root, aliases);
             if (results.Length > 1) throw new IOException("Multiple working folders match the same media type.");
             return results;
         }
@@ -180,7 +183,7 @@ internal static class ArchiveFileTransfer
             var cacheRoots = OutsideUnselected(member.OfflineCachePath) ? [] : Roots(member.OfflineCachePath, CacheNames);
             var finalProxy = proxyRoots.FirstOrDefault() is string prox ? DestinationFor(prox, "ProxyMedia") : Path.Combine(final, "ProxyMedia");
             var finalCache = cacheRoots.FirstOrDefault() is string cach ? DestinationFor(cach, "CacheClip") : Path.Combine(final, "CacheClip");
-            if (isChosen) workingFolders[member.Id] = (finalCache, finalProxy);
+            if (isChosen) workingFolders[member.Id] = (finalCache, finalProxy, Path.Combine(finalCache, "OptimizedMedia"));
             foreach (var p in proxyRoots.Where(p => isChosen || Inside(root, p)))
             {
                 omit.Add(p);
@@ -204,6 +207,20 @@ internal static class ArchiveFileTransfer
                     AddOptional(o, MediaKind.Optimized, member);
                 }
             }
+            if (isChosen && ExistingFolder(member.OfflineOptimizedPath) is string configuredOptimized &&
+                (!Inside(root, configuredOptimized) || NamedDirectChild(root, configuredOptimized, OptimizedNames) ||
+                 optimizedRoots.Contains(configuredOptimized, Paths)))
+            {
+                workingFolders[member.Id] = (finalCache, finalProxy,
+                    categoryTargets.TryGetValue(configuredOptimized, out var existingTarget) ? existingTarget : DestinationFor(configuredOptimized, "OptimizedMedia"));
+                if (!optional.Any(x => Paths.Equals(x.CategoryRoot, configuredOptimized)))
+                {
+                    optimizedRoots.Add(configuredOptimized);
+                    omit.Add(configuredOptimized);
+                    categoryTargets[configuredOptimized] = DestinationFor(configuredOptimized, "OptimizedMedia");
+                    AddOptional(configuredOptimized, MediaKind.Optimized, member);
+                }
+            }
         }
         foreach (var o in optimizedRoots.Distinct(Paths).Where(o => !optional.Any(x => Paths.Equals(x.CategoryRoot, o))))
         {
@@ -214,7 +231,7 @@ internal static class ArchiveFileTransfer
         }
         if (optional.GroupBy(x => x.CategoryRoot, Paths).Any(g => g.Select(x => x.Kind).Distinct().Count() > 1))
             throw new IOException("Working folders overlap incompatible media categories.");
-        var (finalCacheFolder, finalProxyFolder) = workingFolders[project.Id];
+        var (finalCacheFolder, finalProxyFolder, _) = workingFolders[project.Id];
         if (omit.Any(p => Inside(p, root) || Inside(p, archive) || Inside(archive, p)))
             throw new IOException("A configured working folder overlaps a project or archive root.");
 

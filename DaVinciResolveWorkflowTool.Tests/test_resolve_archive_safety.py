@@ -230,6 +230,35 @@ class CleanupSafetyTests(unittest.TestCase):
             self.clean()
         self.assertFalse(self.pm.deleted)
 
+class WorkingPathTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.project = FakeProject()
+        self.project.settings = {"perfCacheClipsLocation": str(self.root / "current-cache"),
+                                 "colorGalleryStillsLocation": str(self.root / "gallery"),
+                                 "proxyMediaPath": str(self.root / "proxy")}
+    def test_reads_current_settings_directly_and_detects_changes(self):
+        first = module.read_working_paths(self.project)
+        self.assertEqual(first["Cache"], module.norm(str(self.root / "current-cache")))
+        self.assertTrue(first["ProxyKnown"])
+        self.project.settings["perfCacheClipsLocation"] = str(self.root / "new-cache")
+        self.assertNotEqual(module.read_working_paths(self.project), first)
+    def test_missing_or_conflicting_required_settings_rejected(self):
+        del self.project.settings["perfCacheClipsLocation"]
+        with self.assertRaises(RuntimeError):
+            module.read_working_paths(self.project)
+        self.project.settings["perfCacheClipsLocation"] = str(self.root / "one")
+        self.project.settings["cacheClipPath"] = str(self.root / "two")
+        with self.assertRaises(RuntimeError):
+            module.read_working_paths(self.project)
+    def test_unknown_proxy_path_never_reuses_offline_value(self):
+        del self.project.settings["proxyMediaPath"]
+        paths = module.read_working_paths(self.project)
+        self.assertFalse(paths["ProxyKnown"])
+        self.assertIsNone(paths["Proxy"])
+
 class MediaInventorySafetyTests(unittest.TestCase):
     def test_explicit_empty_media_pool_is_valid(self):
         project = FakeProject()
@@ -424,6 +453,21 @@ class LibraryGuardTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             module.GuardedManager(self.pm, self.request, allow_switch=True)
         self.assertEqual(self.pm.deleted, [])
+
+    def test_changed_live_working_folder_blocks_native_removal(self):
+        guarded = module.GuardedManager(self.pm, self.request, allow_switch=True)
+        self.pm.project.ident = SOURCE_ID
+        self.pm.project.settings = {"perfCacheClipsLocation": str(self.speed / "cache"),
+                                    "colorGalleryStillsLocation": str(self.speed / "gallery")}
+        self.request["ExpectedWorkingPaths"] = module.read_working_paths(self.pm.project)
+        path = pathlib.Path(self.request["SourceFolder"]) / "Project.db"
+        self.request["ExpectedDatabaseHash"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.pm.project.settings["perfCacheClipsLocation"] = str(self.local / "changed")
+        before = dict(self.pm.project.settings)
+        with self.assertRaises(RuntimeError):
+            module.remove_isolated(guarded, self.request)
+        self.assertEqual(self.pm.deleted, [])
+        self.assertEqual(self.pm.project.settings, before)
 
     def test_source_database_rechecked_before_native_removal(self):
         path = pathlib.Path(self.request["SourceFolder"]) / "Project.db"

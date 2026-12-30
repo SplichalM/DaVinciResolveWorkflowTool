@@ -203,6 +203,28 @@ def check_current(pm, request, allow_source=False):
     require(allow_source, "The original project was reopened during archiving; save and close it, then retry")
     return current
 
+def read_working_paths(project):
+    settings = project.GetSetting()
+    require(isinstance(settings, dict) and settings, "Could not read current Resolve working folder settings")
+    def read(aliases, required):
+        keys = [k for k in settings if k.lower() in {a.lower() for a in aliases}]
+        require(keys or not required, "Required Resolve working folder setting unavailable")
+        paths = []
+        for key in keys:
+            value = project.GetSetting(key)
+            require(isinstance(value, str), "Could not read Resolve working folder: " + key)
+            if value.strip():
+                require(os.path.isabs(value), "Resolve working folder is not absolute: " + key)
+                paths.append(norm(value))
+        require(len(set(paths)) <= 1, "Conflicting Resolve working folder settings")
+        require(paths or not required, "Required Resolve working folder is empty")
+        return (paths[0] if paths else None), bool(keys)
+    cache, _ = read(("perfCacheClipsLocation", "cacheClipPath", "cacheFilesLocation", "cacheFileLocation"), True)
+    gallery, _ = read(("colorGalleryStillsLocation", "galleryStillsPath", "galleryStillLocation"), True)
+    proxy, known = read(("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder", "perfProxyMediaLocation"), False)
+    optimized, _ = read(("optimizedMediaPath", "optimizedMediaLocation", "optimizedMediaFolder"), False)
+    return {"Cache": cache, "Gallery": gallery, "Proxy": proxy, "Optimized": optimized, "ProxyKnown": known}
+
 def snapshot_inventory(project):
     media, proxies, links = set(), set(), {}
     for _, path, proxy in clips(project):
@@ -237,7 +259,8 @@ def update_settings(project, request, pm):
     settings = project.GetSetting() or {}
     for keys, target in [
         (("perfCacheClipsLocation", "cacheClipPath", "cacheFilesLocation", "cacheFileLocation"), request["CacheFolder"]),
-        (("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder"), request["ProxyFolder"]),
+        (("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder", "perfProxyMediaLocation"), request["ProxyFolder"]),
+        (("optimizedMediaPath", "optimizedMediaLocation", "optimizedMediaFolder"), request["OptimizedFolder"]),
         (("colorGalleryStillsLocation", "galleryStillsPath", "galleryStillLocation", "galleryStillsLocation"), request["GalleryFolder"])
     ]:
         key = next((name for name in settings if name.lower() in {k.lower() for k in keys}), None)
@@ -320,7 +343,7 @@ def clean_import(pm, database, folder, name, project_id, request, owned_names):
         for aliases, leaf, mandatory in [
             (("perfCacheClipsLocation", "cacheClipPath", "cacheFilesLocation", "cacheFileLocation"), "CacheClip", True),
             (("colorGalleryStillsLocation", "galleryStillsPath", "galleryStillLocation", "galleryStillsLocation"), "Gallery", True),
-            (("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder"), "ProxyMedia", False),
+            (("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder", "perfProxyMediaLocation"), "ProxyMedia", False),
             (("optimizedMediaPath", "optimizedMediaLocation", "optimizedMediaFolder"), "OptimizedMedia", False)
         ]:
             keys = [k for k in settings if k.lower() in {a.lower() for a in aliases}]
@@ -463,6 +486,9 @@ def remove_isolated(pm, request):
     if isinstance(pm, GuardedManager):
         verify_source_database(request)  # Just before loading the original; no native mutations before this check.
     project = locate(pm, request)
+    if isinstance(pm, GuardedManager):
+        expected_paths = require(request.get("ExpectedWorkingPaths"), "Original working folder settings are unverified")
+        require(read_working_paths(project) == expected_paths, "Original Resolve working folder settings changed")
     project_id = identity(project)
     require(project_id and project_id == wanted(request) and project.GetName() == request["SourceName"],
             "Wrong source project")
@@ -475,7 +501,7 @@ def remove_isolated(pm, request):
     for aliases, leaf, mandatory in [
         (("perfCacheClipsLocation", "cacheClipPath", "cacheFilesLocation", "cacheFileLocation"), "CacheClip", True),
         (("colorGalleryStillsLocation", "galleryStillsPath", "galleryStillLocation", "galleryStillsLocation"), "Gallery", True),
-        (("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder"), "ProxyMedia", False),
+        (("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder", "perfProxyMediaLocation"), "ProxyMedia", False),
         (("optimizedMediaPath", "optimizedMediaLocation", "optimizedMediaFolder"), "OptimizedMedia", False)
     ]:
         keys = [k for k in settings if k.lower() in {a.lower() for a in aliases}]
@@ -600,13 +626,15 @@ def run_action(pm, request):
         require(identity(project) == wanted(request), "Wrong Resolve project")
         # A failed enumeration must abort before saving or exporting anything.
         before = snapshot_inventory(project)
+        working_paths = read_working_paths(project)
         require(pm.SaveProject(), "Could not save original project")
         media, proxies, proxy_links = snapshot_inventory(project)
         require((media, proxies, proxy_links) == before, "Media Pool changed while preparing the source project")
+        require(read_working_paths(project) == working_paths, "Working folder settings changed while preparing the source project")
         require(pm.ExportProject(project.GetName(), request["Snapshot"], True), "Could not export original DRP")
         require(os.path.isfile(request["Snapshot"]), "Source DRP is missing")
         require(pm.CloseProject(project), "Could not close original project")
-        return {"Success": True, "Media": media, "Proxies": proxies, "ProxyLinks": proxy_links}
+        return {"Success": True, "Media": media, "Proxies": proxies, "ProxyLinks": proxy_links, "WorkingPaths": working_paths}
     if action == "relink":
         return relink(pm, request)
     if action == "remove_isolated":

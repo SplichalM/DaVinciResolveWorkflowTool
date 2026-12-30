@@ -12,12 +12,33 @@ using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 namespace DaVinciResolveWorkflowTool.Infrastructure.ResolveAdapter;
 
 public sealed record ResolveLibrarySwitch(string Current, string Required);
-internal sealed record ResolveSnapshot(string[] Media, string[] Proxies, Dictionary<string, string>? ProxyLinks = null);
+internal sealed record ResolveWorkingPaths(string Cache, string Gallery, string? Proxy, string? Optimized, bool ProxyKnown)
+{
+    internal ProjectArchiverDataModel Apply(ProjectArchiverDataModel project, bool includeProxy)
+    {
+        if (!Path.IsPathFullyQualified(Cache) || !Path.IsPathFullyQualified(Gallery) ||
+            (Proxy != null && !Path.IsPathFullyQualified(Proxy)) ||
+            (Optimized != null && !Path.IsPathFullyQualified(Optimized)))
+            throw new IOException("Resolve did not expose verified absolute working folder paths.");
+        if (includeProxy && !ProxyKnown && !string.IsNullOrEmpty(project.OfflineProxyPath))
+            throw new IOException("Resolve did not expose the configured proxy working folder. Refresh or check Project Settings.");
+        // Never reuse a stale offline path as an execution source.
+        return project with { OfflineCachePath = Cache, OfflineGalleryPath = Gallery,
+            OfflineProxyPath = Proxy, OfflineOptimizedPath = Optimized };
+    }
+}
+internal sealed record ResolveSnapshot(string[] Media, string[] Proxies, Dictionary<string, string>? ProxyLinks = null,
+    ResolveWorkingPaths? WorkingPaths = null)
+{
+    internal ProjectArchiverDataModel ApplyWorkingPaths(ProjectArchiverDataModel project, bool includeProxy, bool required) =>
+        WorkingPaths != null ? WorkingPaths.Apply(project, includeProxy) :
+        required ? throw new IOException("Resolve did not return current project working folders.") : project;
+}
 internal interface IArchiveResolve
 {
     Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token);
     Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
-        string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
+        string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
         bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token);
     Task RemoveIsolatedAsync(string name, string id, string scratch, string? expectedDatabaseHash, CancellationToken token);
 }
@@ -27,6 +48,7 @@ public sealed class ResolveAdapter : IArchiveResolve
     private readonly string libraryPath;
     private readonly Dictionary<string, string> sourceFolders;
     private Dictionary<string, string>? expectedDatabase;
+    private readonly Dictionary<string, ResolveWorkingPaths> expectedWorkingPaths = new(StringComparer.Ordinal);
     public ResolveAdapter(string library, IEnumerable<ProjectArchiverDataModel> projects)
     {
         if (!Path.IsPathFullyQualified(library)) throw new IOException("Set the Resolve Project Files Folder first.");
@@ -37,7 +59,7 @@ public sealed class ResolveAdapter : IArchiveResolve
         throw new IOException("The Resolve project's source folder is unknown.");
     private sealed record Response(bool Success, string? Error, string[]? Media, string[]? Proxies,
         Dictionary<string, string>? ProxyLinks, string? Warning, Dictionary<string, string>? Database,
-        bool SwitchRequired = false, string? CurrentDatabaseName = null);
+        bool SwitchRequired = false, string? CurrentDatabaseName = null, ResolveWorkingPaths? WorkingPaths = null);
 
     internal async Task<bool> PrepareArchiveLibraryAsync(Func<ResolveLibrarySwitch, Task<bool>>? confirm, CancellationToken token)
     {
@@ -67,16 +89,18 @@ public sealed class ResolveAdapter : IArchiveResolve
         var result = await RunAsync(new { Action = "snapshot", SourceName = name, Id = id, Snapshot = snapshot,
             LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token);
         RequireDatabase(result);
+        var workingPaths = result.WorkingPaths ?? throw new IOException("Resolve did not return working folders.");
+        expectedWorkingPaths.Add(id, workingPaths);
         return new(result.Media ?? throw new IOException("Resolve did not list media."),
             result.Proxies ?? throw new IOException("Resolve did not list proxy media."),
-            result.ProxyLinks ?? throw new IOException("Resolve did not list proxy links."));
+            result.ProxyLinks ?? throw new IOException("Resolve did not list proxy links."), workingPaths);
     }
     async Task<string?> IArchiveResolve.RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
-        string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
+        string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
         bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token)
     {
         var result = await RunAsync(new { Action = "relink", SourceName = name, Id = id, ResolveName = resolveName, Snapshot = snapshot,
-            Output = output, CacheFolder = cache, ProxyFolder = proxy, GalleryFolder = gallery, Media = media,
+            Output = output, CacheFolder = cache, ProxyFolder = proxy, OptimizedFolder = optimized, GalleryFolder = gallery, Media = media,
             Proxies = proxies, IncludeProxy = includeProxy, ProxyLinks = proxyLinks ?? new Dictionary<string, string>(),
             LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token);
         RequireDatabase(result);
@@ -84,6 +108,8 @@ public sealed class ResolveAdapter : IArchiveResolve
     }
     async Task IArchiveResolve.RemoveIsolatedAsync(string name, string id, string scratch, string? expectedDatabaseHash, CancellationToken token) =>
         RequireDatabase(await RunAsync(new { Action = "remove_isolated", SourceName = name, Id = id, Scratch = scratch, ExpectedDatabaseHash = expectedDatabaseHash,
+            ExpectedWorkingPaths = expectedWorkingPaths.TryGetValue(id, out var working) ? working :
+                throw new IOException("Original working settings have not been verified."),
             LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token));
 
     private void RequireDatabase(Response response)

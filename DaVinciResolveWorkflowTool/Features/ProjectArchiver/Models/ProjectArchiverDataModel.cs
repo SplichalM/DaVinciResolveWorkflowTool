@@ -67,6 +67,7 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
     public string? OfflineCachePath { get; init; }
     public string? OfflineProxyPath { get; init; }
     public string? OfflineGalleryPath { get; init; }
+    public string? OfflineOptimizedPath { get; init; }
     public string[] TimelinePaths { get; init; } = [];
     public bool TimelinePathsComplete { get; init; } = true;
     public bool IncompleteTimelinePaths => !TimelinePathsComplete;

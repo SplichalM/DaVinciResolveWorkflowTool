@@ -41,10 +41,11 @@ public sealed class ArchiveExecutionTests
         public string? ExportedName;
         public string? CleanupWarning;
         public Dictionary<string, string>? Linked;
+        public ResolveWorkingPaths? WorkingPaths;
         public Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
-        { Drp(snapshot); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy])); }
+        { Drp(snapshot); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy], WorkingPaths: WorkingPaths)); }
         public Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
-            string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
+            string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
             bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token)
         {
             if (FailRelink) throw new IOException("Relink failed");
@@ -73,6 +74,39 @@ public sealed class ArchiveExecutionTests
             using var entry = new StreamWriter(zip.CreateEntry("project.xml").Open());
             entry.Write("<SM_Project><ProjectName>Test</ProjectName></SM_Project>");
         }
+    }
+
+    [TestMethod]
+    public async Task MissingLiveCacheDoesNotReuseStaleExternalFolder()
+    {
+        using var f = new Fixture();
+        var stale = Path.Combine(Path.GetDirectoryName(f.External)!, "stale");
+        var missing = Path.Combine(Path.GetDirectoryName(f.External)!, "missing");
+        Fixture.Put(Path.Combine(stale, "stale.cache"), "stale");
+        var resolve = new FakeResolve(f) { WorkingPaths = new(missing, Path.Combine(f.Root, "Gallery"), Path.GetDirectoryName(f.Proxy), null, true) };
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project with { OfflineCachePath = stale }, f.Work, f.Archive, "",
+            new("Copy", "Original project", false, false, false, false), null, default, false);
+        var files = Directory.GetFiles(result.Folder, "*", SearchOption.AllDirectories);
+        Assert.IsFalse(files.Any(p => Path.GetFileName(p) == "stale.cache"));
+        Assert.IsTrue(File.Exists(Path.Combine(stale, "stale.cache")));
+    }
+
+    [TestMethod]
+    public async Task ArchiveUsesLiveWorkingFoldersRatherThanStaleCatalogPaths()
+    {
+        using var f = new Fixture();
+        var stale = Path.Combine(Path.GetDirectoryName(f.External)!, "stale");
+        var current = Path.Combine(Path.GetDirectoryName(f.External)!, "current");
+        Fixture.Put(Path.Combine(stale, "stale.cache"), "stale");
+        Fixture.Put(Path.Combine(current, "current.cache"), "current");
+        var project = f.Project with { OfflineCachePath = stale };
+        var resolve = new FakeResolve(f) { WorkingPaths = new(current, Path.Combine(f.Root, "Gallery"), Path.GetDirectoryName(f.Proxy), null, true) };
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(project, f.Work, f.Archive, "",
+            new("Copy", "Original project", false, true, false, false), null, default, false);
+        var files = Directory.GetFiles(result.Folder, "*", SearchOption.AllDirectories);
+        Assert.IsTrue(files.Any(p => Path.GetFileName(p) == "current.cache"));
+        Assert.IsFalse(files.Any(p => Path.GetFileName(p) == "stale.cache"));
+        Assert.IsTrue(File.Exists(Path.Combine(stale, "stale.cache")));
     }
 
     [TestMethod]

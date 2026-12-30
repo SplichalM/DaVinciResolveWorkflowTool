@@ -53,7 +53,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             // Resolve's live Media Pool is authoritative; also retain the independently discovered source dependencies.
             var mandatory = live.Media.Concat(project.AllMediaPaths).Distinct(Paths).ToArray();
             progress?.Invoke("Building file list");
-            var plan = ArchiveFileTransfer.Build(project, work, archive, options, mandatory, live.Proxies, token);
+            var executionProject = live.ApplyWorkingPaths(project, options.Proxy, checkLibrary);
+            var plan = ArchiveFileTransfer.Build(executionProject, work, archive, options, mandatory, live.Proxies, token);
             var excludedHashes = options.Move ? ArchiveMoveSafety.HashExcluded(plan, originalState!, token) : null;
             var free = ProjectVolume.Read(archiveRoot).Capacity;
             if (!free.Ready || checked(plan.Bytes + new FileInfo(snapshot).Length + 16 * 1024 * 1024) > free.Free)
@@ -77,7 +78,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 : new Dictionary<string, string>(Paths);
             progress?.Invoke("Relinking and reopening archived Resolve project");
             var cleanupWarning = await resolve.RelinkAsync(project.Name, project.Id, options.ResolveName, snapshot, drp,
-                plan.CacheFolder, plan.ProxyFolder,
+                plan.CacheFolder, plan.ProxyFolder, plan.WorkingFolders[project.Id].Optimized,
                 Path.Combine(plan.Destination, "Gallery"), liveMedia, liveProxies, options.Proxy, live.ProxyLinks, token);
             ValidateDrp(drp);
             progress?.Invoke("Verifying final archive");

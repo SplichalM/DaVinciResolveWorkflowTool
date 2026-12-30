@@ -63,7 +63,12 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             var original = options.Move ? ArchiveExecution.SourceState(root, token) : null;
             var media = items.SelectMany(i => i.Live.Media.Concat(i.Project.AllMediaPaths)).Distinct(Paths);
             var proxies = items.SelectMany(i => i.Live.Proxies).Distinct(Paths);
-            var plan = ArchiveFileTransfer.Build(chosen[0], work, archive, options, media, proxies, token, members, chosen);
+            var effectiveChosen = items.Select(i => i.Live.ApplyWorkingPaths(i.Project, options.Proxy, checkLibrary)).ToArray();
+            var effectiveMembers = members.Select(member =>
+                effectiveChosen.FirstOrDefault(p => p.Id == member.Id) ??
+                member with { OfflineProxyPath = null, OfflineCachePath = null, OfflineGalleryPath = null, OfflineOptimizedPath = null }).ToArray();
+            var plan = ArchiveFileTransfer.Build(effectiveChosen[0], work, archive, options, media, proxies, token,
+                effectiveMembers, effectiveChosen);
             var excludedHashes = options.Move ? ArchiveMoveSafety.HashExcluded(plan, original!, token) : null;
             var free = ProjectVolume.Read(archive).Capacity;
             long exportSize = items.Sum(i => new FileInfo(i.Snapshot).Length);
@@ -93,11 +98,11 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 var liveProxy = options.Proxy
                     ? item.Live.Proxies.Select(Path.GetFullPath).Distinct(Paths).ToDictionary(p => p, p => plan.Proxies[p], Paths)
                     : new Dictionary<string, string>(Paths);
-                var (cache, proxy) = plan.WorkingFolders[item.Project.Id];
+                var (cache, proxy, optimized) = plan.WorkingFolders[item.Project.Id];
                 var gallery = Path.Combine(staging, "Gallery", stem);
                 progress?.Invoke($"Relinking and verifying project {i + 1}/{items.Count}");
                 var warning = await resolve.RelinkAsync(item.Project.Name, item.Project.Id, item.Name, item.Snapshot, drp,
-                    cache, proxy, gallery, liveMedia, liveProxy, options.Proxy, item.Live.ProxyLinks, token);
+                    cache, proxy, optimized, gallery, liveMedia, liveProxy, options.Proxy, item.Live.ProxyLinks, token);
                 if (warning != null) { cleanupWarnings.Add(warning); cleanupUncertain = true; }
                 ArchiveExecution.ValidateDrp(drp);
                 exports.Add(new(item.Project.Id, item.Name, Path.GetFileName(drp), ArchiveFileTransfer.Hash(drp, token)));
