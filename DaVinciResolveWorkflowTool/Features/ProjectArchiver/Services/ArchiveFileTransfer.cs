@@ -67,6 +67,23 @@ internal static class ArchiveFileTransfer
             string.Equals(Path.GetFileName(p).Replace("-", "").Trim('{', '}'), id, StringComparison.OrdinalIgnoreCase)) ?? folder;
     }
 
+    // These are estimates of what will be retained; the transfer never deletes external files.
+    internal static string[] RetainedWorkingMedia(Project project)
+    {
+        if (project.Roots.Length != 1) return [];
+        var root = project.Roots[0];
+        var retained = new List<string>();
+        bool External(string? path) => !string.IsNullOrWhiteSpace(path) &&
+            (!Path.IsPathFullyQualified(path) || !Inside(root, path));
+        if (External(project.OfflineProxyPath)) retained.Add("Proxy Media");
+        if (External(project.OfflineCachePath)) retained.Add("Optimized Media");
+        return retained.ToArray();
+    }
+
+    internal static bool OverlappingWorkingFolder(string root, string? path) =>
+        !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path) &&
+        (Inside(root, path) || Inside(path, root));
+
     internal static ArchivePlan Build(Project project, string work, string archive, ArchiveOptions options,
         IEnumerable<string> mediaPaths, IEnumerable<string> proxyPaths, CancellationToken token)
     {

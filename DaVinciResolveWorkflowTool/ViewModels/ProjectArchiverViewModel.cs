@@ -100,7 +100,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         {
             var result = await Task.Run(() => new ArchiveExecution(new Infrastructure.ResolveAdapter.ResolveAdapter())
                 .ExecuteAsync(project, work, destination, library, options, ((IProgress<string>)progress).Report, request.Token));
-            outcomeMessage = result.Warning ?? (result.SourceRemoved ? "Archive verified. Original moved." : "Archive verified. Original retained.");
+            outcomeMessage = (result.Warning ?? (result.SourceRemoved ? "Archive verified. Original moved." : "Archive verified. Original retained.")) + " Temporary verification projects are retained in Resolve for safety.";
             ClosePanel();
             DisposeUncachedVisible();
             Projects = [];

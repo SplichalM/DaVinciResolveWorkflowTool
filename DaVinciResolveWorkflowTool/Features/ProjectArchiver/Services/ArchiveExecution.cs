@@ -124,8 +124,13 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             try
             {
                 ArchiveFileTransfer.Check(root);
-                if (!SameState(originalState!, SourceState(root, CancellationToken.None)))
+                var remaining = SourceState(root, CancellationToken.None);
+                // Resolve may remove its own render-cache and gallery entries when deleting
+                // the precisely selected project. No other disappearance is accepted.
+                var nativeRoots = NativeCleanupRoots(project, root);
+                if (!RemainingState(originalState!, remaining, root, nativeRoots))
                     throw new IOException("Original changed during Move.");
+                originalState = remaining;
                 for (int attempt = 0; attempt < 3; attempt++)
                 {
                     try { Directory.Move(root, renamed); quarantine = renamed; break; }
@@ -138,7 +143,9 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                     throw new IOException("Original changed during Move.");
                 foreach (var file in plan.Files.Where(f => ArchiveFileTransfer.Inside(root, f.Source)))
                 {
-                    var moved = Path.Combine(quarantine, Path.GetRelativePath(root, file.Source));
+                    var relative = Path.GetRelativePath(root, file.Source);
+                    if (!originalState!.ContainsKey(relative)) continue; // Only verified native removals above.
+                    var moved = Path.Combine(quarantine, relative);
                     if (ArchiveFileTransfer.Hash(moved, CancellationToken.None) != hashes[file.Source])
                         throw new IOException("Original checksum changed.");
                 }
@@ -200,6 +207,26 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
     private static bool SameState(Dictionary<string, SourceEntry> first, Dictionary<string, SourceEntry> second) =>
         first.Count == second.Count && first.All(x => second.TryGetValue(x.Key, out var value) && x.Value == value);
 
+    private static string[] NativeCleanupRoots(Project project, string root)
+    {
+        if (!Guid.TryParse(project.Id, out var id)) return [];
+        var bases = new[] { project.OfflineCachePath, project.OfflineGalleryPath }
+            .Where(p => p != null && Path.IsPathFullyQualified(p) && ArchiveFileTransfer.Inside(root, p))
+            .Select(p => p!)
+            .Concat(Directory.EnumerateDirectories(root).Where(p =>
+                Path.GetFileName(p).Replace(" ", "").Equals("CacheClip", StringComparison.OrdinalIgnoreCase) ||
+                Path.GetFileName(p).Equals(".gallery", StringComparison.OrdinalIgnoreCase)));
+        // Compare UUIDs rather than guessing ownership based on a folder name substring.
+        return bases.SelectMany(p => new[] { id.ToString("D"), id.ToString("N"), id.ToString("B") }
+            .Select(name => Path.Combine(p, name))).Distinct(Paths).ToArray();
+    }
+
+    private static bool RemainingState(Dictionary<string, SourceEntry> before, Dictionary<string, SourceEntry> after,
+        string root, string[] allowedMissing) =>
+        after.All(x => before.TryGetValue(x.Key, out var entry) && entry == x.Value) &&
+        before.All(x => after.ContainsKey(x.Key) ||
+            allowedMissing.Any(p => ArchiveFileTransfer.Inside(p, Path.Combine(root, x.Key))));
+
     private static void CheckShared(Project original, string work, string library, CancellationToken token)
     {
         var scan = new ProjectArchiverService().Scan(library, work, token);
@@ -210,7 +237,10 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 !Paths.Equals(current.Roots[0], original.Roots[0]) || current.Shared ||
                 scan.Projects.Any(p => p.Id != original.Id && (!p.MediaPoolComplete ||
                     p.MediaPoolPaths.Any(path => ArchiveFileTransfer.Inside(original.Roots[0], path)) ||
-                    p.Roots.Any(path => ArchiveFileTransfer.Inside(original.Roots[0], path) || ArchiveFileTransfer.Inside(path, original.Roots[0])))))
+                    p.Roots.Any(path => ArchiveFileTransfer.Inside(original.Roots[0], path) || ArchiveFileTransfer.Inside(path, original.Roots[0])) ||
+                    ArchiveFileTransfer.OverlappingWorkingFolder(original.Roots[0], p.OfflineProxyPath) ||
+                    ArchiveFileTransfer.OverlappingWorkingFolder(original.Roots[0], p.OfflineCachePath) ||
+                    ArchiveFileTransfer.OverlappingWorkingFolder(original.Roots[0], p.OfflineGalleryPath))))
                 throw new IOException("Cannot prove the working folder is exclusive to this project. Use Copy to keep the original.");
         }
         finally { foreach (var p in scan.Projects) p.DisposeThumbnails(); }

@@ -175,10 +175,9 @@ def relink(pm, request):
             pm.CloseProject(verification)
         if project:
             pm.CloseProject(project)
-        # Only the unique folder created by this operation may be removed.
+        # Keep imported copies: bulk project-folder deletion can erase shared cache roots.
+        # Their effective Working Folders may have been reset on import.
         pm.GotoRootFolder()
-        if temp in (pm.GetFolderListInCurrentFolder() or []):
-            pm.DeleteFolder(temp)
 
 def run(request):
     import DaVinciResolveScript as dvr

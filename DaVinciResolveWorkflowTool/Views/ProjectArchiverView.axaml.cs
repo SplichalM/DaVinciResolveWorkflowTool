@@ -1,3 +1,4 @@
+using System;
 using Avalonia.Input;
 using Avalonia.VisualTree;
 using Avalonia.Platform.Storage;
@@ -82,8 +83,12 @@ public partial class ProjectArchiverView : UserControl
                 WindowStartupLocation = WindowStartupLocation.CenterOwner
             };
             var cancel = new Button { Content = "Cancel", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
-            var confirm = new Button { Content = "Move Project", Classes = { "primary" } };
-            var message = new TextBlock { Text = $"Move {model.PlannedArchiveName}? The original project and its working folder will be removed only after the archive has been verified. External source files are retained.", TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+            var confirm = new Button { Content = "Continue", Classes = { "primary" } };
+            var retained = selected == null ? Array.Empty<string>() : ArchiveFileTransfer.RetainedWorkingMedia(selected);
+            var warning = retained.Length == 0 ? "" : "\n\nWarning: " + string.Join(" and ", retained) +
+                " are configured outside the project folder and will not be deleted.";
+            var message = new TextBlock { Text = $"Move {model.PlannedArchiveName}? The original project and its exclusive working folder will be removed only after the archive has been verified. Resolve handles the project's render cache. External source files, proxy media and optimized media are retained." + warning,
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap };
             dialog.Content = new StackPanel
             {
                 Margin = new Avalonia.Thickness(18), Spacing = 16,

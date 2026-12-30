@@ -37,6 +37,7 @@ public sealed class ArchiveExecutionTests
     {
         public bool FailRelink, FailRemove, AlterTarget, AlterSource;
         public bool Removed;
+        public Action? NativeCleanup;
         public string? ExportedName;
         public Dictionary<string, string>? Linked;
         public Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
@@ -62,6 +63,7 @@ public sealed class ArchiveExecutionTests
             Assert.IsTrue(File.Exists(Path.Combine(f.Archive, "Moved", ".archive-checksums.json")));
             if (FailRemove) throw new IOException("Remove failed");
             Removed = true;
+            NativeCleanup?.Invoke();
             return Task.CompletedTask;
         }
         private static void Drp(string path)
@@ -127,6 +129,48 @@ public sealed class ArchiveExecutionTests
         Assert.IsFalse(Directory.Exists(f.Root));
         Assert.IsTrue(File.Exists(f.External));
         Assert.IsTrue(File.Exists(Path.Combine(result.Folder, "Materials", "main.mov")));
+    }
+
+    [TestMethod]
+    public async Task MoveRetainsExternalProxyAndOptimizedMedia()
+    {
+        using var f = new Fixture();
+        var externalProxy = Path.Combine(Path.GetDirectoryName(f.External)!, "ProxyMedia");
+        var externalCache = Path.Combine(Path.GetDirectoryName(f.External)!, "CacheClip");
+        var proxy = Path.Combine(externalProxy, "other.mov");
+        var optimized = Path.Combine(externalCache, "OptimizedMedia", "other.cache");
+        Fixture.Put(proxy, "keep proxy");
+        Fixture.Put(optimized, "keep optimized");
+        var project = f.Project with { OfflineProxyPath = externalProxy, OfflineCachePath = externalCache };
+        CollectionAssert.AreEquivalent(new[] { "Proxy Media", "Optimized Media" }, ArchiveFileTransfer.RetainedWorkingMedia(project));
+        var result = await new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, true), null, default, false);
+        Assert.IsTrue(result.SourceRemoved, result.Warning);
+        Assert.AreEqual("keep proxy", File.ReadAllText(proxy));
+        Assert.AreEqual("keep optimized", File.ReadAllText(optimized));
+    }
+
+    [TestMethod]
+    public async Task MoveAllowsNativeRemovalOfOnlyOwnRenderCache()
+    {
+        using var f = new Fixture();
+        var id = Guid.NewGuid().ToString();
+        var cache = Path.Combine(Path.GetDirectoryName(f.Cache)!, id, "render.dvcc");
+        Fixture.Put(cache, "render");
+        var resolve = new FakeResolve(f) { NativeCleanup = () => File.Delete(cache) };
+        var project = f.Project with { Id = id, OfflineCachePath = Path.GetDirectoryName(f.Cache) };
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, true, false, true), null, default, false);
+        Assert.IsTrue(result.SourceRemoved, result.Warning);
+        Assert.IsTrue(File.Exists(Path.Combine(result.Folder, "CacheClip", id, "render.dvcc")));
+    }
+
+    [TestMethod]
+    public void ResolveBridgeNeverDeletesProjectFolders()
+    {
+        var script = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ResolveArchive.py"));
+        Assert.DoesNotContain(".DeleteFolder(", script);
+        StringAssert.Contains(script, "pm.DeleteProject(request[\"SourceName\"])");
     }
 
     [TestMethod]
