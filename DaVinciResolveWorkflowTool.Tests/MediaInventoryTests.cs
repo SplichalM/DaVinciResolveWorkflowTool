@@ -103,6 +103,7 @@ public class MediaInventoryTests
             var inventory = MediaInventory.Read(project, [project], default);
             Assert.IsFalse(inventory.HasBase);
             project.SetSize(123); project.SetExternalSize(4, true);
+            inventory = inventory.WithBase(project);
             Assert.IsTrue(inventory.HasBase);
             Assert.AreEqual(127L, inventory.Estimate(false, false, false).Bytes);
             Assert.IsTrue(inventory.Estimate(false, false, false).Complete);

@@ -11,23 +11,28 @@ internal enum MediaKind { Mandatory, Proxy, RenderCache, Optimized }
 internal sealed class MediaInventory
 {
     private sealed record Entry(long Bytes, MediaKind Kind, bool InRoot);
-    private Project? project;
-    private readonly Dictionary<string, Entry> files = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private long? baseBytes, externalBytes;
+    private bool externalComplete;
+    private readonly long[] internalTotals = new long[4], externalTotals = new long[4];
     private readonly bool[] known = new bool[4];
     internal bool Complete { get; private set; }
-    internal bool HasBase => project?.MeasuredBytes != null;
+    internal bool HasBase => baseBytes != null;
     internal static string FormatSize(long bytes) => bytes is > 0 and < 10737418 ? "< 0.01 GB" : $"{bytes / 1073741824d:0.##} GB";
     internal static string FormatUpper(long bytes) => $"{Math.Ceiling(bytes * 100m / 1073741824m) / 100m:0.##} GB";
-    internal long? Size(MediaKind kind) => known[(int)kind] ? files.Values.Where(x => x.Kind == kind).Sum(x => x.Bytes) : null;
+    internal long? Size(MediaKind kind) => known[(int)kind] ? internalTotals[(int)kind] + externalTotals[(int)kind] : null;
     internal (long Bytes, bool Complete, bool Bounded) Estimate(bool proxy, bool cache, bool optimized)
     {
         bool[] include = [true, proxy, cache, optimized];
-        long bytes = (project?.MeasuredBytes ?? 0) + (project?.ExternalBytes ?? 0);
-        foreach (var file in files.Values)
-            if (file.InRoot && !include[(int)file.Kind]) bytes -= file.Bytes;
-            else if (!file.InRoot && include[(int)file.Kind]) bytes += file.Bytes;
-        bool valid = bytes >= 0 && project?.MeasuredBytes != null && project.ExternalBytes != null && project.ExternalComplete;
+        long bytes = (baseBytes ?? 0) + (externalBytes ?? 0);
+        for (int i = 1; i <= 3; i++) bytes += include[i] ? externalTotals[i] : -internalTotals[i];
+        bool valid = bytes >= 0 && baseBytes != null && externalBytes != null && externalComplete;
         return (Math.Max(0, bytes), valid && Complete && Enumerable.Range(1, 3).All(i => !include[i] || known[i]), false);
+    }
+    internal MediaInventory WithBase(Project project)
+    {
+        var copy = (MediaInventory)MemberwiseClone();
+        copy.baseBytes = project.MeasuredBytes; copy.externalBytes = project.ExternalBytes; copy.externalComplete = project.ExternalComplete;
+        return copy;
     }
     private static bool Inside(string root, string path)
     {
@@ -62,13 +67,14 @@ internal sealed class MediaInventory
     }
     private static IEnumerable<string> Walk(string root, CancellationToken token)
     {
+        if (token.IsCancellationRequested) yield break;
         Check(root);
         if (ProjectVolume.Read(root).HasNestedMount(root)) throw new IOException("Nested mount");
         var pending = new Stack<string>(); pending.Push(root);
         while (pending.TryPop(out var dir))
             foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
             {
-                token.ThrowIfCancellationRequested();
+                if (token.IsCancellationRequested) yield break;
                 if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Reparse point");
                 if (entry is DirectoryInfo) pending.Push(entry.FullName);
                 else yield return entry.FullName;
@@ -76,10 +82,12 @@ internal sealed class MediaInventory
     }
     internal static MediaInventory Read(Project project, Project[] catalog, CancellationToken token)
     {
-        var result = new MediaInventory { Complete = project.MediaPoolComplete, project = project };
+        var result = new MediaInventory { Complete = project.MediaPoolComplete }.WithBase(project);
+        if (token.IsCancellationRequested) return result;
+        var files = new Dictionary<string, Entry>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         if (project.Roots.Length != 1) { result.Complete = false; return result; }
         string root = Path.GetFullPath(project.Roots[0]);
-        var required = new HashSet<string>(project.MediaPoolPaths.Select(Path.GetFullPath), result.files.Comparer);
+        var required = new HashSet<string>(project.MediaPoolPaths.Select(Path.GetFullPath), files.Comparer);
         var roots = new List<(string Path, MediaKind Kind)>();
         var optimizedDirectories = new List<string>();
         for (int i = 1; i <= 3; i++) result.known[i] = true;
@@ -90,7 +98,7 @@ internal sealed class MediaInventory
             var optim = Named(root, "OptimizedMedia", "Optimized Media");
             foreach (var p in proxy)
             {
-                token.ThrowIfCancellationRequested();
+                if (token.IsCancellationRequested) return result;
                 if (!ExistsDirectory(p)) continue;
                 Check(p);
                 var owned = ProjectChild(p, project);
@@ -98,7 +106,7 @@ internal sealed class MediaInventory
             }
             foreach (var cache in caches)
             {
-                token.ThrowIfCancellationRequested();
+                if (token.IsCancellationRequested) return result;
                 if (!ExistsDirectory(cache)) continue;
                 Check(cache);
                 var owned = ProjectChild(cache, project);
@@ -106,7 +114,7 @@ internal sealed class MediaInventory
                 optim.AddRange(Named(cache, "OptimizedMedia", "Optimized Media"));
                 if (owned != null) optim.AddRange(Named(owned, "OptimizedMedia", "Optimized Media"));
             }
-            foreach (var p in optim.Distinct(result.files.Comparer))
+            foreach (var p in optim.Distinct(files.Comparer))
             {
                 Check(p);
                 optimizedDirectories.Add(p);
@@ -128,7 +136,7 @@ internal sealed class MediaInventory
                     var full = Path.GetFullPath(path);
                     var kind = Classify(full);
                     if (kind != MediaKind.Mandatory && !required.Contains(full))
-                        result.files[full] = new(new FileInfo(full).Length, kind, Inside(root, full));
+                        files[full] = new(new FileInfo(full).Length, kind, Inside(root, full));
                 }
             }
             catch (Exception e) when (Error(e))
@@ -136,6 +144,9 @@ internal sealed class MediaInventory
                 foreach (var affected in roots.Where(x => Inside(item.Path, x.Path))) result.known[(int)affected.Kind] = false;
             }
         }
+        if (token.IsCancellationRequested) return result;
+        foreach (var file in files.Values)
+            (file.InRoot ? result.internalTotals : result.externalTotals)[(int)file.Kind] += file.Bytes;
         return result;
     }
 }
