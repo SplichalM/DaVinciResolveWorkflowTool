@@ -10,7 +10,7 @@ using Project = DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.Proje
 
 namespace DaVinciResolveWorkflowTool.ViewModels;
 
-public sealed class ProjectArchiverViewModel(SettingsService? settings = null) : INotifyPropertyChanged
+public sealed class ProjectArchiverViewModel(SettingsService? settings = null, Func<string, CancellationToken, long?>? measure = null) : INotifyPropertyChanged
 {
     private CancellationTokenSource? active;
     public bool Archived { get; private set; }
@@ -164,8 +164,8 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
             foreach (var group in ProjectArchiverService.SizeGroups(result.Projects))
             {
                 var bytes = await Task.Run(() => volume.HasNestedMount(group.Key)
-                    ? null : ProjectArchiverService.Measure(group.Key, token), token);
-                token.ThrowIfCancellationRequested();
+                    ? null : (measure ?? ProjectArchiverService.Measure)(group.Key, token));
+                if (token.IsCancellationRequested) return;
                 foreach (var project in group) project.SetSize(bytes);
                 if (bytes is long size && size <= long.MaxValue - sum) sum += size;
                 else incomplete = true;

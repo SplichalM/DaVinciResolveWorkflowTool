@@ -575,4 +575,42 @@ public sealed class ProjectCatalogTests
         Assert.HasCount(1, model.Projects);
         Assert.AreEqual(ProjectVolume.Read(Work).Capacity.Heading, model.Capacity.Heading);
     }
+    [TestMethod]
+    public async Task RapidModeChangesDiscardCancelledMeasurement()
+    {
+        Fixture("Active", Clip);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.IsNull(ProjectArchiverService.Measure(Root, cancelled.Token));
+        var archive = Directory.CreateDirectory(Path.Combine(temp.FullName, "Archive"));
+        Directory.CreateDirectory(Path.Combine(archive.FullName, "Old.dra"));
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        { ProjectFolder = Work, ResolveProjectFilesFolder = Library, ArchiveFolder = archive.FullName };
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var model = new ProjectArchiverViewModel(settings, (path, token) =>
+        {
+            if (path.StartsWith(archive.FullName, StringComparison.Ordinal))
+            {
+                entered.Set();
+                release.Wait();
+                return token.IsCancellationRequested ? null : 999;
+            }
+            return 123;
+        });
+        await model.RefreshAsync();
+        var archived = model.SetModeAsync(true);
+        Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
+        var current = model.SetModeAsync(false);
+        await current;
+        model.SelectCard(model.Projects.Single());
+        release.Set();
+        await archived;
+        Assert.IsFalse(model.Archived);
+        Assert.AreEqual("Active", model.Projects.Single().Name);
+        Assert.IsTrue(model.HasSelection);
+        Assert.AreEqual(123L, model.Capacity.Projects);
+        Assert.AreEqual(ProjectVolume.Read(Work).Capacity.Heading, model.Capacity.Heading);
+    }
 }

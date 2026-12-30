@@ -111,7 +111,7 @@ public sealed class ProjectArchiverService
     {
         try
         {
-            token.ThrowIfCancellationRequested();
+            if (token.IsCancellationRequested) return null;
             ProjectSnapshot.CheckPath(Directory.GetParent(root)!.FullName);
             long bytes = 0;
             var pending = new Stack<string>();
@@ -121,7 +121,7 @@ public sealed class ProjectArchiverService
                 ProjectSnapshot.CheckPath(folder);
                 foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos())
                 {
-                    token.ThrowIfCancellationRequested();
+                    if (token.IsCancellationRequested) return null;
                     if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) return null;
                     if (entry is DirectoryInfo) pending.Push(entry.FullName);
                     else bytes = checked(bytes + ((FileInfo)entry).Length);
