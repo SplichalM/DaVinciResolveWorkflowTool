@@ -13,8 +13,9 @@ public sealed class ProjectArchiverService
     private static readonly StringComparer Paths = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    public (Project[] Projects, int Warnings) Scan(string library, string work, CancellationToken token = default)
+    public (Project[] Projects, int Warnings) Scan(string library, string work, CancellationToken token = default, Action? copiedChunk = null)
     {
+        if (token.IsCancellationRequested) return ([], 0);
         if (!Path.IsPathFullyQualified(library) || !Path.IsPathFullyQualified(work))
             throw new ArgumentException("Select both folders.");
         library = Path.GetFullPath(library);
@@ -39,6 +40,7 @@ public sealed class ProjectArchiverService
         var pending = new Stack<string>();
         foreach (var user in Directory.GetDirectories(users))
         {
+            if (token.IsCancellationRequested) return ([], 0);
             try
             {
                 ProjectSnapshot.CheckPath(user);
@@ -53,13 +55,13 @@ public sealed class ProjectArchiverService
         {
         while (pending.TryPop(out var folder))
         {
-            token.ThrowIfCancellationRequested();
+            if (token.IsCancellationRequested) { foreach (var item in projects) item.DisposeThumbnails(); return ([], 0); }
             try
             {
                 ProjectSnapshot.CheckPath(folder);
                 foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos())
                 {
-                    token.ThrowIfCancellationRequested();
+                    if (token.IsCancellationRequested) { foreach (var item in projects) item.DisposeThumbnails(); return ([], 0); }
                     if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) { warnings++; continue; }
                     if (entry is DirectoryInfo) pending.Push(entry.FullName);
                     else if (Paths.Equals(entry.Name, "Project.db"))
@@ -67,7 +69,7 @@ public sealed class ProjectArchiverService
                         try
                         {
                             var result = ProjectSnapshot.Read(entry.FullName, token,
-                                db => Load(db, work, token));
+                                db => Load(db, work, token), copiedChunk);
                             if (result.Incomplete) warnings++;
                             if (result.Project != null) projects.Add(result.Project with
                                 { ProjectFileFolder = folder });
@@ -162,7 +164,7 @@ public sealed class ProjectArchiverService
         {
             while (rows.Read())
             {
-                token.ThrowIfCancellationRequested();
+                if (token.IsCancellationRequested) return (null, false);
                 var path = rows.GetString(0);
                 if (!Path.IsPathFullyQualified(path) || Path.EndsInDirectorySeparator(path)) continue;
                 try
@@ -197,10 +199,12 @@ public sealed class ProjectArchiverService
         catch (SqliteException) { incomplete = true; }
 
         if (roots.Count == 0) return (null, incomplete);
+        if (token.IsCancellationRequested) return (null, false);
         var setup = ProjectSetup.Read(db);
         var project = new Project(name, id, roots.Order(Paths).ToArray(),
             media.Count, external, timelines, modified)
         { Created = setup.Created, MonitoringBits = setup.MonitoringBits };
+        if (token.IsCancellationRequested) return (null, false);
         if (timelines > 0)
         {
             try
@@ -210,6 +214,7 @@ public sealed class ProjectArchiverService
             }
             catch (SqliteException) { incomplete = true; }
         }
-        return (project with { Thumbnails = ProjectThumbnail.Read(db) }, incomplete);
+        if (token.IsCancellationRequested) return (null, false);
+        return (project with { Thumbnails = ProjectThumbnail.Read(db, token) }, incomplete);
     }
 }

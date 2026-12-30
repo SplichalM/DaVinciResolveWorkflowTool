@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Collections.Generic;
 using Avalonia.Media.Imaging;
 using Microsoft.Data.Sqlite;
@@ -8,7 +9,7 @@ namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
 internal static class ProjectThumbnail
 {
-    public static Bitmap[] Read(SqliteConnection db)
+    public static Bitmap[] Read(SqliteConnection db, CancellationToken token)
     {
         var images = new List<Bitmap>();
         try
@@ -24,7 +25,7 @@ internal static class ProjectThumbnail
                 ORDER BY m.DbIndex
                 """;
             using var rows = command.ExecuteReader();
-            while (rows.Read())
+            while (!token.IsCancellationRequested && rows.Read())
             {
                 var bytes = (byte[])rows[0];
                 if (!ValidDimensions(bytes)) continue;

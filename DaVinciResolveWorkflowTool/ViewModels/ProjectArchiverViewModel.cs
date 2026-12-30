@@ -129,20 +129,22 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         try
         {
             var archiveMode = Archived;
-            var work = await Task.Run(() => archiveMode ? settings?.ArchiveFolder ?? "" : settings?.ProjectFolder ?? "", token);
-            var volume = await Task.Run(() => ProjectVolume.Read(work), token);
+            var work = await Task.Run(() => archiveMode ? settings?.ArchiveFolder ?? "" : settings?.ProjectFolder ?? "");
+            if (token.IsCancellationRequested) return;
+            var volume = await Task.Run(() => ProjectVolume.Read(work));
+            if (token.IsCancellationRequested) return;
             var folderExists = await Task.Run(() => System.IO.Path.IsPathFullyQualified(work) &&
-                System.IO.Directory.Exists(work), token);
-            token.ThrowIfCancellationRequested();
+                System.IO.Directory.Exists(work));
+            if (token.IsCancellationRequested) return;
             Capacity = volume.Capacity;
             ProjectFolderMissing = !archiveMode && !folderExists;
             PropertyChanged?.Invoke(this, new(nameof(ProjectFolderMissing)));
             var result = await Task.Run(() => archiveMode ? ArchivedProjects.Scan(work, token) : new ProjectArchiverService().Scan(
-                settings?.ResolveProjectFilesFolder ?? "", work, token), token);
+                settings?.ResolveProjectFilesFolder ?? "", work, token));
             if (token.IsCancellationRequested)
             {
                 foreach (var project in result.Projects) project.DisposeThumbnails();
-                token.ThrowIfCancellationRequested();
+                return;
             }
             ProjectFolderMissing = !archiveMode && !System.IO.Directory.Exists(work);
             foreach (var project in result.Projects)
@@ -171,7 +173,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                 else incomplete = true;
                 Capacity = volume.Capacity with { Projects = sum, Incomplete = incomplete };
             }
-            token.ThrowIfCancellationRequested();
+            if (token.IsCancellationRequested) return;
             Capacity = Capacity with { Pending = false, Incomplete = incomplete };
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

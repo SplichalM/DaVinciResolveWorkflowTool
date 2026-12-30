@@ -613,4 +613,52 @@ public sealed class ProjectCatalogTests
         Assert.AreEqual(123L, model.Capacity.Projects);
         Assert.AreEqual(ProjectVolume.Read(Work).Capacity.Heading, model.Capacity.Heading);
     }
+    [TestMethod]
+    public void SnapshotCopyAndScanCancelWithoutExceptionsOrTemporaryFiles()
+    {
+        var source = Fixture("Edit", Clip);
+        var before = Directory.GetDirectories(Path.GetTempPath(), "catalog-*").ToHashSet();
+        using var cancel = new CancellationTokenSource();
+        bool queried = false;
+        var result = ProjectSnapshot.Read(source, cancel.Token, db => { queried = true; return 1; },
+            () => cancel.Cancel());
+        Assert.AreEqual(0, result);
+        Assert.IsFalse(queried);
+        CollectionAssert.AreEquivalent(before.ToArray(), Directory.GetDirectories(Path.GetTempPath(), "catalog-*"));
+        using var scanCancel = new CancellationTokenSource();
+        var scan = new ProjectArchiverService().Scan(Library, Work, scanCancel.Token, () => scanCancel.Cancel());
+        Assert.IsTrue(scanCancel.IsCancellationRequested);
+        Assert.IsEmpty(scan.Projects);
+        CollectionAssert.AreEquivalent(before.ToArray(), Directory.GetDirectories(Path.GetTempPath(), "catalog-*"));
+    }
+    [TestMethod]
+    public async Task SwitchingFromActiveMeasurementToArchiveDiscardsOldResults()
+    {
+        Fixture("Active", Clip);
+        var archive = Directory.CreateDirectory(Path.Combine(temp.FullName, "Archive"));
+        Directory.CreateDirectory(Path.Combine(archive.FullName, "Old.dra"));
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        { ProjectFolder = Work, ResolveProjectFilesFolder = Library, ArchiveFolder = archive.FullName };
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var model = new ProjectArchiverViewModel(settings, (path, token) =>
+        {
+            if (path == Root) { entered.Set(); release.Wait(); return token.IsCancellationRequested ? null : 999; }
+            return 222;
+        });
+        var active = model.RefreshAsync();
+        Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
+        await model.SetModeAsync(true);
+        model.SelectCard(model.Projects.Single());
+        release.Set();
+        await active;
+        Assert.IsTrue(model.Archived);
+        Assert.AreEqual("Old.dra", model.Projects.Single().Name);
+        Assert.IsTrue(model.HasSelection);
+        Assert.AreEqual(222L, model.Capacity.Projects);
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        Assert.IsEmpty(ArchivedProjects.Scan(archive.FullName, cancel.Token).Projects);
+    }
 }

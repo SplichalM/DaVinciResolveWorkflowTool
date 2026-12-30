@@ -18,7 +18,7 @@ public static class ArchivedProjects
             var projects = new System.Collections.Generic.List<ProjectArchiverDataModel>();
             foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos())
             {
-                token.ThrowIfCancellationRequested();
+                if (token.IsCancellationRequested) return ([], 0);
                 if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) { warnings++; continue; }
                 if (entry is not DirectoryInfo) continue;
                 projects.Add(new ProjectArchiverDataModel(entry.Name, string.Empty, [entry.FullName], 0, 0, null, null)
