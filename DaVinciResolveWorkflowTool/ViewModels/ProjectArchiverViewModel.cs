@@ -137,6 +137,8 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public string NewProjectName { get; set; } = "";
     public string? RequestedName => ChangeProjectName && !string.IsNullOrWhiteSpace(NewProjectName) ? NewProjectName.Trim() : null;
     private int unifyNames;
+    public bool MatchNamesActive => unifyNames != 0;
+    public string ArchiveTotalDisplay => selected?.SizeMeasured == false ? "-- GB" : "?? GB";
     public string UnifyNamesLabel => unifyNames switch { 1 => "Use Resolve Project Name", 2 => "Use Project Folder Name", _ => "Off" };
     public void CycleNames() { unifyNames = (unifyNames + 1) % 3; if (unifyNames != 0) changeProjectName = false; NotifySettings(); }
     public string FolderNamePlaceholder => selected?.Roots.Length == 1 ? System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(selected.Roots[0])) : "Unavailable";

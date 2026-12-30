@@ -50,8 +50,6 @@
     </Style>
     <Style Selector="TextBlock.optionalSize"><Setter Property="Opacity" Value="0.35"/></Style>
     <Style Selector="TextBlock.optionalSize.enabled"><Setter Property="Opacity" Value="1"/><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Style>
-    <Style Selector="ToggleButton.info"><Setter Property="Width" Value="28"/><Setter Property="Height" Value="28"/><Setter Property="MinHeight" Value="28"/><Setter Property="Padding" Value="0"/><Setter Property="Template"><ControlTemplate><Border BorderBrush="{DynamicResource ButtonBorderBrush}" BorderThickness="1"><Grid><Border Name="infoEdge" Height="2" VerticalAlignment="Top" Background="{DynamicResource ButtonTopHighlightBrush}"/><ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid></Border></ControlTemplate></Setter></Style>
-    <Style Selector="ToggleButton.info:checked /template/ Border#infoEdge"><Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/></Style>
     <Style Selector="Button.archiveAction:disabled"><Setter Property="Opacity" Value="1"/><Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/><Setter Property="Foreground" Value="{DynamicResource PrimaryButtonTextBrush}"/></Style>
     <Style Selector="TextBlock.external">
       <Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/>
@@ -150,27 +148,22 @@
           </Button>
           <ScrollViewer Name="ArchiveSettingsPanel" Grid.Row="1" IsVisible="{Binding ShowArchiveSettings}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
             <StackPanel Spacing="10" Margin="0,6,8,0">
-              <TextBlock Text="Names" FontWeight="SemiBold"/>
-              <ToggleSwitch Name="ChangeNameToggle" Content="Change Project Name" OnContent="On" OffContent="Off" IsChecked="{Binding ChangeProjectName, Mode=TwoWay}"/>
+              <Button Name="ChangeNameToggle" Content="Change Project Name" Classes.active="{Binding ChangeProjectName}" Click="ChangeNameClicked" HorizontalAlignment="Left"/>
               <TextBox Name="ArchiveName" IsVisible="{Binding ChangeProjectName}" PlaceholderText="{Binding FolderNamePlaceholder}" Text="{Binding NewProjectName, Mode=TwoWay}"/>
-              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Unify Names" VerticalAlignment="Center"/><Button Grid.Column="1" Content="{Binding UnifyNamesLabel}" Click="CycleNamesClicked"/></Grid>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Match Names" VerticalAlignment="Center"/><Button Grid.Column="1" Content="{Binding UnifyNamesLabel}" Classes.active="{Binding MatchNamesActive}" Click="CycleNamesClicked"/></Grid>
               <Border Height="1" Background="{DynamicResource PanelDividerBrush}"/>
-              <TextBlock Text="Optional media" FontWeight="SemiBold"/>
-              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"><ToggleSwitch Content="Proxy Media" OnContent="On" OffContent="Off" IsChecked="{Binding IncludeProxy, Mode=TwoWay}"/><TextBlock Grid.Column="1" Classes="optionalSize" Classes.enabled="{Binding IncludeProxy}" Text="Unavailable" VerticalAlignment="Center"/><ToggleButton Grid.Column="2" Classes="info" Content="i" IsChecked="{Binding ProxyInfo}"/></Grid>
-              <TextBlock IsVisible="{Binding ProxyInfo}" TextWrapping="Wrap" Text="Lightweight copies generated using Generate Proxy Media for smoother editing. They can be regenerated if the originals exist."/>
-              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"><ToggleSwitch Content="Render Cache" OnContent="On" OffContent="Off" IsChecked="{Binding IncludeCache, Mode=TwoWay}"/><TextBlock Grid.Column="1" Classes="optionalSize" Classes.enabled="{Binding IncludeCache}" Text="Unavailable" VerticalAlignment="Center"/><ToggleButton Grid.Column="2" Classes="info" Content="i" IsChecked="{Binding CacheInfo}"/></Grid>
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"><Button Name="ProxyToggle" Content="Proxy Media" Classes.active="{Binding IncludeProxy}" Click="ProxyClicked" HorizontalAlignment="Left"/><TextBlock Grid.Column="1" Classes="optionalSize" Classes.enabled="{Binding IncludeProxy}" Text="?? GB" VerticalAlignment="Center"/><Button Name="ProxyInfoButton" Grid.Column="2" Content="i" Classes.active="{Binding ProxyInfo}" Click="ProxyInfoClicked" Width="30" Height="30" MinHeight="30" Padding="0"/></Grid>
+              <TextBlock Name="ProxyInfoText" IsVisible="{Binding ProxyInfo}" TextWrapping="Wrap" Text="Lightweight copies generated using Generate Proxy Media for smoother editing. They can be regenerated if the originals exist."/>
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"><Button Content="Render Cache" Classes.active="{Binding IncludeCache}" Click="CacheClicked" HorizontalAlignment="Left"/><TextBlock Grid.Column="1" Classes="optionalSize" Classes.enabled="{Binding IncludeCache}" Text="?? GB" VerticalAlignment="Center"/><Button Grid.Column="2" Content="i" Classes.active="{Binding CacheInfo}" Click="CacheInfoClicked" Width="30" Height="30" MinHeight="30" Padding="0"/></Grid>
               <TextBlock IsVisible="{Binding CacheInfo}" TextWrapping="Wrap" Text="Precomputed effects generated by Smart or User Cache. They can be regenerated if the originals exist."/>
-              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"><ToggleSwitch Content="Optimized Media" OnContent="On" OffContent="Off" IsChecked="{Binding IncludeOptimized, Mode=TwoWay}"/><TextBlock Grid.Column="1" Classes="optionalSize" Classes.enabled="{Binding IncludeOptimized}" Text="Unavailable" VerticalAlignment="Center"/><ToggleButton Grid.Column="2" Classes="info" Content="i" IsChecked="{Binding OptimizedInfo}"/></Grid>
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"><Button Content="Optimized Media" Classes.active="{Binding IncludeOptimized}" Click="OptimizedClicked" HorizontalAlignment="Left"/><TextBlock Grid.Column="1" Classes="optionalSize" Classes.enabled="{Binding IncludeOptimized}" Text="?? GB" VerticalAlignment="Center"/><Button Grid.Column="2" Content="i" Classes.active="{Binding OptimizedInfo}" Click="OptimizedInfoClicked" Width="30" Height="30" MinHeight="30" Padding="0"/></Grid>
               <TextBlock IsVisible="{Binding OptimizedInfo}" TextWrapping="Wrap" Text="Internally transcoded source files created with Generate Optimized Media. They are less portable and can be regenerated if the originals exist."/>
-              <TextBlock Classes="muted" TextWrapping="Wrap" Text="The complete project folder and external media are required. Optional media sizes cannot be verified yet."/>
             </StackPanel>
           </ScrollViewer>
-          <StackPanel Grid.Row="2" IsVisible="{Binding ShowArchiveSettings}" Spacing="5" Margin="0,8,0,0">
-            <TextBlock Text="Archive estimate" FontWeight="SemiBold"/><TextBlock Text="{Binding ArchiveEstimate}" TextWrapping="Wrap"/><TextBlock Classes="muted" Text="{Binding ArchiveEstimateWarning}" TextWrapping="Wrap"/>
-            <TextBlock Text="{Binding ArchiveFreeSpace, StringFormat='Archive destination free: {0}'}" TextWrapping="Wrap"/>
-            <Button Name="ArchiveAction" Classes="archiveAction" Content="Archive Project" IsEnabled="False" ToolTip.Tip="Archiving is not implemented yet" HorizontalAlignment="Stretch"/>
-            <TextBlock Classes="muted" Text="Archiving is not implemented yet." TextWrapping="Wrap"/>
-          </StackPanel>
+          <Grid Grid.Row="2" IsVisible="{Binding ShowArchiveSettings}" ColumnDefinitions="*,Auto" Margin="0,8,0,0">
+            <TextBlock Text="{Binding ArchiveTotalDisplay}" VerticalAlignment="Center"/>
+            <Button Name="ArchiveAction" Grid.Column="1" Classes="primary archiveAction" Content="Archive Project" IsEnabled="False" ToolTip.Tip="Archiving is not implemented yet"/>
+          </Grid>
           <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
             <Grid DataContext="{Binding SelectedProject}">
             <StackPanel IsVisible="{Binding IsArchived}" Spacing="8" Margin="0,0,8,0">

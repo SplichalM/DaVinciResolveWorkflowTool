@@ -42,6 +42,27 @@ public partial class ProjectArchiverView : UserControl
         if (DataContext is ViewModels.ProjectArchiverViewModel model) model.ClosePanel();
     }
 
+    private void ChangeNameClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.ChangeProjectName = !model.ChangeProjectName; }
+
+    private void ProxyClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.IncludeProxy = !model.IncludeProxy; }
+
+    private void CacheClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.IncludeCache = !model.IncludeCache; }
+
+    private void OptimizedClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.IncludeOptimized = !model.IncludeOptimized; }
+
+    private void ProxyInfoClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.ProxyInfo = !model.ProxyInfo; }
+
+    private void CacheInfoClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.CacheInfo = !model.CacheInfo; }
+
+    private void OptimizedInfoClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.OptimizedInfo = !model.OptimizedInfo; }
+
     private void CycleNamesClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.CycleNames(); }
 
