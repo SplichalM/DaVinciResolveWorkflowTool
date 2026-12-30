@@ -3,6 +3,7 @@ import importlib.util
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 
 bridge = pathlib.Path(__file__).resolve().parents[1] / "DaVinciResolveWorkflowTool" / "Infrastructure" / "ResolveAdapter" / "ResolveArchive.py"
 spec = importlib.util.spec_from_file_location("archive_bridge", bridge)
@@ -17,6 +18,7 @@ class FakeProject:
         self.name = "temporary"
         self.proxy = ""
         self.refuse_unlink = False
+        self.has_clip = False
     def GetUniqueId(self):
         return self.ident
     def GetName(self):
@@ -35,9 +37,13 @@ class FakeProject:
     def GetSubFolderList(self):
         return []
     def GetClipList(self):
-        return [self] if self.proxy else []
-    def GetClipProperty(self):
-        return {"File Path": "source.mov", "Proxy Media Path": self.proxy}
+        return [self] if self.proxy or self.has_clip else []
+    def GetClipProperty(self, key=None):
+        properties = {"File Path": "source.mov", "Proxy Media Path": self.proxy}
+        return properties if key is None else properties.get(key)
+    def LinkProxyMedia(self, path):
+        self.proxy = path
+        return True
     def UnlinkProxyMedia(self):
         if self.refuse_unlink:
             return False
@@ -145,6 +151,32 @@ class CleanupSafetyTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.clean()
         self.assertFalse(self.pm.deleted)
+    def remove_shared(self):
+        self.pm.project.ident = "source-id"
+        self.pm.project.proxy = "shared-proxy.mov"
+        self.pm.project.has_clip = True
+        self.pm.folder = "transfer"
+        request = {"Id": "source-id", "SourceName": "temporary", "Scratch": self.scratch.name}
+        with patch.object(module, "locate", side_effect=lambda pm, req: pm.LoadProject(req["SourceName"])):
+            module.remove_shared(self.pm, request)
+
+    def test_shared_move_isolates_cache_before_deleting_project(self):
+        self.remove_shared()
+        self.assertEqual(self.pm.deleted, ["temporary"])
+        self.assertIn("another-project", self.pm.projects)
+        self.assertEqual(self.pm.project.proxy, "")
+        for path in self.pm.project.settings.values():
+            self.assertTrue(pathlib.Path(path).is_relative_to(self.scratch.name))
+
+    def test_shared_move_setting_reset_does_not_delete_project(self):
+        self.pm.reset = True
+        with self.assertRaises(RuntimeError):
+            self.remove_shared()
+        self.assertFalse(self.pm.deleted)
+        self.assertEqual(self.pm.project.settings["perfCacheClipsLocation"], "shared-cache")
+        self.assertEqual(self.pm.project.settings["colorGalleryStillsLocation"], "shared-gallery")
+        self.assertEqual(self.pm.project.proxy, "shared-proxy.mov")
+
     def test_missing_gallery_setting(self):
         del self.pm.project.settings["colorGalleryStillsLocation"]
         with self.assertRaises(RuntimeError):

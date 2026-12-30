@@ -1,0 +1,163 @@
+using System.IO.Compression;
+using System.Text.Json;
+using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
+using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
+using DaVinciResolveWorkflowTool.Infrastructure.ResolveAdapter;
+
+namespace DaVinciResolveWorkflowTool.Tests;
+
+[TestClass]
+public sealed class SharedArchiveExecutionTests
+{
+    private sealed class Fixture : IDisposable
+    {
+        private readonly DirectoryInfo scratch = Directory.CreateTempSubdirectory("shared-archive-test-");
+        public string Work => Path.Combine(scratch.FullName, "work");
+        public string Archive => Path.Combine(scratch.FullName, "archive");
+        public string Root => Path.Combine(Work, "source");
+        public string Media => Path.Combine(Root, "Materials", "main.mov");
+        public string External => Path.Combine(scratch.FullName, "external", "media.mov");
+        public string Proxy => Path.Combine(Root, "ProxyMedia", "main.mov");
+        public string Render => Path.Combine(Root, "CacheClip", "render.dvcc");
+        public string Optimized => Path.Combine(Root, "CacheClip", "OptimizedMedia", "optimized.dvcc");
+        public string Contract => Path.Combine(Root, "Documents", "contract.txt");
+        public ProjectArchiverDataModel[] Projects { get; }
+        public Fixture()
+        {
+            Directory.CreateDirectory(Archive);
+            foreach (var file in new[] { Media, External, Proxy, Render, Optimized, Contract })
+            { Directory.CreateDirectory(Path.GetDirectoryName(file)!); File.WriteAllText(file, Path.GetFileName(file)); }
+            Projects = Enumerable.Range(1, 3).Select(i => new ProjectArchiverDataModel($"Project {i}", $"id-{i}", [Root], 2, 1, 1, null)
+            { Shared = true, MediaPoolPaths = [Media, External], MediaPoolComplete = true }).ToArray();
+        }
+        public void Dispose() => scratch.Delete(true);
+    }
+
+    private sealed class FakeResolve(Fixture f) : IArchiveResolve
+    {
+        public readonly List<string> Snapshots = [];
+        public readonly List<string> Exports = [];
+        public readonly List<string> Removed = [];
+        public bool FailSecond, WarnSecond;
+        public Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
+        { Snapshots.Add(id); Drp(snapshot, name); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy])); }
+        public Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
+            string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
+            bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token)
+        {
+            Assert.IsTrue(media.Values.All(File.Exists));
+            Assert.HasCount(includeProxy ? 1 : 0, proxies);
+            if (FailSecond && Exports.Count == 1) throw new IOException("Second export failed");
+            Exports.Add(resolveName);
+            Drp(output, resolveName);
+            return Task.FromResult<string?>(WarnSecond && Exports.Count == 2 ? "Cleanup could not be verified" : null);
+        }
+        public Task RemoveAsync(string name, string id, CancellationToken token) => throw new AssertFailedException("Shared move must use the isolated removal path.");
+        public Task RemoveSharedAsync(string name, string id, string scratch, CancellationToken token)
+        {
+            Assert.HasCount(Snapshots.Count, Exports);
+            Assert.IsTrue(File.Exists(Path.Combine(f.Archive, "Group", ArchiveExecution.Manifest)));
+            Assert.IsTrue(Directory.Exists(f.Root));
+            Removed.Add(id);
+            return Task.CompletedTask;
+        }
+        private static void Drp(string path, string name)
+        {
+            using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+            using var writer = new StreamWriter(zip.CreateEntry("project.xml").Open());
+            writer.Write($"<SM_Project><ProjectName>{name}</ProjectName></SM_Project>");
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false, false, false)]
+    [DataRow(true, false, false)]
+    [DataRow(false, true, false)]
+    [DataRow(false, false, true)]
+    [DataRow(true, true, false)]
+    [DataRow(true, false, true)]
+    [DataRow(false, true, true)]
+    [DataRow(true, true, true)]
+    public async Task CopyExportsEachProjectAndSharedFilesOnce(bool proxy, bool cache, bool optimized)
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        var outcome = await new SharedArchiveExecution(resolve).ExecuteAsync(f.Projects, f.Projects, f.Work, f.Archive, "",
+            new("Group", "Ignored for group", proxy, cache, optimized, false), null, default, false);
+        Assert.IsFalse(outcome.SourceRemoved);
+        Assert.IsTrue(Directory.Exists(f.Root));
+        Assert.IsEmpty(resolve.Removed);
+        CollectionAssert.AreEqual(f.Projects.Select(p => p.Name).ToArray(), resolve.Exports.ToArray());
+        Assert.HasCount(3, Directory.GetFiles(outcome.Folder, "*.drp", SearchOption.TopDirectoryOnly));
+        Assert.AreEqual(1, Directory.GetFiles(outcome.Folder, "main.mov", SearchOption.AllDirectories).Count(p => p.Contains("Materials")));
+        Assert.AreEqual(proxy, File.Exists(Path.Combine(outcome.Folder, "ProxyMedia", "main.mov")));
+        Assert.AreEqual(cache, File.Exists(Path.Combine(outcome.Folder, "CacheClip", "render.dvcc")));
+        Assert.AreEqual(optimized, File.Exists(Path.Combine(outcome.Folder, "CacheClip", "OptimizedMedia", "optimized.dvcc")));
+        Assert.IsTrue(File.Exists(Path.Combine(outcome.Folder, "Documents", "contract.txt")));
+        using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(outcome.Folder, ArchiveExecution.Manifest)));
+        Assert.AreEqual(3, manifest.RootElement.GetProperty("Projects").GetArrayLength());
+        foreach (var exported in manifest.RootElement.GetProperty("Projects").EnumerateArray())
+            StringAssert.Contains(exported.GetProperty("ProjectFile").GetString()!, exported.GetProperty("ProjectName").GetString()!);
+        Assert.IsFalse(File.Exists(Path.Combine(outcome.Folder, ArchiveExecution.IncompleteMarker)));
+    }
+
+    [TestMethod]
+    public async Task PartialMoveRetainsEntireWorkingFolder()
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        var before = Directory.GetFiles(f.Root, "*", SearchOption.AllDirectories).ToDictionary(p => p, File.ReadAllText);
+        var chosen = f.Projects.Take(2).ToArray();
+        var outcome = await new SharedArchiveExecution(resolve).ExecuteAsync(chosen, f.Projects, f.Work, f.Archive, "",
+            new("Group", "Ignored", true, true, true, true), null, default, false);
+        Assert.IsTrue(outcome.SourceRemoved, outcome.Warning);
+        CollectionAssert.AreEqual(chosen.Select(p => p.Id).ToArray(), resolve.Removed.ToArray());
+        Assert.HasCount(before.Count, Directory.GetFiles(f.Root, "*", SearchOption.AllDirectories));
+        foreach (var entry in before) Assert.AreEqual(entry.Value, File.ReadAllText(entry.Key));
+        StringAssert.Contains(outcome.Warning!, "working folder was retained");
+    }
+
+    [TestMethod]
+    public async Task FullMoveRemovesWorkingFolderAfterAllExportsAndHashes()
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        var outcome = await new SharedArchiveExecution(resolve).ExecuteAsync(f.Projects, f.Projects, f.Work, f.Archive, "",
+            new("Group", "Ignored", true, true, true, true), null, default, false);
+        Assert.IsTrue(outcome.SourceRemoved, outcome.Warning);
+        Assert.IsFalse(Directory.Exists(f.Root));
+        Assert.IsTrue(File.Exists(f.External));
+        Assert.HasCount(3, resolve.Removed);
+    }
+
+    [TestMethod]
+    public async Task FullMoveRetainsRootWhenUnarchivedFilesExist()
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        var outcome = await new SharedArchiveExecution(resolve).ExecuteAsync(f.Projects, f.Projects, f.Work, f.Archive, "",
+            new("Group", "Ignored", false, false, false, true), null, default, false);
+        Assert.IsTrue(Directory.Exists(f.Root));
+        Assert.IsTrue(File.Exists(f.Optimized));
+        StringAssert.Contains(outcome.Warning!, "unverified files");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task SecondExportProblemNeverRemovesAnyOriginal(bool warning)
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f) { FailSecond = !warning, WarnSecond = warning };
+        if (warning)
+        {
+            var outcome = await new SharedArchiveExecution(resolve).ExecuteAsync(f.Projects, f.Projects, f.Work, f.Archive, "",
+                new("Group", "Ignored", true, true, true, true), null, default, false);
+            Assert.IsFalse(outcome.SourceRemoved);
+        }
+        else await Assert.ThrowsExactlyAsync<IOException>(() => new SharedArchiveExecution(resolve).ExecuteAsync(f.Projects, f.Projects, f.Work, f.Archive, "",
+                new("Group", "Ignored", true, true, true, true), null, default, false));
+        Assert.IsEmpty(resolve.Removed);
+        Assert.IsTrue(Directory.Exists(f.Root));
+    }
+}

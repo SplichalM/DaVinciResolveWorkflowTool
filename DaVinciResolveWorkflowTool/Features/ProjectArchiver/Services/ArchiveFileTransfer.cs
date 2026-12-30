@@ -12,7 +12,10 @@ namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 internal sealed record ArchiveOptions(string FolderName, string ResolveName, bool Proxy, bool Cache, bool Optimized, bool Move);
 internal sealed record ArchiveFile(string Source, string Relative, long Length, DateTime Written);
 internal sealed record ArchivePlan(string Source, string Destination, ArchiveFile[] Files, string[] Directories,
-    Dictionary<string, string> Media, Dictionary<string, string> Proxies, long Bytes, string CacheFolder, string ProxyFolder);
+    Dictionary<string, string> Media, Dictionary<string, string> Proxies, long Bytes, string CacheFolder, string ProxyFolder)
+{
+    internal Dictionary<string, (string Cache, string Proxy)> WorkingFolders { get; init; } = new(StringComparer.Ordinal);
+}
 
 internal static class ArchiveFileTransfer
 {
@@ -85,7 +88,7 @@ internal static class ArchiveFileTransfer
         (Inside(root, path) || Inside(path, root));
 
     internal static ArchivePlan Build(Project project, string work, string archive, ArchiveOptions options,
-        IEnumerable<string> mediaPaths, IEnumerable<string> proxyPaths, CancellationToken token)
+        IEnumerable<string> mediaPaths, IEnumerable<string> proxyPaths, CancellationToken token, Project[]? sharedMembers = null, Project[]? selectedMembers = null)
     {
         if (project.IsArchived || project.Roots.Length != 1) throw new IOException("Select a project with one verified working folder.");
         if (!Path.IsPathFullyQualified(work) || !Path.IsPathFullyQualified(archive)) throw new IOException("Set both project folders first.");
@@ -107,23 +110,84 @@ internal static class ArchiveFileTransfer
         var proxies = new Dictionary<string, string>(Paths);
         var omit = new HashSet<string>(Paths);
         var optional = new List<(string Source, MediaKind Kind, string CategoryRoot)>();
-        var proxyRoot = ExistingFolder(project.OfflineProxyPath);
-        var cacheRoot = ExistingFolder(project.OfflineCachePath);
-        var proxyRoots = proxyRoot is null ? Named(root, "ProxyMedia", "Proxy Media") : [proxyRoot];
-        var cacheRoots = cacheRoot is null ? Named(root, "CacheClip", "CacheClips", "Cache Clip") : [cacheRoot];
+        var grouped = sharedMembers != null;
+        var members = sharedMembers ?? [project];
+        var chosen = selectedMembers ?? [project];
+        var chosenIds = chosen.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
         var optimizedRoots = Named(root, "OptimizedMedia", "Optimized Media").ToList();
-        if (proxyRoots.Length > 1 || cacheRoots.Length > 1) throw new IOException("Multiple working folders match the same media type.");
-        var finalProxyFolder = proxyRoots.FirstOrDefault() is string prox && Inside(root, prox) ? Path.Combine(final, Path.GetRelativePath(root, prox)) : Path.Combine(final, "ProxyMedia");
-        var finalCacheFolder = cacheRoots.FirstOrDefault() is string cach && Inside(root, cach) ? Path.Combine(final, Path.GetRelativePath(root, cach)) : Path.Combine(final, "CacheClip");
-        foreach (var p in proxyRoots) { omit.Add(p); optional.Add((ProjectChild(p, project), MediaKind.Proxy, p)); }
-        foreach (var c in cacheRoots)
+        var workingFolders = new Dictionary<string, (string Cache, string Proxy)>(StringComparer.Ordinal);
+        var categoryTargets = new Dictionary<string, string>(Paths);
+
+        string[] Roots(string? configured, params string[] aliases)
         {
-            omit.Add(c); var child = ProjectChild(c, project);
-            optional.Add((child, MediaKind.RenderCache, c));
-            optimizedRoots.AddRange(Named(c, "OptimizedMedia", "Optimized Media"));
-            if (!Paths.Equals(child, c)) optimizedRoots.AddRange(Named(child, "OptimizedMedia", "Optimized Media"));
+            var path = ExistingFolder(configured);
+            var results = path == null ? Named(root, aliases) : [path];
+            if (results.Length > 1) throw new IOException("Multiple working folders match the same media type.");
+            return results;
         }
-        foreach (var o in optimizedRoots.Distinct(Paths)) { omit.Add(o); optional.Add((ProjectChild(o, project), MediaKind.Optimized, o)); }
+        string DestinationFor(string folder, string category) => Inside(root, folder)
+            ? Path.Combine(final, Path.GetRelativePath(root, folder))
+            : grouped ? Path.Combine(final, category, ShortHash(folder)) : Path.Combine(final, category);
+
+        void AddOptional(string folder, MediaKind kind, Project member)
+        {
+            if (!grouped || Inside(root, folder))
+            {
+                optional.Add((grouped ? folder : ProjectChild(folder, member), kind, folder));
+                return;
+            }
+            // An external shared cache must not be copied wholesale on an unproven match.
+            var child = ProjectChild(folder, member);
+            if (!Paths.Equals(child, folder)) optional.Add((child, kind, folder));
+            else if (kind == MediaKind.RenderCache && options.Cache || kind == MediaKind.Optimized && options.Optimized)
+                throw new IOException("Cannot identify the selected project's external cache. Use an exclusive project cache folder.");
+            // External proxies without a project UUID are copied only by their live file references.
+        }
+
+        foreach (var member in members)
+        {
+            var isChosen = chosenIds.Contains(member.Id);
+            bool OutsideUnselected(string? path) => !isChosen && !string.IsNullOrWhiteSpace(path) &&
+                (!Path.IsPathFullyQualified(path) || !Inside(root, path));
+            var proxyRoots = OutsideUnselected(member.OfflineProxyPath) ? [] : Roots(member.OfflineProxyPath, "ProxyMedia", "Proxy Media");
+            var cacheRoots = OutsideUnselected(member.OfflineCachePath) ? [] : Roots(member.OfflineCachePath, "CacheClip", "CacheClips", "Cache Clip");
+            var finalProxy = proxyRoots.FirstOrDefault() is string prox ? DestinationFor(prox, "ProxyMedia") : Path.Combine(final, "ProxyMedia");
+            var finalCache = cacheRoots.FirstOrDefault() is string cach ? DestinationFor(cach, "CacheClip") : Path.Combine(final, "CacheClip");
+            if (isChosen) workingFolders[member.Id] = (finalCache, finalProxy);
+            foreach (var p in proxyRoots.Where(p => isChosen || Inside(root, p)))
+            {
+                omit.Add(p);
+                categoryTargets[p] = DestinationFor(p, "ProxyMedia");
+                AddOptional(p, MediaKind.Proxy, member);
+            }
+            foreach (var c in cacheRoots.Where(c => isChosen || Inside(root, c)))
+            {
+                omit.Add(c);
+                categoryTargets[c] = DestinationFor(c, "CacheClip");
+                AddOptional(c, MediaKind.RenderCache, member);
+                var child = ProjectChild(c, member);
+                var nested = Named(c, "OptimizedMedia", "Optimized Media")
+                    .Concat(Paths.Equals(child, c) ? [] : Named(child, "OptimizedMedia", "Optimized Media"));
+                foreach (var o in nested.Distinct(Paths))
+                {
+                    optimizedRoots.Add(o);
+                    categoryTargets[o] = Inside(root, o) ? DestinationFor(o, "OptimizedMedia")
+                        : Path.Combine(categoryTargets[c], Path.GetRelativePath(c, o));
+                    omit.Add(o);
+                    AddOptional(o, MediaKind.Optimized, member);
+                }
+            }
+        }
+        foreach (var o in optimizedRoots.Distinct(Paths).Where(o => !optional.Any(x => Paths.Equals(x.CategoryRoot, o))))
+        {
+            if (!Inside(root, o)) continue;
+            omit.Add(o);
+            categoryTargets[o] = DestinationFor(o, "OptimizedMedia");
+            AddOptional(o, MediaKind.Optimized, project);
+        }
+        if (optional.GroupBy(x => x.CategoryRoot, Paths).Any(g => g.Select(x => x.Kind).Distinct().Count() > 1))
+            throw new IOException("Working folders overlap incompatible media categories.");
+        var (finalCacheFolder, finalProxyFolder) = workingFolders[project.Id];
         if (omit.Any(p => Inside(p, root) || Inside(p, archive) || Inside(archive, p)))
             throw new IOException("A configured working folder overlaps a project or archive root.");
 
@@ -175,17 +239,11 @@ internal static class ArchiveFileTransfer
             }
         }
         Walk(root, ".", p => omit.Any(o => Inside(o, p)));
-        foreach (var item in optional)
+        foreach (var item in optional.Distinct())
         {
             if (!(item.Kind switch { MediaKind.Proxy => options.Proxy, MediaKind.RenderCache => options.Cache, _ => options.Optimized })) continue;
-            var externalRoot = item.Kind switch
-            {
-                MediaKind.Proxy => Path.GetRelativePath(final, finalProxyFolder),
-                MediaKind.RenderCache => Path.GetRelativePath(final, finalCacheFolder),
-                _ => Path.Combine(Path.GetRelativePath(final, finalCacheFolder), "OptimizedMedia")
-            };
             var target = Inside(root, item.Source) ? Path.GetRelativePath(root, item.Source) :
-                Path.GetRelativePath(final, Path.GetFullPath(Path.Combine(final, externalRoot, Path.GetRelativePath(item.CategoryRoot, item.Source))));
+                Path.GetRelativePath(final, Path.GetFullPath(Path.Combine(categoryTargets[item.CategoryRoot], Path.GetRelativePath(item.CategoryRoot, item.Source))));
             Walk(item.Source, Path.TrimEndingDirectorySeparator(target), p => item.Kind == MediaKind.RenderCache && optimizedRoots.Any(o => Inside(o, p)));
         }
         void AddReferenced(IEnumerable<string> paths, Dictionary<string, string> map, string category)
@@ -206,7 +264,7 @@ internal static class ArchiveFileTransfer
         var capacity = ProjectVolume.Read(archive).Capacity;
         if (!capacity.Ready || bytes > capacity.Free) throw new IOException("Insufficient or unknown destination free space.");
         return new(root, final, sources.Values.OrderBy(x => x.Relative, StringComparer.Ordinal).ToArray(),
-            directories.OrderBy(x => x.Length).ToArray(), media, proxies, bytes, finalCacheFolder, finalProxyFolder);
+            directories.OrderBy(x => x.Length).ToArray(), media, proxies, bytes, finalCacheFolder, finalProxyFolder) { WorkingFolders = workingFolders };
     }
 
     internal static string Hash(string path, CancellationToken token)

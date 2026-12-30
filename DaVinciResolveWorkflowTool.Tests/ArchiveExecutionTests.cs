@@ -67,6 +67,8 @@ public sealed class ArchiveExecutionTests
             NativeCleanup?.Invoke();
             return Task.CompletedTask;
         }
+        public Task RemoveSharedAsync(string name, string id, string scratch, CancellationToken token) =>
+            RemoveAsync(name, id, token);
         private static void Drp(string path)
         {
             using var zip = ZipFile.Open(path, ZipArchiveMode.Create);

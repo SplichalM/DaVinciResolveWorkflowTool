@@ -206,8 +206,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         }
     }
 
-    private sealed record SourceEntry(bool Directory, long Length, DateTime Written);
-    private static Dictionary<string, SourceEntry> SourceState(string root, CancellationToken token)
+    internal sealed record SourceEntry(bool Directory, long Length, DateTime Written);
+    internal static Dictionary<string, SourceEntry> SourceState(string root, CancellationToken token)
     {
         ArchiveFileTransfer.Check(root);
         var entries = new Dictionary<string, SourceEntry>(Paths);
@@ -224,7 +224,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             }
         return entries;
     }
-    private static bool SameState(Dictionary<string, SourceEntry> first, Dictionary<string, SourceEntry> second) =>
+    internal static bool SameState(Dictionary<string, SourceEntry> first, Dictionary<string, SourceEntry> second) =>
         first.Count == second.Count && first.All(x => second.TryGetValue(x.Key, out var value) && x.Value == value);
 
     private static string[] NativeCleanupRoots(Project project, string root)
@@ -266,7 +266,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         finally { foreach (var p in scan.Projects) p.DisposeThumbnails(); }
     }
 
-    private static void ValidateDrp(string path)
+    internal static void ValidateDrp(string path)
     {
         ArchiveFileTransfer.Check(path);
         using var zip = ZipFile.OpenRead(path);

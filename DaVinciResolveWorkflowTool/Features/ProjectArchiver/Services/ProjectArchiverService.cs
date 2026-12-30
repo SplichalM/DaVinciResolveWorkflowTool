@@ -13,7 +13,7 @@ public sealed class ProjectArchiverService
     private static readonly StringComparer Paths = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    public (Project[] Projects, int Warnings) Scan(string library, string work, CancellationToken token = default, Action? copiedChunk = null)
+    public (Project[] Projects, int Warnings) Scan(string library, string work, CancellationToken token = default, Action? copiedChunk = null, bool includeUnmapped = false)
     {
         if (token.IsCancellationRequested) return ([], 0);
         if (!Path.IsPathFullyQualified(library) || !Path.IsPathFullyQualified(work))
@@ -69,7 +69,7 @@ public sealed class ProjectArchiverService
                         try
                         {
                             var result = ProjectSnapshot.Read(entry.FullName, token,
-                                db => Load(db, work, token), copiedChunk);
+                                db => Load(db, work, token, includeUnmapped), copiedChunk);
                             if (result.Incomplete) warnings++;
                             if (result.Project != null) projects.Add(result.Project with
                                 { ProjectFileFolder = folder });
@@ -135,7 +135,7 @@ public sealed class ProjectArchiverService
     }
 
     private static (Project? Project, bool Incomplete) Load(
-        SqliteConnection db, string work, CancellationToken token)
+        SqliteConnection db, string work, CancellationToken token, bool includeUnmapped)
     {
         using var command = db.CreateCommand();
         command.CommandText = "SELECT ProjectName, SM_Project_id FROM SM_Project LIMIT 2";
@@ -198,7 +198,7 @@ public sealed class ProjectArchiverService
         }
         catch (SqliteException) { incomplete = true; }
 
-        if (roots.Count == 0) return (null, incomplete);
+        if (roots.Count == 0 && !includeUnmapped) return (null, incomplete);
         if (token.IsCancellationRequested) return (null, false);
         var inventory = MediaPoolPaths.Read(db, token);
         var setup = ProjectSetup.Read(db);
@@ -207,7 +207,7 @@ public sealed class ProjectArchiverService
             media.Count, external, timelines, modified)
         { Created = setup.Created, MonitoringBits = setup.MonitoringBits, MediaPoolPaths = inventory.Paths, MediaPoolComplete = inventory.Complete, OfflineCachePath = workingPaths.Cache, OfflineProxyPath = workingPaths.Proxy, OfflineGalleryPath = workingPaths.Gallery };
         if (token.IsCancellationRequested) return (null, false);
-        if (timelines > 0)
+        if (!includeUnmapped && timelines > 0)
         {
             try
             {
@@ -217,6 +217,6 @@ public sealed class ProjectArchiverService
             catch (SqliteException) { incomplete = true; }
         }
         if (token.IsCancellationRequested) return (null, false);
-        return (project with { Thumbnails = ProjectThumbnail.Read(db, token) }, incomplete);
+        return (includeUnmapped ? project : project with { Thumbnails = ProjectThumbnail.Read(db, token) }, incomplete);
     }
 }

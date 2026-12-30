@@ -73,7 +73,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public string TransferActionHint => ShowRestoreSettings ? "Restoring is not implemented yet" : "Create and verify an archive of the selected project.";
     private CancellationTokenSource? archiveExecution;
     public bool ArchiveRunning => archiveExecution != null;
-    public bool CanArchive => ShowArchiveSettings && !ArchiveRunning && settings != null && selected?.Roots.Length == 1;
+    public bool CanArchive => ShowArchiveSettings && !ArchiveRunning && settings != null && selected?.Roots.Length == 1 &&
+        (!ShowSharedProjectSettings || (SelectedSharedProjects.Length > 0 && SharedProjectChoices.Length > 1 &&
+            SharedProjectChoices.All(c => c.Project.Roots.Length == 1)));
     public string ArchiveProgress { get; private set; } = "";
     public bool ShowArchiveProgress => ArchiveProgress.Length != 0;
     private void SetArchiveProgress(string message)
@@ -86,7 +88,10 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     {
         if (!CanArchive || selected == null || settings == null) return;
         var project = selected;
-        var options = new ArchiveOptions(PlannedArchiveName, RequestedName ?? (MatchNamesActive ? PlannedArchiveName : project.Name),
+        var group = ShowSharedProjectSettings ? SharedProjectChoices.Select(c => c.Project).ToArray() : [];
+        var chosen = ShowSharedProjectSettings ? SelectedSharedProjects : [project];
+        var renamed = RequestedName ?? (MatchNamesActive ? PlannedArchiveName : chosen[0].Name);
+        var options = new ArchiveOptions(PlannedArchiveName, renamed,
             IncludeProxy, IncludeCache, IncludeOptimized, MoveArchive);
         var work = settings.ProjectFolder;
         var destination = settings.ArchiveFolder;
@@ -98,8 +103,15 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         string? outcomeMessage = null;
         try
         {
-            var result = await Task.Run(() => new ArchiveExecution(new Infrastructure.ResolveAdapter.ResolveAdapter())
-                .ExecuteAsync(project, work, destination, library, options, ((IProgress<string>)progress).Report, request.Token));
+            var result = await Task.Run(() =>
+            {
+                var adapter = new Infrastructure.ResolveAdapter.ResolveAdapter();
+                return group.Length > 1
+                    ? new SharedArchiveExecution(adapter).ExecuteAsync(chosen, group, work, destination, library, options,
+                        ((IProgress<string>)progress).Report, request.Token)
+                    : new ArchiveExecution(adapter).ExecuteAsync(project, work, destination, library, options,
+                        ((IProgress<string>)progress).Report, request.Token);
+            });
             outcomeMessage = result.Warning ?? (result.SourceRemoved ? "Archive verified. Original moved." : "Archive verified. Original retained.");
             ClosePanel();
             DisposeUncachedVisible();
@@ -173,7 +185,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         }
         NotifyValues(nameof(ShowSharedProjectSettings), nameof(SharedCustomSelection), nameof(SharedStrategyLabel),
             nameof(ShowSharedSelection), nameof(SharedProjectChoices), nameof(SelectedSharedProjects),
-            nameof(ShowSharedRetentionWarning), nameof(ShowNamingSettings));
+            nameof(ShowSharedRetentionWarning), nameof(ShowNamingSettings), nameof(CanArchive));
         NotifySettings();
     }
 

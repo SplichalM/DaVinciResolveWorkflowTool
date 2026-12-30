@@ -18,6 +18,7 @@ internal interface IArchiveResolve
         string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
         bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token);
     Task RemoveAsync(string name, string id, CancellationToken token);
+    Task RemoveSharedAsync(string name, string id, string scratch, CancellationToken token);
 }
 
 public sealed class ResolveAdapter : IArchiveResolve
@@ -39,6 +40,9 @@ public sealed class ResolveAdapter : IArchiveResolve
     }
     async Task IArchiveResolve.RemoveAsync(string name, string id, CancellationToken token) =>
         await RunAsync(new { Action = "remove", SourceName = name, Id = id }, token);
+
+    async Task IArchiveResolve.RemoveSharedAsync(string name, string id, string scratch, CancellationToken token) =>
+        await RunAsync(new { Action = "remove_shared", SourceName = name, Id = id, Scratch = scratch }, token);
 
     private static string WindowsScriptLibrary()
     {

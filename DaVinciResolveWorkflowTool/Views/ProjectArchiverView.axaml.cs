@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Avalonia;
 using Avalonia.Input;
 using Avalonia.VisualTree;
@@ -115,6 +116,9 @@ public partial class ProjectArchiverView : UserControl
         {
             if (TopLevel.GetTopLevel(this) is not Window parent) return;
             var selected = model.SelectedProject;
+            var projects = model.ShowSharedProjectSettings ? model.SelectedSharedProjects : new[] { selected! };
+            var retainSharedFolder = model.ShowSharedRetentionWarning;
+            var selectedIds = projects.Select(p => p.Id).ToArray();
             var dialog = new Window
             {
                 Title = "Confirm Move",
@@ -125,10 +129,13 @@ public partial class ProjectArchiverView : UserControl
             };
             var cancel = new Button { Content = "Cancel", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
             var confirm = new Button { Content = "Continue", Classes = { "primary" } };
-            var retained = selected == null ? Array.Empty<string>() : ArchiveFileTransfer.RetainedWorkingMedia(selected);
+            var retained = projects.SelectMany(ArchiveFileTransfer.RetainedWorkingMedia).Distinct().ToArray();
             var warning = retained.Length == 0 ? "" : "\n\nWarning: " + string.Join(" and ", retained) +
                 " are configured outside the project folder and will not be deleted.";
-            var message = new TextBlock { Text = $"Move {model.PlannedArchiveName}? The original project and its exclusive working folder will be removed only after the archive has been verified. Resolve handles the project's render cache. External source files, proxy media and optimized media are retained." + warning,
+            var scope = retainSharedFolder
+                ? "The entire shared working folder will be retained because other projects still use it."
+                : "The working folder may be removed only after all dependencies and archive files are verified.";
+            var message = new TextBlock { Text = $"Move {model.PlannedArchiveName}?\n\nProjects: {string.Join(", ", projects.Select(p => p.Name))}\nSource: {selected?.Roots[0]}\n\n{scope} External source files, proxy media and optimized media are retained." + warning,
                 TextWrapping = Avalonia.Media.TextWrapping.Wrap };
             dialog.Content = new StackPanel
             {
@@ -138,7 +145,8 @@ public partial class ProjectArchiverView : UserControl
             };
             cancel.Click += (_, _) => dialog.Close(false);
             confirm.Click += (_, _) => dialog.Close(true);
-            if (!await dialog.ShowDialog<bool>(parent) || !ReferenceEquals(selected, model.SelectedProject) || !model.MoveArchive) return;
+            if (!await dialog.ShowDialog<bool>(parent) || !ReferenceEquals(selected, model.SelectedProject) || !model.MoveArchive ||
+                !selectedIds.SequenceEqual((model.ShowSharedProjectSettings ? model.SelectedSharedProjects : new[] { model.SelectedProject! }).Select(p => p.Id))) return;
         }
         await model.ArchiveProjectAsync();
     }
