@@ -151,6 +151,52 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public void SourceCoverageRejectsMissingMandatoryFiles()
+    {
+        using var f = new Fixture();
+        var plan = ArchiveFileTransfer.Build(f.Project, f.Work, f.Archive,
+            new("Moved", "Original project", false, false, false, true), [f.Media, f.External], [f.Proxy], default);
+        var state = ArchiveExecution.SourceState(f.Root, default);
+        Assert.IsTrue(plan.CoversSource(state));
+        var incomplete = plan with { Files = plan.Files.Where(x => !x.Relative.EndsWith("contract.txt")).ToArray() };
+        Assert.IsFalse(incomplete.CoversSource(state));
+    }
+
+    [TestMethod]
+    [DataRow("Documents")]
+    [DataRow("Materials")]
+    [DataRow("Proxy Media Backup")]
+    [DataRow("Pro xy Media")]
+    [DataRow("")]
+    public async Task MoveCopiesMisconfiguredHelperFoldersAsMandatoryData(string folder)
+    {
+        using var f = new Fixture();
+        var ordinary = Path.Combine(f.Root, folder);
+        var important = Path.Combine(ordinary, "important.txt");
+        Fixture.Put(important, "important");
+        var project = f.Project with { OfflineProxyPath = ordinary, OfflineCachePath = ordinary };
+        var result = await new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, true), null, default, false);
+        Assert.IsTrue(result.SourceRemoved, result.Warning);
+        Assert.AreEqual("important", File.ReadAllText(Path.Combine(result.Folder, folder, "important.txt")));
+        Assert.IsFalse(Directory.Exists(f.Root));
+    }
+
+    [TestMethod]
+    [DataRow("CACHE CLIPS")]
+    [DataRow("CacheClips")]
+    [DataRow("cache clip")]
+    [DataRow("CacheClip")]
+    public void NamedHelperVariantsAreRecognizedExactly(string name)
+    {
+        using var f = new Fixture();
+        Assert.IsTrue(ArchiveFileTransfer.NamedDirectChild(f.Root, Path.Combine(f.Root, name), ArchiveFileTransfer.CacheNames));
+        Assert.IsFalse(ArchiveFileTransfer.NamedDirectChild(f.Root, Path.Combine(f.Root, "Documents", name), ArchiveFileTransfer.CacheNames));
+        Assert.IsFalse(ArchiveFileTransfer.NamedDirectChild(f.Root, Path.Combine(f.Root, name + " backup"), ArchiveFileTransfer.CacheNames));
+        Assert.IsTrue(ArchiveFileTransfer.NamedDirectChild(f.Root, Path.Combine(f.Root, "pROXY mEDIA"), ArchiveFileTransfer.ProxyNames));
+    }
+
+    [TestMethod]
     public async Task MoveRetainsExternalProxyAndOptimizedMedia()
     {
         using var f = new Fixture();

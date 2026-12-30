@@ -45,12 +45,11 @@ internal sealed class MediaInventory
         for (var dir = Directory.GetParent(path); dir != null; dir = dir.Parent) ProjectSnapshot.CheckPath(dir.FullName);
     }
     private static bool Error(Exception e) => e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or OverflowException;
-    private static string Normalize(string name) => name.Replace(" ", "", StringComparison.Ordinal).ToUpperInvariant();
     private static List<string> Named(string root, params string[] names)
     {
         Check(root);
-        var wanted = names.Select(Normalize).ToHashSet();
-        return Directory.EnumerateDirectories(root).Where(p => wanted.Contains(Normalize(Path.GetFileName(p)))).ToList();
+        var wanted = names.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return Directory.EnumerateDirectories(root).Where(p => wanted.Contains(Path.GetFileName(p))).ToList();
     }
     private static bool ExistsDirectory(string path)
     {
@@ -93,16 +92,20 @@ internal sealed class MediaInventory
         for (int i = 1; i <= 3; i++) result.known[i] = true;
         try
         {
-            var proxy = project.OfflineProxyPath is string pp && Path.IsPathFullyQualified(pp) ? new List<string> { pp } : Named(root, "ProxyMedia", "Proxy Media");
-            var caches = project.OfflineCachePath is string cp && Path.IsPathFullyQualified(cp) ? new List<string> { cp } : Named(root, "CacheClip", "CacheClips", "Cache Clip");
-            var optim = Named(root, "OptimizedMedia", "Optimized Media");
+            List<string> Roots(string? configured, string[] names) =>
+                configured is string p && Path.IsPathFullyQualified(p) &&
+                ArchiveFileTransfer.ValidInternalConfiguration(root, Path.GetFullPath(p), names)
+                    ? [p] : Named(root, names);
+            var proxy = Roots(project.OfflineProxyPath, ArchiveFileTransfer.ProxyNames);
+            var caches = Roots(project.OfflineCachePath, ArchiveFileTransfer.CacheNames);
+            var optim = Named(root, ArchiveFileTransfer.OptimizedNames);
             foreach (var p in proxy)
             {
                 if (token.IsCancellationRequested) return result;
                 if (!ExistsDirectory(p)) continue;
                 Check(p);
                 var owned = ProjectChild(p, project);
-                roots.Add((owned ?? p, MediaKind.Proxy));
+                roots.Add((Inside(root, p) ? p : owned ?? p, MediaKind.Proxy));
             }
             foreach (var cache in caches)
             {
@@ -110,7 +113,7 @@ internal sealed class MediaInventory
                 if (!ExistsDirectory(cache)) continue;
                 Check(cache);
                 var owned = ProjectChild(cache, project);
-                roots.Add((owned ?? cache, MediaKind.RenderCache));
+                roots.Add((Inside(root, cache) ? cache : owned ?? cache, MediaKind.RenderCache));
                 optim.AddRange(Named(cache, "OptimizedMedia", "Optimized Media"));
                 if (owned != null) optim.AddRange(Named(owned, "OptimizedMedia", "Optimized Media"));
             }
@@ -118,7 +121,7 @@ internal sealed class MediaInventory
             {
                 Check(p);
                 optimizedDirectories.Add(p);
-                roots.Add((ProjectChild(p, project) ?? p, MediaKind.Optimized));
+                roots.Add((Inside(root, p) ? p : ProjectChild(p, project) ?? p, MediaKind.Optimized));
             }
         }
         catch (Exception e) when (Error(e)) { result.known[1] = result.known[2] = result.known[3] = false; }

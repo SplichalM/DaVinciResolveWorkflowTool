@@ -147,10 +147,9 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, true, token);
             if (!ArchiveExecution.SameState(original!, ArchiveExecution.SourceState(root, token)))
                 return new(publishedFolder, false, "Archive verified; the shared source changed. Originals retained.");
-            var copiedSource = plan.Files.Where(f => ArchiveFileTransfer.Inside(root, f.Source))
-                .Select(f => Path.GetRelativePath(root, f.Source)).ToHashSet(Paths);
             // Unknown, unarchived files are not deleted even if all known projects were selected.
-            retainRoot |= original!.Any(x => !x.Value.Directory && !copiedSource.Contains(x.Key));
+            // Disabled named helper categories in the project root are explicitly excluded.
+            retainRoot |= !plan.CoversSource(original!);
             if (items.Any(i => i.Database != null && ArchiveFileTransfer.Hash(i.Database, token) != i.DatabaseHash))
                 return new(publishedFolder, false, "Archive verified; a Resolve project changed. Originals retained.");
             VerifyPublished(token);

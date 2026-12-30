@@ -114,6 +114,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, true, token);
             if (!SameState(originalState!, SourceState(root, token)))
                 return new(plan.Destination, false, "Archive verified; the original folder changed. Original retained.");
+            if (!plan.CoversSource(originalState!))
+                return new(plan.Destination, false, "Archive verified; unarchived files outside proven excluded helper categories. Original retained.");
             token.ThrowIfCancellationRequested();
             // Remove only the precisely identified Resolve entry after all verification. This releases Resolve's
             // open source handles on Windows; if it fails, do not touch the working folder.

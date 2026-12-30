@@ -15,6 +15,22 @@ internal sealed record ArchivePlan(string Source, string Destination, ArchiveFil
     Dictionary<string, string> Media, Dictionary<string, string> Proxies, long Bytes, string CacheFolder, string ProxyFolder)
 {
     internal Dictionary<string, (string Cache, string Proxy)> WorkingFolders { get; init; } = new(StringComparer.Ordinal);
+    // Only named, project-owned optional directories are eligible for intentionally excluded files.
+    internal Dictionary<string, bool> InternalExclusions { get; init; } = new(ArchiveFileTransfer.Paths);
+    internal bool CoversSource(Dictionary<string, ArchiveExecution.SourceEntry> state)
+    {
+        var copied = Files.Select(f => f.Source).ToHashSet(ArchiveFileTransfer.Paths);
+        foreach (var entry in state.Where(x => !x.Value.Directory))
+        {
+            var path = Path.Combine(Source, entry.Key);
+            if (copied.Contains(path)) continue;
+            // A more specific Optimized Media category overrides its parent CacheClip category.
+            var category = InternalExclusions.Where(x => ArchiveFileTransfer.Inside(x.Key, path))
+                .OrderByDescending(x => x.Key.Length).FirstOrDefault();
+            if (category.Key == null || !category.Value) return false;
+        }
+        return true;
+    }
 }
 
 internal static class ArchiveFileTransfer
@@ -44,14 +60,21 @@ internal static class ArchiveFileTransfer
         return name;
     }
 
-    private static string Normalize(string name) => name.Replace(" ", "", StringComparison.Ordinal).ToUpperInvariant();
+    internal static readonly string[] ProxyNames = ["ProxyMedia", "Proxy Media"];
+    internal static readonly string[] CacheNames = ["CacheClip", "Cache Clip", "CacheClips", "Cache Clips"];
+    internal static readonly string[] OptimizedNames = ["OptimizedMedia", "Optimized Media"];
+    internal static bool NamedDirectChild(string root, string path, string[] names) =>
+        Paths.Equals(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)), Path.TrimEndingDirectorySeparator(root)) &&
+        names.Contains(Path.GetFileName(Path.TrimEndingDirectorySeparator(path)), StringComparer.OrdinalIgnoreCase);
+    internal static bool ValidInternalConfiguration(string root, string path, string[] names) =>
+        !Inside(root, path) || NamedDirectChild(root, path, names);
     private static string ShortHash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
     private static string[] Named(string root, params string[] names)
     {
         if (!Directory.Exists(root)) return [];
         Check(root);
-        var wanted = names.Select(Normalize).ToHashSet();
-        return Directory.GetDirectories(root).Where(p => wanted.Contains(Normalize(Path.GetFileName(p)))).ToArray();
+        var wanted = names.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return Directory.GetDirectories(root).Where(p => wanted.Contains(Path.GetFileName(p))).ToArray();
     }
     private static string? ExistingFolder(string? path)
     {
@@ -114,13 +137,16 @@ internal static class ArchiveFileTransfer
         var members = sharedMembers ?? [project];
         var chosen = selectedMembers ?? [project];
         var chosenIds = chosen.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
-        var optimizedRoots = Named(root, "OptimizedMedia", "Optimized Media").ToList();
+        var optimizedRoots = Named(root, OptimizedNames).ToList();
         var workingFolders = new Dictionary<string, (string Cache, string Proxy)>(StringComparer.Ordinal);
         var categoryTargets = new Dictionary<string, string>(Paths);
 
         string[] Roots(string? configured, params string[] aliases)
         {
             var path = ExistingFolder(configured);
+            // A misconfigured internal path (e.g. Documents, Materials or the project root)
+            // must remain mandatory data, not an optional helper category.
+            if (path != null && !ValidInternalConfiguration(root, path, aliases)) path = null;
             var results = path == null ? Named(root, aliases) : [path];
             if (results.Length > 1) throw new IOException("Multiple working folders match the same media type.");
             return results;
@@ -133,7 +159,7 @@ internal static class ArchiveFileTransfer
         {
             if (!grouped || Inside(root, folder))
             {
-                optional.Add((grouped ? folder : ProjectChild(folder, member), kind, folder));
+                optional.Add((Inside(root, folder) ? folder : ProjectChild(folder, member), kind, folder));
                 return;
             }
             // An external shared cache must not be copied wholesale on an unproven match.
@@ -149,8 +175,8 @@ internal static class ArchiveFileTransfer
             var isChosen = chosenIds.Contains(member.Id);
             bool OutsideUnselected(string? path) => !isChosen && !string.IsNullOrWhiteSpace(path) &&
                 (!Path.IsPathFullyQualified(path) || !Inside(root, path));
-            var proxyRoots = OutsideUnselected(member.OfflineProxyPath) ? [] : Roots(member.OfflineProxyPath, "ProxyMedia", "Proxy Media");
-            var cacheRoots = OutsideUnselected(member.OfflineCachePath) ? [] : Roots(member.OfflineCachePath, "CacheClip", "CacheClips", "Cache Clip");
+            var proxyRoots = OutsideUnselected(member.OfflineProxyPath) ? [] : Roots(member.OfflineProxyPath, ProxyNames);
+            var cacheRoots = OutsideUnselected(member.OfflineCachePath) ? [] : Roots(member.OfflineCachePath, CacheNames);
             var finalProxy = proxyRoots.FirstOrDefault() is string prox ? DestinationFor(prox, "ProxyMedia") : Path.Combine(final, "ProxyMedia");
             var finalCache = cacheRoots.FirstOrDefault() is string cach ? DestinationFor(cach, "CacheClip") : Path.Combine(final, "CacheClip");
             if (isChosen) workingFolders[member.Id] = (finalCache, finalProxy);
@@ -166,8 +192,8 @@ internal static class ArchiveFileTransfer
                 categoryTargets[c] = DestinationFor(c, "CacheClip");
                 AddOptional(c, MediaKind.RenderCache, member);
                 var child = ProjectChild(c, member);
-                var nested = Named(c, "OptimizedMedia", "Optimized Media")
-                    .Concat(Paths.Equals(child, c) ? [] : Named(child, "OptimizedMedia", "Optimized Media"));
+                var nested = Named(c, OptimizedNames)
+                    .Concat(Paths.Equals(child, c) ? [] : Named(child, OptimizedNames));
                 foreach (var o in nested.Distinct(Paths))
                 {
                     optimizedRoots.Add(o);
@@ -264,7 +290,13 @@ internal static class ArchiveFileTransfer
         var capacity = ProjectVolume.Read(archive).Capacity;
         if (!capacity.Ready || bytes > capacity.Free) throw new IOException("Insufficient or unknown destination free space.");
         return new(root, final, sources.Values.OrderBy(x => x.Relative, StringComparer.Ordinal).ToArray(),
-            directories.OrderBy(x => x.Length).ToArray(), media, proxies, bytes, finalCacheFolder, finalProxyFolder) { WorkingFolders = workingFolders };
+            directories.OrderBy(x => x.Length).ToArray(), media, proxies, bytes, finalCacheFolder, finalProxyFolder)
+        {
+            WorkingFolders = workingFolders,
+            InternalExclusions = optional.Where(o => Inside(root, o.CategoryRoot))
+                .GroupBy(o => o.CategoryRoot, Paths).ToDictionary(g => g.Key, g => g.First().Kind switch
+                { MediaKind.Proxy => !options.Proxy, MediaKind.RenderCache => !options.Cache, _ => !options.Optimized }, Paths)
+        };
     }
 
     internal static string Hash(string path, CancellationToken token)

@@ -102,14 +102,16 @@ public sealed class SharedArchiveExecutionTests
     }
 
     [TestMethod]
-    public async Task PartialMoveRetainsEntireWorkingFolder()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task PartialMoveRetainsEntireWorkingFolder(bool includeHelpers)
     {
         using var f = new Fixture();
         var resolve = new FakeResolve(f);
         var before = Directory.GetFiles(f.Root, "*", SearchOption.AllDirectories).ToDictionary(p => p, File.ReadAllText);
         var chosen = f.Projects.Take(2).ToArray();
         var outcome = await new SharedArchiveExecution(resolve).ExecuteAsync(chosen, f.Projects, f.Work, f.Archive, "",
-            new("Group", "Ignored", true, true, true, true), null, default, false);
+            new("Group", "Ignored", includeHelpers, includeHelpers, includeHelpers, true), null, default, false);
         Assert.IsTrue(outcome.SourceRemoved, outcome.Warning);
         CollectionAssert.AreEqual(chosen.Select(p => p.Id).ToArray(), resolve.Removed.ToArray());
         Assert.HasCount(before.Count, Directory.GetFiles(f.Root, "*", SearchOption.AllDirectories));
@@ -131,15 +133,24 @@ public sealed class SharedArchiveExecutionTests
     }
 
     [TestMethod]
-    public async Task FullMoveRetainsRootWhenUnarchivedFilesExist()
+    [DataRow(false, false, false)]
+    [DataRow(false, false, true)]
+    [DataRow(false, true, false)]
+    [DataRow(false, true, true)]
+    [DataRow(true, false, false)]
+    [DataRow(true, false, true)]
+    [DataRow(true, true, false)]
+    public async Task FullMoveAllowsExplicitlyExcludedNamedHelperCategories(bool proxy, bool cache, bool optimized)
     {
         using var f = new Fixture();
         var resolve = new FakeResolve(f);
         var outcome = await new SharedArchiveExecution(resolve).ExecuteAsync(f.Projects, f.Projects, f.Work, f.Archive, "",
-            new("Group", "Ignored", false, false, false, true), null, default, false);
-        Assert.IsTrue(Directory.Exists(f.Root));
-        Assert.IsTrue(File.Exists(f.Optimized));
-        StringAssert.Contains(outcome.Warning!, "unverified files");
+            new("Group", "Ignored", proxy, cache, optimized, true), null, default, false);
+        Assert.IsTrue(outcome.SourceRemoved, outcome.Warning);
+        Assert.IsFalse(Directory.Exists(f.Root));
+        Assert.AreEqual(proxy, File.Exists(Path.Combine(outcome.Folder, "ProxyMedia", Path.GetFileName(f.Proxy))));
+        Assert.AreEqual(cache, File.Exists(Path.Combine(outcome.Folder, "CacheClip", "render.dvcc")));
+        Assert.AreEqual(optimized, File.Exists(Path.Combine(outcome.Folder, "CacheClip", "OptimizedMedia", "optimized.dvcc")));
     }
 
     [TestMethod]
