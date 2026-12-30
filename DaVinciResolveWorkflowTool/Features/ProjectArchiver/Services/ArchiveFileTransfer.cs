@@ -10,22 +10,39 @@ using Project = DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.Proje
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
 internal sealed record ArchiveOptions(string FolderName, string ResolveName, bool Proxy, bool Cache, bool Optimized, bool Move);
-internal sealed record ArchiveFile(string Source, string Relative, long Length, DateTime Written);
+internal sealed record ArchiveFile(string Source, string Relative, long Length, DateTime Written, PhysicalIdentity? Identity = null);
 internal sealed record ArchivePlan(string Source, string Destination, ArchiveFile[] Files, string[] Directories,
     Dictionary<string, string> Media, Dictionary<string, string> Proxies, long Bytes, string CacheFolder, string ProxyFolder)
 {
+    internal Dictionary<string, string> LinkedSources { get; init; } = new(ArchiveFileTransfer.Paths);
+    internal Dictionary<string, string> LinkedArchivePaths { get; init; } = new(ArchiveFileTransfer.Paths);
+    internal Dictionary<string, PhysicalIdentity?> LinkedTargetIdentities { get; init; } = new(ArchiveFileTransfer.Paths);
+    internal PhysicalIdentity? SourceIdentity { get; init; }
+    internal PhysicalIdentity? ArchiveParentIdentity { get; init; }
     internal Dictionary<string, string> Fusion { get; init; } = new(ArchiveFileTransfer.Paths);
     internal Dictionary<string, string> Supplemental { get; init; } = new(ArchiveFileTransfer.Paths);
     internal Dictionary<string, (string Cache, string Proxy, string Optimized)> WorkingFolders { get; init; } = new(StringComparer.Ordinal);
     // Only named, project-owned optional directories are eligible for intentionally excluded files.
     internal Dictionary<string, bool> InternalExclusions { get; init; } = new(ArchiveFileTransfer.Paths);
+    internal void VerifyLinks()
+    {
+        foreach (var link in LinkedSources)
+        {
+            var shortcut = PhysicalPathSafety.ReadFolderShortcut(link.Key);
+            var actual = PhysicalPathSafety.ResolveReference(link.Key, out var linked);
+            if (shortcut != null) { actual = shortcut; linked = true; }
+            if (!linked || !ArchiveFileTransfer.Paths.Equals(actual, link.Value))
+                throw new IOException("Linked project source changed: " + link.Key);
+            PhysicalPathSafety.Require(actual, LinkedTargetIdentities[link.Key]);
+        }
+    }
     internal bool CoversSource(Dictionary<string, ArchiveExecution.SourceEntry> state)
     {
         var copied = Files.Select(f => f.Source).ToHashSet(ArchiveFileTransfer.Paths);
-        foreach (var entry in state.Where(x => !x.Value.Directory))
+        foreach (var entry in state.Where(x => !x.Value.Directory || x.Value.LinkTarget != null))
         {
             var path = Path.Combine(Source, entry.Key);
-            if (copied.Contains(path)) continue;
+            if (entry.Value.LinkTarget != null ? LinkedSources.ContainsKey(path) : copied.Contains(path)) continue;
             // A more specific Optimized Media category overrides its parent CacheClip category.
             var category = InternalExclusions.Where(x => ArchiveFileTransfer.Inside(x.Key, path))
                 .OrderByDescending(x => x.Key.Length).FirstOrDefault();
@@ -74,7 +91,7 @@ internal static class ArchiveFileTransfer
     private static string[] Named(string root, params string[] names)
     {
         if (!Directory.Exists(root)) return [];
-        Check(root);
+        _ = PhysicalPathSafety.ResolveReference(root, out _);
         var wanted = names.ToHashSet(StringComparer.OrdinalIgnoreCase);
         return Directory.GetDirectories(root).Where(p => wanted.Contains(Path.GetFileName(p))).ToArray();
     }
@@ -82,7 +99,7 @@ internal static class ArchiveFileTransfer
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) return null;
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        try { Check(path); }
+        try { _ = PhysicalPathSafety.ResolveReference(path, out _); }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
         if (!Directory.Exists(path)) throw new IOException("Working folder is not a directory.");
@@ -113,10 +130,13 @@ internal static class ArchiveFileTransfer
 
     internal static bool OverlappingWorkingFolder(string root, string? path) =>
         !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path) &&
-        (Inside(root, path) || Inside(path, root));
+        (Inside(root, path) || Inside(path, root) ||
+            (Directory.Exists(root) && Directory.Exists(path) &&
+             (PhysicalPathSafety.PhysicalInside(root, PhysicalPathSafety.ResolveReference(path, out _)) ||
+              PhysicalPathSafety.PhysicalInside(PhysicalPathSafety.ResolveReference(path, out _), root))));
 
     internal static ArchivePlan Build(Project project, string work, string archive, ArchiveOptions options,
-        IEnumerable<string> mediaPaths, IEnumerable<string> proxyPaths, CancellationToken token, Project[]? sharedMembers = null, Project[]? selectedMembers = null, IEnumerable<string>? fusionPaths = null, IEnumerable<string>? supplementalPaths = null)
+        IEnumerable<string> mediaPaths, IEnumerable<string> proxyPaths, CancellationToken token, Project[]? sharedMembers = null, Project[]? selectedMembers = null, IEnumerable<string>? fusionPaths = null, IEnumerable<string>? supplementalPaths = null, string? protectedLibrary = null)
     {
         if (project.IsArchived || project.Roots.Length != 1) throw new IOException("Select a project with one verified working folder.");
         if (!Path.IsPathFullyQualified(work) || !Path.IsPathFullyQualified(archive)) throw new IOException("Set both project folders first.");
@@ -125,13 +145,35 @@ internal static class ArchiveFileTransfer
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.Roots[0]));
         if (!Paths.Equals(Path.GetDirectoryName(root), work) || Inside(root, archive) || Inside(archive, root))
             throw new IOException("Source and archive folders must be separate project locations.");
+        PhysicalPathSafety.RequireMoveSupport(options.Move);
         Check(root); Check(archive);
         if (!Directory.Exists(root) || !Directory.Exists(archive)) throw new IOException("Source or archive folder is missing.");
+        PhysicalPathSafety.Separate(root, archive);
+        var sourceIdentity = PhysicalPathSafety.Identity(root);
+        var archiveIdentity = PhysicalPathSafety.Identity(archive);
         if (ProjectVolume.Read(root).HasNestedMount(root) || ProjectVolume.Read(archive).HasNestedMount(archive))
             throw new IOException("Nested mounted volumes are not supported.");
         var final = Path.Combine(archive, Name(options.FolderName));
         if (Directory.Exists(final) || File.Exists(final)) throw new IOException("The destination already exists. Choose another name.");
         var sources = new Dictionary<string, ArchiveFile>(Paths);
+        var physicalSources = new Dictionary<PhysicalIdentity, ArchiveFile>();
+        var links = new Dictionary<string, string>(Paths);
+        var linkIds = new Dictionary<string, PhysicalIdentity?>(Paths);
+        var linkDestinations = new Dictionary<string, string>(Paths);
+        var folderDestinations = new Dictionary<PhysicalIdentity, string>();
+        var walkedLinks = new HashSet<string>(Paths);
+        var walkedLinkIds = new HashSet<PhysicalIdentity>();
+        void RecordLink(string alias, string actual)
+        {
+            if (protectedLibrary != null && (PhysicalPathSafety.PhysicalInside(protectedLibrary, actual) ||
+                (Directory.Exists(actual) && PhysicalPathSafety.PhysicalInside(actual, protectedLibrary))))
+                throw new IOException("Linked target overlaps Resolve project library: " + alias);
+            var id = PhysicalPathSafety.Identity(actual);
+            if (links.TryGetValue(alias, out var previous) && (!Paths.Equals(previous, actual) || linkIds[alias] != id))
+                throw new IOException("Linked target changed: " + alias);
+            links[alias] = actual;
+            linkIds[alias] = id;
+        }
         var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var media = new Dictionary<string, string>(Paths);
@@ -240,17 +282,30 @@ internal static class ArchiveFileTransfer
         // Cache may contain Optimized Media, but other overlapping categories are ambiguous.
         foreach (var a in optional)
             foreach (var b in optional)
-                if (a.Kind != b.Kind && Inside(a.CategoryRoot, b.CategoryRoot) &&
-                    !(a.Kind == MediaKind.RenderCache && b.Kind == MediaKind.Optimized &&
-                      !Paths.Equals(a.CategoryRoot, b.CategoryRoot)))
-                    throw new IOException("Configured working folders overlap incompatible media categories.");
+                if (a.Kind != b.Kind)
+                {
+                    var first = PhysicalPathSafety.ResolveReference(a.CategoryRoot, out _);
+                    var second = PhysicalPathSafety.ResolveReference(b.CategoryRoot, out _);
+                    if (PhysicalPathSafety.PhysicalInside(first, second) &&
+                        !(a.Kind == MediaKind.RenderCache && b.Kind == MediaKind.Optimized &&
+                          !PhysicalPathSafety.PhysicalInside(second, first)))
+                        throw new IOException("Configured working folders physically overlap incompatible media categories.");
+                }
 
         void Add(string source, string relative)
         {
             token.ThrowIfCancellationRequested();
             source = Path.GetFullPath(source);
             Check(source);
+            PhysicalPathSafety.RequireClassification(root, source);
+            var identity = PhysicalPathSafety.Identity(source);
+            if (options.Move && Inside(root, source)) PhysicalPathSafety.RequireSingleLink(source, identity);
             if (sources.ContainsKey(source)) return;
+            if (identity is { Links: 1 } && physicalSources.TryGetValue(identity, out var existing))
+            {
+                sources.Add(source, existing);
+                return; // same physical object reached through a different DOS path, not two hardlinks
+            }
             if (Path.IsPathRooted(relative) || relative == "." || !Inside(final, Path.GetFullPath(Path.Combine(final, relative))))
                 throw new IOException("Unsafe archive file path.");
             var file = new FileInfo(source);
@@ -260,15 +315,28 @@ internal static class ArchiveFileTransfer
                 StringComparer.OrdinalIgnoreCase.Equals(relative, ".archive-incomplete") ||
                 StringComparer.OrdinalIgnoreCase.Equals(relative, ".archive-checksums.json"))
                 throw new IOException("Archive destination name conflict: " + relative);
-            sources.Add(source, new(source, relative, file.Length, file.LastWriteTimeUtc));
+            var entry = new ArchiveFile(source, relative, file.Length, file.LastWriteTimeUtc, identity);
+            sources.Add(source, entry);
+            if (identity is { Links: 1 }) physicalSources.Add(identity, entry);
         }
 
         string External(string source, string category) => Path.Combine("External Media", category,
             ShortHash(Path.GetDirectoryName(source) ?? source), Path.GetFileName(source));
-        void Walk(string folder, string relative, Func<string, bool> skip)
+        string LinkFolderDestination(string actual)
+        {
+            if (Inside(root, actual)) return Path.GetRelativePath(root, actual);
+            var id = PhysicalPathSafety.Identity(actual);
+            if (id != null && folderDestinations.TryGetValue(id, out var saved)) return saved;
+            string relative = External(actual, "Linked Folders");
+            if (id != null) folderDestinations[id] = relative;
+            return relative;
+        }
+        void Walk(string folder, string relative, Func<string, bool> skip, bool externalLink = false)
         {
             token.ThrowIfCancellationRequested();
             Check(folder);
+            PhysicalPathSafety.RequireClassification(root, folder);
+            var physicalRoot = PhysicalPathSafety.Identity(folder);
             if (ProjectVolume.Read(folder).HasNestedMount(folder)) throw new IOException("Nested mounted volume.");
             var pending = new Stack<(string Path, string Relative)>();
             pending.Push((folder, relative));
@@ -284,11 +352,54 @@ internal static class ArchiveFileTransfer
                 foreach (var child in new DirectoryInfo(dir.Path).EnumerateFileSystemInfos())
                 {
                     token.ThrowIfCancellationRequested();
-                    if ((child.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Linked entry: " + child.FullName);
                     if (skip(child.FullName)) continue;
+                    if ((child.Attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        if (externalLink) throw new IOException("Nested external link requires explicit review: " + child.FullName);
+                        var physical = PhysicalPathSafety.ResolveReference(child.FullName, out var followed);
+                        if (!followed) throw new IOException("Link target could not be verified: " + child.FullName);
+                        if (PhysicalPathSafety.PhysicalInside(archive, physical) ||
+                            (Directory.Exists(physical) && PhysicalPathSafety.PhysicalInside(physical, archive)))
+                            throw new IOException("Linked target overlaps archive storage: " + child.FullName);
+                        if (Directory.Exists(physical) && PhysicalPathSafety.PhysicalInside(physical, root))
+                            throw new IOException("Cyclic/ancestor linked folder: " + child.FullName);
+                        RecordLink(child.FullName, physical);
+                        if (Directory.Exists(physical))
+                        {
+                            var linkedRelative = LinkFolderDestination(physical);
+                            linkDestinations[child.FullName] = linkedRelative;
+                            if (!Inside(root, physical) && walkedLinks.Add(physical) &&
+                                (PhysicalPathSafety.Identity(physical) is not PhysicalIdentity id || walkedLinkIds.Add(id)))
+                                Walk(physical, linkedRelative, _ => false, true);
+                        }
+                        else
+                        {
+                            Add(physical, Inside(root, physical) ? Path.GetRelativePath(root, physical) : External(physical, "Linked Files"));
+                            linkDestinations[child.FullName] = sources[physical].Relative;
+                        }
+                        continue;
+                    }
+                    PhysicalPathSafety.RequireSameVolume(physicalRoot, PhysicalPathSafety.Identity(child.FullName), child.FullName);
                     var target = dir.Relative == "." ? child.Name : Path.Combine(dir.Relative, child.Name);
                     if (child is DirectoryInfo) pending.Push((child.FullName, target));
-                    else Add(child.FullName, target);
+                    else
+                    {
+                        Add(child.FullName, target);
+                        var shortcutTarget = PhysicalPathSafety.ReadFolderShortcut(child.FullName);
+                        if (shortcutTarget != null)
+                        {
+                            if (externalLink || PhysicalPathSafety.PhysicalInside(shortcutTarget, root) ||
+                                PhysicalPathSafety.PhysicalInside(archive, shortcutTarget) ||
+                                PhysicalPathSafety.PhysicalInside(shortcutTarget, archive))
+                                throw new IOException("Nested, cyclic or overlapping folder shortcut: " + child.FullName);
+                            RecordLink(child.FullName, shortcutTarget);
+                            var linkedRelative = LinkFolderDestination(shortcutTarget);
+                            linkDestinations[child.FullName] = linkedRelative;
+                            if (!Inside(root, shortcutTarget) && walkedLinks.Add(shortcutTarget) &&
+                                (PhysicalPathSafety.Identity(shortcutTarget) is not PhysicalIdentity id || walkedLinkIds.Add(id)))
+                                Walk(shortcutTarget, linkedRelative, _ => false, true);
+                        }
+                    }
                 }
             }
         }
@@ -298,14 +409,27 @@ internal static class ArchiveFileTransfer
             if (!(item.Kind switch { MediaKind.Proxy => options.Proxy, MediaKind.RenderCache => options.Cache, _ => options.Optimized })) continue;
             var target = Inside(root, item.Source) ? Path.GetRelativePath(root, item.Source) :
                 Path.GetRelativePath(final, Path.GetFullPath(Path.Combine(categoryTargets[item.CategoryRoot], Path.GetRelativePath(item.CategoryRoot, item.Source))));
-            Walk(item.Source, Path.TrimEndingDirectorySeparator(target), p => item.Kind == MediaKind.RenderCache && optimizedRoots.Any(o => Inside(o, p)));
+            var actual = PhysicalPathSafety.ResolveReference(item.Source, out var followed);
+            if (followed)
+            {
+                if (PhysicalPathSafety.PhysicalInside(actual, root) || PhysicalPathSafety.PhysicalInside(actual, archive) ||
+                    PhysicalPathSafety.PhysicalInside(archive, actual))
+                    throw new IOException("Linked optional folder overlaps protected source/archive: " + item.Source);
+                RecordLink(item.Source, actual);
+                linkDestinations[item.Source] = target;
+            }
+            Walk(actual, Path.TrimEndingDirectorySeparator(target), p => item.Kind == MediaKind.RenderCache &&
+                optimizedRoots.Any(o => Inside(PhysicalPathSafety.ResolveReference(o, out _), p)), followed);
         }
         void AddReferenced(IEnumerable<string> paths, Dictionary<string, string> map, string category)
         {
             foreach (var source in paths.Select(Path.GetFullPath).Distinct(Paths))
             {
-                if (!sources.ContainsKey(source)) Add(source, Inside(root, source) ? Path.GetRelativePath(root, source) : External(source, category));
-                map.Add(source, Path.Combine(final, sources[source].Relative));
+                var physical = PhysicalPathSafety.ResolveReference(source, out var followed);
+                if (followed) RecordLink(source, physical);
+                if (!sources.ContainsKey(physical)) Add(physical, Inside(root, physical) ? Path.GetRelativePath(root, physical) : External(physical, category));
+                if (followed) linkDestinations[source] = sources[physical].Relative;
+                map.Add(source, Path.Combine(final, sources[physical].Relative));
             }
         }
         AddReferenced(mediaPaths, media, "Sources");
@@ -319,12 +443,17 @@ internal static class ArchiveFileTransfer
         foreach (var file in sources.Values)
             for (var parent = Path.GetDirectoryName(file.Relative); !string.IsNullOrEmpty(parent); parent = Path.GetDirectoryName(parent))
                 if (destinations.Contains(parent)) throw new IOException("Archive file/directory conflict.");
-        long bytes = sources.Values.Aggregate(0L, (sum, entry) => checked(sum + entry.Length));
+        long bytes = sources.Values.Distinct().Aggregate(0L, (sum, entry) => checked(sum + entry.Length));
         var capacity = ProjectVolume.Read(archive).Capacity;
         if (!capacity.Ready || bytes > capacity.Free) throw new IOException("Insufficient or unknown destination free space.");
-        return new(root, final, sources.Values.OrderBy(x => x.Relative, StringComparer.Ordinal).ToArray(),
+        return new(root, final, sources.Values.Distinct().OrderBy(x => x.Relative, StringComparer.Ordinal).ToArray(),
             directories.OrderBy(x => x.Length).ToArray(), media, proxies, bytes, finalCacheFolder, finalProxyFolder)
         {
+            LinkedSources = links,
+            LinkedArchivePaths = linkDestinations,
+            LinkedTargetIdentities = linkIds,
+            SourceIdentity = sourceIdentity,
+            ArchiveParentIdentity = archiveIdentity,
             WorkingFolders = workingFolders,
             Fusion = fusion,
             Supplemental = supplemental,
@@ -346,6 +475,7 @@ internal static class ArchiveFileTransfer
     }
     internal static Dictionary<string, string> Copy(ArchivePlan plan, string staging, Action<string>? progress, CancellationToken token)
     {
+        plan.VerifyLinks();
         var hashes = new Dictionary<string, string>(Paths);
         foreach (var path in plan.Directories) Directory.CreateDirectory(Path.Combine(staging, path));
         long done = 0;
@@ -354,12 +484,17 @@ internal static class ArchiveFileTransfer
         {
             token.ThrowIfCancellationRequested();
             Check(file.Source);
+            PhysicalPathSafety.Require(file.Source, file.Identity);
+            PhysicalPathSafety.Require(plan.Source, plan.SourceIdentity);
+            PhysicalPathSafety.Require(Path.GetDirectoryName(plan.Destination)!, plan.ArchiveParentIdentity);
             var target = Path.Combine(staging, file.Relative);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             using (var input = File.Open(file.Source, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var output = File.Open(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             {
+                if (file.Identity != null && PhysicalPathSafety.FromHandle(input.SafeFileHandle, file.Source) != file.Identity)
+                    throw new IOException("Physical source changed while opening: " + file.Source);
                 var info = new FileInfo(file.Source);
                 if (info.Length != file.Length || info.LastWriteTimeUtc != file.Written) throw new IOException("Source changed during archive.");
                 var buffer = new byte[1024 * 1024];
@@ -372,6 +507,7 @@ internal static class ArchiveFileTransfer
                     if (percent != lastPercent) { lastPercent = percent; progress?.Invoke($"Copying — {percent}%"); }
                 }
                 output.Flush(true);
+                PhysicalPathSafety.Require(file.Source, file.Identity);
                 if (input.Length != file.Length || output.Length != file.Length ||
                     File.GetLastWriteTimeUtc(file.Source) != file.Written) throw new IOException("Source changed during archive.");
                 hashes.Add(file.Source, Convert.ToHexString(hash.GetHashAndReset()));
@@ -379,11 +515,13 @@ internal static class ArchiveFileTransfer
             File.SetLastWriteTimeUtc(target, file.Written);
             // Report at most once per percentage point, including large source files.
         }
+        plan.VerifyLinks();
         return hashes;
     }
 
     internal static void Verify(ArchivePlan plan, string root, Dictionary<string, string> hashes, bool verifySource, CancellationToken token)
     {
+        plan.VerifyLinks();
         var issues = new List<string>();
         foreach (var directory in plan.Directories)
             if (!Directory.Exists(Path.Combine(root, directory))) issues.Add("Missing directory: " + directory);

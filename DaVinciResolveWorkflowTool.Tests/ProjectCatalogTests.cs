@@ -89,6 +89,8 @@ public sealed class ProjectCatalogTests
         var first = Fixture("First", Clip, common);
         Pool(first, Clip, common);
         var other = Path.Combine(Work, "Other", "b.mov");
+        foreach (var path in new[] { Clip, common, other })
+        { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, "synthetic"); }
         var second = Fixture("Second", other, common);
         Execute(second, "UPDATE SM_Project SET SM_Project_id='p2'");
         Pool(second, other, common);

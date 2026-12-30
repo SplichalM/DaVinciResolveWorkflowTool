@@ -28,7 +28,8 @@ public sealed class ArchiveExecutionTests
         }
         public ProjectArchiverDataModel Project => new("Original project", "ID", [Root], 2, 1, 1, null)
         { MediaPoolPaths = [Media, External], MediaPoolComplete = true };
-        public void Dispose() => temp.Delete(true);
+        public bool RetainFixture;
+        public void Dispose() { if (!RetainFixture) temp.Delete(true); }
         public static void Put(string path, string value)
         { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, value); }
     }
@@ -41,12 +42,13 @@ public sealed class ArchiveExecutionTests
         public string? ExportedName;
         public string? CleanupWarning;
         public Dictionary<string, string>? Linked;
+        public string[] ExtraMedia = [];
         public ResolveWorkingPaths? WorkingPaths;
         public ResolveFusionBinding[]? FusionBindings;
         public string[]? DependencyWarnings, SupplementalFiles;
         public Dictionary<string, string>? LinkedFusion;
         public Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
-        { Drp(snapshot); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy], WorkingPaths: WorkingPaths, FusionBindings: FusionBindings, DependencyWarnings: DependencyWarnings, SupplementalFiles: SupplementalFiles)); }
+        { Drp(snapshot); return Task.FromResult(new ResolveSnapshot([f.Media, f.External, ..ExtraMedia], [f.Proxy], WorkingPaths: WorkingPaths, FusionBindings: FusionBindings, DependencyWarnings: DependencyWarnings, SupplementalFiles: SupplementalFiles)); }
         public Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
             string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
             bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, CancellationToken token)
@@ -79,6 +81,183 @@ public sealed class ArchiveExecutionTests
             using var entry = new StreamWriter(zip.CreateEntry("project.xml").Open());
             entry.Write("<SM_Project><ProjectName>Test</ProjectName></SM_Project>");
         }
+    }
+
+    internal static void CreateJunction(string link, string target)
+    {
+        if (!OperatingSystem.IsWindows()) { Directory.CreateSymbolicLink(link, target); return; }
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe")
+        {
+            Arguments = string.Concat("/d /c mklink /J ", (char)34, link, (char)34, " ", (char)34, target, (char)34),
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        })!;
+        process.WaitForExit();
+        Assert.AreEqual(0, process.ExitCode, process.StandardError.ReadToEnd());
+    }
+
+    [TestMethod]
+    public async Task LinkedFolderCopiesVerifiedTargetOnceAndCountsContentsOnce()
+    {
+        using var f = new Fixture { RetainFixture = true };
+        var target = Path.GetDirectoryName(f.External)!;
+        var extra = Path.Combine(target, "unused.txt");
+        Fixture.Put(extra, "additional external bytes");
+        var before = ProjectArchiverService.Measure(f.Root);
+        long targetSize = Directory.GetFiles(target).Sum(p => new FileInfo(p).Length);
+        string first = Path.Combine(f.Root, "External1"), second = Path.Combine(f.Root, "External2");
+        CreateJunction(first, target);
+        CreateJunction(second, target);
+        var measured = ProjectArchiverService.MeasureFolder(f.Root);
+        Assert.AreEqual(before!.Value + targetSize, measured.Bytes);
+        Assert.AreEqual(before.Value, measured.OwnedBytes);
+        var firstPath = Path.Combine(first, Path.GetFileName(f.External));
+        var secondPath = Path.Combine(second, Path.GetFileName(f.External));
+        var external = MediaPoolPaths.MeasureExternal(f.Root, [firstPath, secondPath, f.External], true, default, measured.ActualFiles);
+        Assert.AreEqual(0L, external.Bytes);
+        Assert.IsTrue(external.Complete);
+        var resolve = new FakeResolve(f) { ExtraMedia = [firstPath, secondPath] };
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, OperatingSystem.IsWindows()), null, default, false);
+        Assert.AreEqual(OperatingSystem.IsWindows(), resolve.Removed);
+        Assert.AreEqual(OperatingSystem.IsWindows(), result.SourceRemoved, result.Warning);
+        Assert.AreEqual(!OperatingSystem.IsWindows(), Directory.Exists(f.Root));
+        Assert.IsTrue(File.Exists(extra));
+        Assert.IsTrue(File.Exists(f.External));
+        Assert.AreEqual(resolve.Linked![firstPath], resolve.Linked[secondPath]);
+        Assert.AreEqual(resolve.Linked[f.External], resolve.Linked[firstPath]);
+        Assert.HasCount(1, Directory.GetFiles(result.Folder, "unused.txt", SearchOption.AllDirectories));
+        StringAssert.Contains(resolve.Linked[firstPath], Path.Combine("External Media", "Linked Folders"));
+    }
+
+    [TestMethod]
+    public async Task LocalWindowsFolderShortcutCopiesTargetButDoesNotFollowExecutable()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var target = Path.GetDirectoryName(f.External)!;
+        var extra = Path.Combine(target, "shortcut-data.txt"); Fixture.Put(extra, "test bytes");
+        var path = Path.Combine(f.Root, "External folder.lnk");
+        var before = ProjectArchiverService.Measure(f.Root);
+        object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
+        object link = ((dynamic)shell).CreateShortcut(path);
+        try { ((dynamic)link).TargetPath = target; ((dynamic)link).Save(); }
+        finally { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(link); System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell); }
+        var measured = ProjectArchiverService.MeasureFolder(f.Root);
+        Assert.AreEqual(before!.Value + new FileInfo(path).Length + new FileInfo(f.External).Length + new FileInfo(extra).Length, measured.Bytes);
+        var resolve = new FakeResolve(f);
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, true), null, default, false);
+        Assert.IsTrue(result.SourceRemoved, result.Warning);
+        Assert.IsTrue(File.Exists(extra));
+        Assert.IsTrue(File.Exists(Path.Combine(result.Folder, "External folder.lnk")));
+        Assert.HasCount(1, Directory.GetFiles(result.Folder, "shortcut-data.txt", SearchOption.AllDirectories));
+        var archivedMeasurement = ProjectArchiverService.MeasureFolder(result.Folder, includeLinks: false);
+        Assert.AreEqual(Directory.GetFiles(result.Folder, "*", SearchOption.AllDirectories).Sum(p => new FileInfo(p).Length), archivedMeasurement.Bytes);
+        using var manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(result.Folder, ArchiveExecution.Manifest)));
+        Assert.IsTrue(manifest.RootElement.GetProperty("LinkedArchivePaths").TryGetProperty(path, out _));
+    }
+
+    [TestMethod]
+    public void ExtendedDosPathCannotHidePhysicalFolderOverlap()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var alternate = @"\\?\\" + f.Root;
+        Assert.AreEqual(PhysicalPathSafety.Read(f.Root).Identity, PhysicalPathSafety.Read(alternate).Identity);
+        Assert.ThrowsExactly<IOException>(() => PhysicalPathSafety.Separate(f.Root, alternate));
+    }
+
+    [TestMethod]
+    public void VerifiedJunctionHandleRemovesOnlyTheSyntheticLink()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture { RetainFixture = true };
+        var target = Path.GetDirectoryName(f.External)!;
+        var link = Path.Combine(f.Root, "External");
+        CreateJunction(link, target);
+        var id = PhysicalPathSafety.LinkIdentity(link);
+        var rawTarget = PhysicalPathSafety.RawLinkTarget(link);
+        PhysicalPathSafety.DeleteLink(link, id, rawTarget);
+        Assert.IsFalse(Directory.Exists(link));
+        Assert.IsTrue(Directory.Exists(target));
+        Assert.AreEqual("external", File.ReadAllText(f.External));
+    }
+
+    [TestMethod]
+    public async Task ChangedJunctionTargetPreventsPublicationAndMove()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture { RetainFixture = true };
+        var firstTarget = Path.GetDirectoryName(f.External)!;
+        var secondTarget = Path.Combine(Path.GetDirectoryName(firstTarget)!, "second-external");
+        Fixture.Put(Path.Combine(secondTarget, "other.mov"), "second");
+        var link = Path.Combine(f.Root, "External");
+        CreateJunction(link, firstTarget);
+        var originalLink = PhysicalPathSafety.LinkIdentity(link);
+        var rawTarget = PhysicalPathSafety.RawLinkTarget(link);
+        var resolve = new FakeResolve(f);
+        void Change(string phase)
+        {
+            if (phase != "Checking final archive manifest") return;
+            PhysicalPathSafety.DeleteLink(link, originalLink, rawTarget);
+            CreateJunction(link, secondTarget);
+        }
+        var error = await Assert.ThrowsExactlyAsync<IOException>(() => new ArchiveExecution(resolve).ExecuteAsync(f.Project,
+            f.Work, f.Archive, "", new("Moved", "Original", false, false, false, true), Change, default, false));
+        StringAssert.Contains(error.Message, "Linked project source changed");
+        Assert.IsFalse(resolve.Removed);
+        Assert.IsTrue(File.Exists(f.External));
+        Assert.IsTrue(File.Exists(Path.Combine(secondTarget, "other.mov")));
+        Assert.IsTrue(File.Exists(Path.Combine(f.Archive, "Moved", ArchiveExecution.IncompleteMarker)));
+    }
+
+    [TestMethod]
+    public async Task AncestorJunctionNeverExpandsOrDeletesOutsideProject()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture { RetainFixture = true };
+        var link = Path.Combine(f.Root, "Ancestor");
+        CreateJunction(link, f.Work);
+        Assert.IsNull(ProjectArchiverService.Measure(f.Root));
+        var resolve = new FakeResolve(f);
+        var error = await Assert.ThrowsExactlyAsync<IOException>(() => new ArchiveExecution(resolve).ExecuteAsync(f.Project,
+            f.Work, f.Archive, "", new("Moved", "Original", false, false, false, true), null, default, false));
+        StringAssert.Contains(error.Message, "Cyclic/ancestor");
+        Assert.IsFalse(resolve.Removed);
+        Assert.IsTrue(File.Exists(f.Media));
+    }
+
+    [TestMethod]
+    public void SameBytesAndTimestampDoNotAuthorizeReplacementIdentity()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var original = PhysicalPathSafety.Identity(f.Media);
+        var timestamp = File.GetLastWriteTimeUtc(f.Media);
+        File.Move(f.Media, f.Media + ".retained");
+        File.WriteAllText(f.Media, "main");
+        File.SetLastWriteTimeUtc(f.Media, timestamp);
+        Assert.ThrowsExactly<IOException>(() => PhysicalPathSafety.Require(f.Media, original));
+        Assert.IsTrue(File.Exists(f.Media + ".retained"));
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateHardLinkW(string file, string existing, IntPtr reserved);
+
+    [TestMethod]
+    public async Task HardLinkToExternalFileBlocksMoveWithoutTouchingExternal()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var alias = Path.Combine(f.Root, "linked.mov");
+        Assert.IsTrue(CreateHardLinkW(alias, f.External, IntPtr.Zero));
+        var resolve = new FakeResolve(f);
+        var error = await Assert.ThrowsExactlyAsync<IOException>(() => new ArchiveExecution(resolve).ExecuteAsync(f.Project,
+            f.Work, f.Archive, "", new("Moved", "Original", false, false, false, true), null, default, false));
+        StringAssert.Contains(error.Message, "Hard-linked");
+        Assert.IsFalse(resolve.Removed);
+        Assert.AreEqual("external", File.ReadAllText(f.External));
+        Assert.IsTrue(File.Exists(alias));
     }
 
     [TestMethod]

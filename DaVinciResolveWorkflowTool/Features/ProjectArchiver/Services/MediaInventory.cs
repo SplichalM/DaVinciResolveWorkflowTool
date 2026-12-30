@@ -39,11 +39,7 @@ internal sealed class MediaInventory
         var relative = Path.GetRelativePath(root, path);
         return !Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
-    private static void Check(string path)
-    {
-        ProjectSnapshot.CheckPath(path);
-        for (var dir = Directory.GetParent(path); dir != null; dir = dir.Parent) ProjectSnapshot.CheckPath(dir.FullName);
-    }
+    private static void Check(string path) => _ = PhysicalPathSafety.ResolveReference(path, out _);
     private static bool Error(Exception e) => e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or OverflowException;
     private static List<string> Named(string root, params string[] names)
     {
@@ -67,18 +63,7 @@ internal sealed class MediaInventory
     }
     private static IEnumerable<string> Walk(string root, CancellationToken token)
     {
-        if (token.IsCancellationRequested) yield break;
-        Check(root);
-        if (ProjectVolume.Read(root).HasNestedMount(root)) throw new IOException("Nested mount");
-        var pending = new Stack<string>(); pending.Push(root);
-        while (pending.TryPop(out var dir))
-            foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
-            {
-                if (token.IsCancellationRequested) yield break;
-                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Reparse point");
-                if (entry is DirectoryInfo) pending.Push(entry.FullName);
-                else yield return entry.FullName;
-            }
+        foreach (var entry in PhysicalPathSafety.EnumerateTree(root, token)) yield return entry.Logical;
     }
     internal static MediaInventory Read(Project project, Project[] catalog, CancellationToken token)
     {
@@ -140,7 +125,10 @@ internal sealed class MediaInventory
                     var full = Path.GetFullPath(path);
                     var kind = Classify(full);
                     if (kind != MediaKind.Mandatory && !required.Contains(full))
-                        files[full] = new(new FileInfo(full).Length, kind, Inside(root, full));
+                        {
+                        var actual = PhysicalPathSafety.ResolveReference(full, out _);
+                        files[actual] = new(new FileInfo(actual).Length, kind, Inside(root, full));
+                    }
                 }
             }
             catch (Exception e) when (Error(e))

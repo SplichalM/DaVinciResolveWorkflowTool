@@ -73,6 +73,24 @@ public sealed class SharedArchiveExecutionTests
     }
 
     [TestMethod]
+    public async Task SharedMoveDeletesOnlyLocalJunctionAndKeepsExternalFolder()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var target = Path.GetDirectoryName(f.External)!;
+        var link = Path.Combine(f.Root, "External");
+        ArchiveExecutionTests.CreateJunction(link, target);
+        var resolve = new FakeResolve(f);
+        var outcome = await new SharedArchiveExecution(resolve).ExecuteAsync(f.Projects, f.Projects, f.Work, f.Archive, "",
+            new("Group", "Ignored", false, false, false, true), null, default, false);
+        Assert.IsTrue(outcome.SourceRemoved, outcome.Warning);
+        Assert.IsFalse(Directory.Exists(f.Root));
+        Assert.IsTrue(File.Exists(f.External));
+        Assert.AreEqual("media.mov", File.ReadAllText(f.External));
+        Assert.HasCount(1, Directory.GetFiles(outcome.Folder, "media.mov", SearchOption.AllDirectories));
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task SharedPublicationGateChecksEveryDrpAndManifest(bool move)

@@ -109,29 +109,26 @@ public sealed class ProjectArchiverService
         return folder;
     }
 
-    public static long? Measure(string root, CancellationToken token = default)
+    internal sealed record FolderMeasurement(long? Bytes, long? OwnedBytes, IReadOnlySet<string>? ActualFiles, PhysicalPath[]? Scopes = null);
+    public static long? Measure(string root, CancellationToken token = default) => MeasureFolder(root, token).Bytes;
+
+    internal static FolderMeasurement MeasureFolder(string root, CancellationToken token = default, bool includeLinks = true)
     {
         try
         {
-            if (token.IsCancellationRequested) return null;
-            ProjectSnapshot.CheckPath(Directory.GetParent(root)!.FullName);
-            long bytes = 0;
-            var pending = new Stack<string>();
-            pending.Push(root);
-            while (pending.TryPop(out var folder))
+            if (token.IsCancellationRequested) return new(null, null, null);
+            long bytes = 0, ownedBytes = 0;
+            var files = new HashSet<string>(ArchiveFileTransfer.Paths);
+            var scopes = new List<PhysicalPath>();
+            foreach (var (actual, _, length) in PhysicalPathSafety.EnumerateTree(root, token, scopes.Add, includeLinks))
             {
-                ProjectSnapshot.CheckPath(folder);
-                foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos())
-                {
-                    if (token.IsCancellationRequested) return null;
-                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) return null;
-                    if (entry is DirectoryInfo) pending.Push(entry.FullName);
-                    else bytes = checked(bytes + ((FileInfo)entry).Length);
-                }
+                if (!files.Add(actual)) continue;
+                bytes = checked(bytes + length);
+                if (ArchiveFileTransfer.Inside(root, actual)) ownedBytes = checked(ownedBytes + length);
             }
-            return bytes;
+            return new(bytes, ownedBytes, files, scopes.Distinct().ToArray());
         }
-        catch (Exception e) when (IsFileError(e) || e is OverflowException) { return null; }
+        catch (Exception e) when (IsFileError(e) || e is OverflowException) { return new(null, null, null); }
     }
 
     private static (Project? Project, bool Incomplete) Load(

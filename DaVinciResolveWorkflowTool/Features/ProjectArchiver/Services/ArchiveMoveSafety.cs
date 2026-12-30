@@ -14,7 +14,7 @@ namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 // Other platforms may not enforce sharing against unrelated native processes.
 internal sealed class MoveReadLease : IDisposable
 {
-    private readonly Dictionary<string, (FileStream Stream, string Hash, long Length, DateTime Write)> files = new(ArchiveFileTransfer.Paths);
+    private readonly Dictionary<string, (FileStream Stream, string Hash, long Length, DateTime Write, PhysicalIdentity? Identity)> files = new(ArchiveFileTransfer.Paths);
     private MoveReadLease() { }
     private static string Digest(Stream stream, CancellationToken token)
     {
@@ -26,7 +26,7 @@ internal sealed class MoveReadLease : IDisposable
         return Convert.ToHexString(sha.GetHashAndReset());
     }
     internal static MoveReadLease Acquire(IEnumerable<KeyValuePair<string, string>> expected, CancellationToken token,
-        IReadOnlyDictionary<string, long>? expectedLengths = null)
+        IReadOnlyDictionary<string, long>? expectedLengths = null, IReadOnlyDictionary<string, PhysicalIdentity?>? expectedIdentities = null)
     {
         var result = new MoveReadLease();
         var issues = new List<string>();
@@ -41,6 +41,11 @@ internal sealed class MoveReadLease : IDisposable
                     var stream = File.Open(file.Key, FileMode.Open, FileAccess.Read, FileShare.Read);
                     try
                     {
+                        var identity = PhysicalPathSafety.Identity(file.Key);
+                        if (expectedIdentities != null && expectedIdentities.TryGetValue(file.Key, out var originalIdentity) && originalIdentity != identity)
+                            throw new IOException("Physical file identity changed since source snapshot: " + file.Key);
+                        if (identity != null && PhysicalPathSafety.FromHandle(stream.SafeFileHandle, file.Key) != identity)
+                            throw new IOException("Physical file changed while opening: " + file.Key);
                         var before = File.GetLastWriteTimeUtc(file.Key);
                         var length = stream.Length;
                         var actual = Digest(stream, token);
@@ -48,7 +53,7 @@ internal sealed class MoveReadLease : IDisposable
                             File.GetLastWriteTimeUtc(file.Key) != before ||
                             (expectedLengths != null && (!expectedLengths.TryGetValue(file.Key, out var savedLength) || savedLength != length)))
                             throw new IOException($"Expected: {(expectedLengths != null && expectedLengths.TryGetValue(file.Key, out var bytes) ? bytes.ToString() : "unknown")} bytes, SHA-256 {file.Value}\nActual: {length} bytes, SHA-256 {actual}");
-                        result.files.Add(file.Key, (stream, file.Value, length, before));
+                        result.files.Add(file.Key, (stream, file.Value, length, before, identity));
                     }
                     catch { stream.Dispose(); throw; }
                 }
@@ -66,6 +71,7 @@ internal sealed class MoveReadLease : IDisposable
         {
             token.ThrowIfCancellationRequested();
             ArchiveFileTransfer.Check(path);
+            PhysicalPathSafety.Require(path, file.Identity);
             var info = new FileInfo(path);
             if (!info.Exists || info.Length != file.Length || info.LastWriteTimeUtc != file.Write ||
                 (!OperatingSystem.IsWindows() && Digest(file.Stream, token) != file.Hash))
@@ -86,7 +92,7 @@ internal static class ArchiveMoveSafety
     {
         var copied = plan.Files.Select(f => f.Source).ToHashSet(Paths);
         var excluded = new Dictionary<string, string>(Paths);
-        foreach (var entry in initial.Where(e => !e.Value.Directory))
+        foreach (var entry in initial.Where(e => !e.Value.Directory && e.Value.LinkTarget == null))
         {
             var path = Path.Combine(plan.Source, entry.Key);
             if (!copied.Contains(path)) excluded[path] = ArchiveFileTransfer.Hash(path, token);
@@ -102,7 +108,7 @@ internal static class ArchiveMoveSafety
     }
     internal static void RequireState(string root, Dictionary<string, ArchiveExecution.SourceEntry> original, CancellationToken token)
     {
-        if (!ArchiveExecution.SameState(original, ArchiveExecution.SourceState(root, token)))
+        if (!ArchiveExecution.SameState(original, ArchiveExecution.SourceState(root, token, allowLinks: original.Values.Any(x => x.LinkTarget != null))))
             throw new IOException("Original working folder changed; source retained.");
     }
     internal static Dictionary<string, ArchiveExecution.SourceEntry> PublishedState(string root, Dictionary<string, string> expectedHashes,
@@ -195,10 +201,12 @@ internal static class ArchiveMoveSafety
             throw new IOException("The Resolve project changed after its export. Original retained.");
     }
     internal static void DeleteQuarantine(string root, string quarantine, Dictionary<string, ArchiveExecution.SourceEntry> initial,
-        Dictionary<string, string> sourceHashes, Action verifyArchive, CancellationToken token)
+        Dictionary<string, string> sourceHashes, PhysicalIdentity? rootIdentity, Action verifyArchive, CancellationToken token)
     {
+        PhysicalPathSafety.RequireMoveSupport(true);
+        PhysicalPathSafety.Require(quarantine, rootIdentity);
         RequireState(quarantine, initial, token);
-        foreach (var entry in initial.Where(e => !e.Value.Directory))
+        foreach (var entry in initial.Where(e => !e.Value.Directory && e.Value.LinkTarget == null))
         {
             var original = Path.Combine(root, entry.Key);
             var moved = Path.Combine(quarantine, entry.Key);
@@ -207,7 +215,15 @@ internal static class ArchiveMoveSafety
         }
         verifyArchive();
         RequireState(quarantine, initial, token);
-        foreach (var entry in initial.Where(e => !e.Value.Directory))
+        // Link handles explicitly use OPEN_REPARSE_POINT: deleting them never follows the target.
+        foreach (var entry in initial.Where(e => e.Value.LinkTarget != null))
+        {
+            token.ThrowIfCancellationRequested();
+            PhysicalPathSafety.Require(quarantine, rootIdentity);
+            var path = Path.Combine(quarantine, entry.Key);
+            PhysicalPathSafety.DeleteLink(path, entry.Value.Identity ?? throw new IOException("Unverified physical link identity"), entry.Value.LinkTarget!);
+        }
+        foreach (var entry in initial.Where(e => !e.Value.Directory && e.Value.LinkTarget == null))
         {
             token.ThrowIfCancellationRequested();
             var path = Path.Combine(quarantine, entry.Key);
@@ -216,15 +232,17 @@ internal static class ArchiveMoveSafety
             if (info.Length != entry.Value.Length || info.LastWriteTimeUtc != entry.Value.Written ||
                 ArchiveFileTransfer.Hash(path, token) != sourceHashes[Path.Combine(root, entry.Key)])
                 throw new IOException("Source changed during cleanup: " + quarantine);
-            File.Delete(path);
+            PhysicalPathSafety.Require(quarantine, rootIdentity);
+            PhysicalPathSafety.DeleteFile(path, entry.Value.Identity ?? throw new IOException("Unverified physical source identity"), sourceHashes[Path.Combine(root, entry.Key)], token);
         }
-        foreach (var entry in initial.Where(e => e.Value.Directory).OrderByDescending(e => e.Key.Length))
+        foreach (var entry in initial.Where(e => e.Value.Directory && e.Value.LinkTarget == null).OrderByDescending(e => e.Key.Length))
         {
             var path = Path.Combine(quarantine, entry.Key);
             ArchiveFileTransfer.Check(path);
-            Directory.Delete(path, false);
+            PhysicalPathSafety.Require(quarantine, rootIdentity);
+            PhysicalPathSafety.DeleteDirectory(path, entry.Value.Identity ?? throw new IOException("Unverified physical directory identity"));
         }
-        Directory.Delete(quarantine, false);
+        PhysicalPathSafety.DeleteDirectory(quarantine, rootIdentity ?? throw new IOException("Unverified physical source root"));
     }
 }
 

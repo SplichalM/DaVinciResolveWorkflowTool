@@ -565,20 +565,26 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             long sum = 0;
             foreach (var group in ProjectArchiverService.SizeGroups(result.Projects))
             {
-                var bytes = await Task.Run(() => volume.HasNestedMount(group.Key)
-                    ? null : (measure ?? ProjectArchiverService.Measure)(group.Key, token));
+                var measured = await Task.Run(() =>
+                {
+                    if (volume.HasNestedMount(group.Key)) return new ProjectArchiverService.FolderMeasurement(null, null, null);
+                    if (measure == null) return ProjectArchiverService.MeasureFolder(group.Key, token, includeLinks: !archiveMode);
+                    var custom = measure(group.Key, token);
+                    return new ProjectArchiverService.FolderMeasurement(custom, custom, null);
+                });
+                var bytes = measured.Bytes;
                 if (token.IsCancellationRequested) return;
                 foreach (var project in group)
                 {
                     project.SetSize(bytes);
                     if (!project.IsArchived)
                     {
-                        var external = await Task.Run(() => MediaPoolPaths.MeasureExternal(group.Key, project.AllMediaPaths, project.MediaPoolComplete, token));
+                        var external = await Task.Run(() => MediaPoolPaths.MeasureExternal(group.Key, project.AllMediaPaths, project.MediaPoolComplete, token, measured.ActualFiles, measured.Scopes));
                         if (token.IsCancellationRequested) return;
                         project.SetExternalSize(external.Bytes, external.Complete);
                     }
                 }
-                if (bytes is long size && size <= long.MaxValue - sum) sum += size;
+                if (measured.OwnedBytes is long size && size <= long.MaxValue - sum) sum += size;
                 else incomplete = true;
                 Capacity = volume.Capacity with { Projects = sum, Incomplete = incomplete };
             }

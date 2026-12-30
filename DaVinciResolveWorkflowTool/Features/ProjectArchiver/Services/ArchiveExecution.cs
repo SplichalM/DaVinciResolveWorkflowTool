@@ -34,6 +34,11 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         if (checkLibrary && options.Move) CheckShared(project, work, library, token);
         Dictionary<string, SourceEntry>? originalState = null;
         var archiveRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(archive));
+        PhysicalPathSafety.RequireMoveSupport(options.Move);
+        PhysicalPathSafety.Separate(root, archiveRoot);
+        if (checkLibrary) { PhysicalPathSafety.Separate(root, library); PhysicalPathSafety.Separate(archiveRoot, library); }
+        var originalRootIdentity = PhysicalPathSafety.Identity(root);
+        var originalArchiveRootIdentity = PhysicalPathSafety.Identity(archiveRoot);
         var scratch = Directory.CreateTempSubdirectory("resolve-archive-");
         string snapshot = Path.Combine(scratch.FullName, "source.drp");
         string? staging = null;
@@ -47,15 +52,17 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             var live = await resolve.SnapshotAsync(project.Name, project.Id, snapshot, token);
             ValidateDrp(snapshot);
             token.ThrowIfCancellationRequested();
-            if (options.Move) originalState = SourceState(root, token);
+            if (options.Move) originalState = SourceState(root, token, allowLinks: true);
             string? database = checkLibrary ? Path.Combine(project.ProjectFileFolder, "Project.db") : null;
             var dbHash = options.Move && database != null ? ArchiveFileTransfer.Hash(database, token) : null;
             // Resolve's live Media Pool is authoritative; also retain the independently discovered source dependencies.
             var mandatory = live.Media.Concat(project.AllMediaPaths).Distinct(Paths).ToArray();
             progress?.Invoke("Building file list");
             var executionProject = live.ApplyWorkingPaths(project, options.Proxy, checkLibrary);
+            PhysicalPathSafety.Require(root, originalRootIdentity);
+            PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
             var plan = ArchiveFileTransfer.Build(executionProject, work, archive, options, mandatory, live.Proxies, token,
-                fusionPaths: live.FusionBindings?.Select(b => b.Source), supplementalPaths: live.SupplementalFiles);
+                fusionPaths: live.FusionBindings?.Select(b => b.Source), supplementalPaths: live.SupplementalFiles, protectedLibrary: checkLibrary ? library : null);
             var excludedHashes = options.Move ? ArchiveMoveSafety.HashExcluded(plan, originalState!, token) : null;
             var free = ProjectVolume.Read(archiveRoot).Capacity;
             if (!free.Ready || checked(plan.Bytes + new FileInfo(snapshot).Length + 16 * 1024 * 1024) > free.Free)
@@ -68,7 +75,11 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             ArchiveFileTransfer.Verify(plan, staging, hashes, false, token);
             token.ThrowIfCancellationRequested();
             // The final pathname must already exist when Resolve relinks the media.
+            PhysicalPathSafety.Require(root, originalRootIdentity);
+            PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
+            var stagingIdentity = PhysicalPathSafety.Identity(staging);
             Directory.Move(staging, plan.Destination);
+            PhysicalPathSafety.Require(plan.Destination, stagingIdentity);
             staging = plan.Destination;
             var drp = Path.Combine(plan.Destination, "project.drp");
             for (int suffix = 1; File.Exists(drp) || Directory.Exists(drp); suffix++)
@@ -92,6 +103,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             {
                 Version = 1, HasUnverifiedDependencies = live.DependencyWarnings is { Length: > 0 }, SourceProjectId = project.Id, ProjectName = options.ResolveName, ProjectFile = Path.GetFileName(drp),
                 DependencyWarnings = live.DependencyWarnings ?? [],
+                LinkedSources = plan.LinkedSources,
+                LinkedArchivePaths = plan.LinkedArchivePaths,
                 FusionFiles = plan.Fusion.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 SupplementalFiles = plan.Supplemental.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 Directories = manifestState.Where(x => x.Value.Directory).Select(x => x.Key).ToArray(),
@@ -116,6 +129,9 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             archiveHashes.Add(manifestPath, manifestReceipt.Hash);
             archiveLengths.Add(manifestPath, manifestReceipt.Length);
             progress?.Invoke("Checking final archive manifest");
+            plan.VerifyLinks();
+            PhysicalPathSafety.Require(plan.Destination, stagingIdentity);
+            PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
             using var archiveLease = ArchiveMoveSafety.Publish(plan.Destination, archiveHashes, archiveLengths,
                 manifest.Directories, token, out var finalState);
             published = true;
@@ -136,11 +152,16 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             if (!plan.CoversSource(originalState!))
                 return new(plan.Destination, false, "Archive verified; unarchived files outside proven excluded helper categories. Original retained.");
             var sourceHashes = ArchiveMoveSafety.CombineSourceHashes(hashes, excludedHashes!);
-            using var sourceLease = MoveReadLease.Acquire(sourceHashes, token);
+            var sourceIdentities = plan.Files.ToDictionary(f => f.Source, f => f.Identity, Paths);
+            foreach (var e in originalState!.Where(x => !x.Value.Directory && x.Value.LinkTarget == null))
+                sourceIdentities[Path.Combine(root, e.Key)] = e.Value.Identity;
+            using var sourceLease = MoveReadLease.Acquire(sourceHashes, token, expectedIdentities: sourceIdentities);
             void VerifyArchive(CancellationToken ct)
             {
                 try
                 {
+                    PhysicalPathSafety.Require(plan.Destination, stagingIdentity);
+                    PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
                     archiveLease.Recheck(ct);
                     ArchiveMoveSafety.VerifyArchiveInventory(plan.Destination, finalState, ct);
                 }
@@ -155,6 +176,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             sourceLease.Recheck(token);
             if (checkLibrary) CheckShared(project, work, library, token);
             ArchiveMoveSafety.RequireState(root, originalState!, token);
+            PhysicalPathSafety.Require(root, originalRootIdentity);
+            PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
             ArchiveMoveSafety.RequireDatabase(database, dbHash, token); // Last slow check before the native call.
             token.ThrowIfCancellationRequested();
             var renamed = Path.Combine(Path.GetDirectoryName(root)!, ".archive-moved-" + Guid.NewGuid().ToString("N"));
@@ -177,13 +200,15 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 ArchiveFileTransfer.Check(root);
                 ArchiveMoveSafety.RequireState(root, originalState!, CancellationToken.None);
                 journal.Record("before-quarantine");
+                PhysicalPathSafety.Require(root, originalRootIdentity);
                 Directory.Move(root, renamed); // Never fall back to deletion in the active source folder.
                 quarantine = renamed;
+                PhysicalPathSafety.Require(quarantine, originalRootIdentity);
                 journal.Record("quarantined");
                 if (checkLibrary && SharedArchiveExecution.HasRemainingUse(root, work, library, CancellationToken.None))
                     throw new IOException("A new project dependency appeared; quarantined files retained.");
                 journal.Record("before-cleanup");
-                ArchiveMoveSafety.DeleteQuarantine(root, quarantine, originalState!, sourceHashes,
+                ArchiveMoveSafety.DeleteQuarantine(root, quarantine, originalState!, sourceHashes, originalRootIdentity,
                     () => VerifyArchive(CancellationToken.None), CancellationToken.None);
                 journal.Record("complete");
                 return new(plan.Destination, true);
@@ -218,10 +243,12 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         }
     }
 
-    internal sealed record SourceEntry(bool Directory, long Length, DateTime Written);
-    internal static Dictionary<string, SourceEntry> SourceState(string root, CancellationToken token)
+    internal sealed record SourceEntry(bool Directory, long Length, DateTime Written, PhysicalIdentity? Identity = null,
+        string? LinkTarget = null, PhysicalIdentity? TargetIdentity = null);
+    internal static Dictionary<string, SourceEntry> SourceState(string root, CancellationToken token, bool allowLinks = false)
     {
         ArchiveFileTransfer.Check(root);
+        var rootIdentity = PhysicalPathSafety.Identity(root);
         var entries = new Dictionary<string, SourceEntry>(Paths);
         var pending = new Stack<string>();
         pending.Push(root);
@@ -229,10 +256,24 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             foreach (var item in new DirectoryInfo(folder).EnumerateFileSystemInfos())
             {
                 token.ThrowIfCancellationRequested();
-                ArchiveFileTransfer.Check(item.FullName);
                 var relative = Path.GetRelativePath(root, item.FullName);
-                if (item is DirectoryInfo) { entries.Add(relative, new(true, 0, default)); pending.Push(item.FullName); }
-                else entries.Add(relative, new(false, ((FileInfo)item).Length, item.LastWriteTimeUtc));
+                if (allowLinks && OperatingSystem.IsWindows() && (item.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    var raw = PhysicalPathSafety.RawLinkTarget(item.FullName);
+                    var linkIdentity = PhysicalPathSafety.LinkIdentity(item.FullName);
+                    PhysicalPathSafety.RequireSameVolume(rootIdentity, linkIdentity, item.FullName);
+                    var target = PhysicalPathSafety.ResolveReference(item.FullName, out var followed);
+                    if (!followed) throw new IOException("Unverified source link: " + item.FullName);
+                    entries.Add(relative, new(item is DirectoryInfo, 0, default, linkIdentity, raw,
+                        PhysicalPathSafety.Identity(target)));
+                    continue; // never traverse a linked target during source ownership verification or deletion
+                }
+                ArchiveFileTransfer.Check(item.FullName);
+                var identity = PhysicalPathSafety.Identity(item.FullName);
+                PhysicalPathSafety.RequireSameVolume(rootIdentity, identity, item.FullName);
+                PhysicalPathSafety.RequireSingleLink(item.FullName, identity);
+                if (item is DirectoryInfo) { entries.Add(relative, new(true, 0, default, identity)); pending.Push(item.FullName); }
+                else entries.Add(relative, new(false, ((FileInfo)item).Length, item.LastWriteTimeUtc, identity));
             }
         return entries;
     }
@@ -251,8 +292,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 current.Roots.Length != 1 ||
                 !Paths.Equals(current.Roots[0], original.Roots[0]) || current.Shared ||
                 scan.Projects.Any(p => p.Id != original.Id && (!p.MediaPoolComplete ||
-                    p.AllMediaPaths.Any(path => ArchiveFileTransfer.Inside(original.Roots[0], path)) ||
-                    p.Roots.Any(path => ArchiveFileTransfer.Inside(original.Roots[0], path) || ArchiveFileTransfer.Inside(path, original.Roots[0])) ||
+                    p.AllMediaPaths.Any(path => PhysicalPathSafety.ReferenceMayUseRoot(original.Roots[0], path)) ||
+                    p.Roots.Any(path => ArchiveFileTransfer.OverlappingWorkingFolder(original.Roots[0], path)) ||
                     ArchiveFileTransfer.OverlappingWorkingFolder(original.Roots[0], p.OfflineProxyPath) ||
                     ArchiveFileTransfer.OverlappingWorkingFolder(original.Roots[0], p.OfflineCachePath) ||
                     ArchiveFileTransfer.OverlappingWorkingFolder(original.Roots[0], p.OfflineGalleryPath))))

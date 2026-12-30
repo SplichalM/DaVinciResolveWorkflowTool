@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Data.Sqlite;
@@ -79,23 +80,37 @@ internal static class MediaPoolPaths
         return columns;
     }
 
-    internal static (long Bytes, bool Complete) MeasureExternal(string root, string[] paths, bool complete, CancellationToken token)
+    internal static (long Bytes, bool Complete) MeasureExternal(string root, string[] paths, bool complete, CancellationToken token, IReadOnlySet<string>? rootFiles = null, PhysicalPath[]? scopes = null)
     {
         long bytes = 0;
         try
         {
             root = Path.GetFullPath(root);
+            // The base folder measurement already includes explicitly linked folder contents.
+            // Compare actual resolved paths so an external target referenced directly and via a link is counted once.
+            var measurement = rootFiles == null ? ProjectArchiverService.MeasureFolder(root, token) : null;
+            var included = rootFiles ?? measurement?.ActualFiles ?? new HashSet<string>(ArchiveFileTransfer.Paths);
+            scopes ??= measurement?.Scopes;
+            if (rootFiles == null && measurement?.Bytes == null) complete = false;
+            var counted = new HashSet<string>(ArchiveFileTransfer.Paths);
+            var countedIds = new HashSet<PhysicalIdentity>();
             foreach (var path in paths)
             {
                 token.ThrowIfCancellationRequested();
-                var relative = Path.GetRelativePath(root, path);
-                bool insideRoot = !Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
                 try
                 {
-                    for (var item = new FileInfo(path).Directory; item != null; item = item.Parent) ProjectSnapshot.CheckPath(item.FullName);
-                    ProjectSnapshot.CheckPath(path);
-                    var length = new FileInfo(path).Length;
-                    if (!insideRoot) bytes = checked(bytes + length);
+                    var actual = PhysicalPathSafety.ResolveReference(path, out _);
+                    var length = new FileInfo(actual).Length;
+                    if (included.Contains(actual) || !counted.Add(actual)) continue;
+                    if (OperatingSystem.IsWindows())
+                    {
+                        var physical = PhysicalPathSafety.Read(actual);
+                        if (scopes != null && scopes.Any(scope => scope.Identity.Directory
+                            ? PhysicalPathSafety.CanonicallyInside(scope.Canonical, physical.Canonical)
+                            : scope.Identity == physical.Identity)) continue;
+                        if (physical.Identity.Links == 1 && !countedIds.Add(physical.Identity)) continue;
+                    }
+                    bytes = checked(bytes + length);
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or OverflowException)
                 { complete = false; }
