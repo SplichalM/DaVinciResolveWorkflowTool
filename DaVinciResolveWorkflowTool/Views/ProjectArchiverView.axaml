@@ -190,9 +190,12 @@
               </StackPanel>
             </Border>
             <TextBlock Name="PlannedArchiveName" Text="{Binding PlannedArchiveName}" TextWrapping="Wrap" ToolTip.Tip="{Binding PlannedArchiveName}"/>
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-              <TextBlock Name="ArchiveTotalSize" Text="{Binding ArchiveTotalDisplay}" FontSize="26" VerticalAlignment="Center" ToolTip.Tip="{Binding ArchiveTotalHint}"/>
-            <Button Name="ArchiveAction" Grid.Column="1" Classes="primary archiveAction" Content="{Binding TransferActionLabel}" IsEnabled="False" ToolTip.Tip="{Binding TransferActionHint}"/>
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+              <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Center">
+                <TextBlock Name="ArchiveTotalSize" Text="{Binding ArchiveTotalDisplay}" FontSize="26" ToolTip.Tip="{Binding ArchiveTotalHint}"/>
+              </Viewbox>
+              <Button Name="ArchiveModeToggle" Grid.Column="1" IsVisible="{Binding ShowArchiveSettings}" Content="{Binding ArchiveModeLabel}" Classes.active="{Binding MoveArchive}" Click="ArchiveModeClicked" Width="60" Padding="8,5" ToolTip.Tip="Copy keeps the original; Move removes it only after successful verification."/>
+            <Button Name="ArchiveAction" Grid.Column="2" Classes="primary archiveAction" Content="{Binding TransferActionLabel}" IsEnabled="False" ToolTip.Tip="{Binding TransferActionHint}"/>
             </Grid>
           </StackPanel>
           <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
