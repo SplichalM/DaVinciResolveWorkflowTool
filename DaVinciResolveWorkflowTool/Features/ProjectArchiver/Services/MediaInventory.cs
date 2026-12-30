@@ -10,19 +10,24 @@ namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 internal enum MediaKind { Mandatory, Proxy, RenderCache, Optimized }
 internal sealed class MediaInventory
 {
-    private sealed record Entry(long Bytes, MediaKind Kind);
+    private sealed record Entry(long Bytes, MediaKind Kind, bool InRoot);
+    private Project? project;
     private readonly Dictionary<string, Entry> files = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private readonly bool[] known = new bool[4];
     internal bool Complete { get; private set; }
-    internal bool HasBase => known[0];
+    internal bool HasBase => project?.MeasuredBytes != null;
     internal static string FormatSize(long bytes) => bytes is > 0 and < 10737418 ? "< 0.01 GB" : $"{bytes / 1073741824d:0.##} GB";
     internal static string FormatUpper(long bytes) => $"{Math.Ceiling(bytes * 100m / 1073741824m) / 100m:0.##} GB";
     internal long? Size(MediaKind kind) => known[(int)kind] ? files.Values.Where(x => x.Kind == kind).Sum(x => x.Bytes) : null;
     internal (long Bytes, bool Complete, bool Bounded) Estimate(bool proxy, bool cache, bool optimized)
     {
         bool[] include = [true, proxy, cache, optimized];
-        return (files.Values.Where(x => include[(int)x.Kind]).Sum(x => x.Bytes),
-            known[0] && Complete && Enumerable.Range(1, 3).All(i => !include[i] || known[i]), false);
+        long bytes = (project?.MeasuredBytes ?? 0) + (project?.ExternalBytes ?? 0);
+        foreach (var file in files.Values)
+            if (file.InRoot && !include[(int)file.Kind]) bytes -= file.Bytes;
+            else if (!file.InRoot && include[(int)file.Kind]) bytes += file.Bytes;
+        bool valid = bytes >= 0 && project?.MeasuredBytes != null && project.ExternalBytes != null && project.ExternalComplete;
+        return (Math.Max(0, bytes), valid && Complete && Enumerable.Range(1, 3).All(i => !include[i] || known[i]), false);
     }
     private static bool Inside(string root, string path)
     {
@@ -64,14 +69,14 @@ internal sealed class MediaInventory
             foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
             {
                 token.ThrowIfCancellationRequested();
-                ProjectSnapshot.CheckPath(entry.FullName);
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Reparse point");
                 if (entry is DirectoryInfo) pending.Push(entry.FullName);
                 else yield return entry.FullName;
             }
     }
     internal static MediaInventory Read(Project project, Project[] catalog, CancellationToken token)
     {
-        var result = new MediaInventory { Complete = project.MediaPoolComplete };
+        var result = new MediaInventory { Complete = project.MediaPoolComplete, project = project };
         if (project.Roots.Length != 1) { result.Complete = false; return result; }
         string root = Path.GetFullPath(project.Roots[0]);
         var required = new HashSet<string>(project.MediaPoolPaths.Select(Path.GetFullPath), result.files.Comparer);
@@ -114,31 +119,22 @@ internal sealed class MediaInventory
             var kind = roots.Where(x => Inside(x.Path, path)).OrderByDescending(x => x.Path.Length).Select(x => x.Kind).FirstOrDefault();
             return kind == MediaKind.RenderCache && optimizedDirectories.Any(p => Inside(p, path)) ? MediaKind.Mandatory : kind;
         }
-        try
-        {
-            foreach (var path in Walk(root, token)) result.files[Path.GetFullPath(path)] = new(new FileInfo(path).Length, required.Contains(Path.GetFullPath(path)) ? MediaKind.Mandatory : Classify(path));
-            result.known[0] = true;
-        }
-        catch (Exception e) when (Error(e)) { result.Complete = false; for (int i = 1; i <= 3; i++) result.known[i] = false; }
-        foreach (var item in roots.Where(x => !Inside(root, x.Path) && !roots.Any(other => other.Path != x.Path && !Inside(root, other.Path) && Inside(other.Path, x.Path))))
+        foreach (var item in roots.Where(x => !roots.Any(other => other.Path != x.Path && Inside(other.Path, x.Path))))
         {
             try
             {
                 foreach (var path in Walk(item.Path, token))
                 {
                     var full = Path.GetFullPath(path);
-                    var kind = required.Contains(full) ? MediaKind.Mandatory : Classify(full);
-                    if (kind != MediaKind.Mandatory || required.Contains(full))
-                        result.files[full] = new(new FileInfo(full).Length, kind);
+                    var kind = Classify(full);
+                    if (kind != MediaKind.Mandatory && !required.Contains(full))
+                        result.files[full] = new(new FileInfo(full).Length, kind, Inside(root, full));
                 }
             }
-            catch (Exception e) when (Error(e)) { result.known[(int)item.Kind] = false; }
-        }
-        foreach (var path in required)
-        {
-            token.ThrowIfCancellationRequested();
-            try { Check(path); result.files[path] = new(new FileInfo(path).Length, MediaKind.Mandatory); }
-            catch (Exception e) when (Error(e)) { result.Complete = false; }
+            catch (Exception e) when (Error(e))
+            {
+                foreach (var affected in roots.Where(x => Inside(item.Path, x.Path))) result.known[(int)affected.Kind] = false;
+            }
         }
         return result;
     }

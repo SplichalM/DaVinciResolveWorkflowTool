@@ -23,6 +23,7 @@ public class MediaInventoryTests
             string source = Path.Combine(root, "source"); File.WriteAllBytes(source, new byte[10]);
             string external = Path.Combine(temp.FullName, "external"); File.WriteAllBytes(external, new byte[7]);
             var project = new ProjectArchiverDataModel("Test", "abc", [root], 2, 1, 1, null) { MediaPoolPaths = [source, external, external], MediaPoolComplete = true };
+            project.SetSize(71); project.SetExternalSize(7, true);
             var inv = MediaInventory.Read(project, [project], default);
             Assert.AreEqual(11L, inv.Size(MediaKind.Proxy));
             Assert.AreEqual(20L, inv.Size(MediaKind.RenderCache));
@@ -54,6 +55,7 @@ public class MediaInventoryTests
         {
             string root = Directory.CreateDirectory(Path.Combine(temp.FullName, "Project")).FullName;
             var project = new ProjectArchiverDataModel("Test", Guid.NewGuid().ToString(), [root], 0, 0, 0, null) { MediaPoolComplete = true };
+            project.SetSize(0); project.SetExternalSize(0, true);
             var empty = MediaInventory.Read(project, [project], default);
             Assert.AreEqual(0L, empty.Size(MediaKind.Proxy)); Assert.AreEqual(0L, empty.Size(MediaKind.RenderCache)); Assert.AreEqual(0L, empty.Size(MediaKind.Optimized));
             string shared = Directory.CreateDirectory(Path.Combine(temp.FullName, "shared")).FullName;
@@ -65,6 +67,7 @@ public class MediaInventoryTests
             string proxies = Directory.CreateDirectory(Path.Combine(temp.FullName, "proxies")).FullName;
             File.WriteAllBytes(Path.Combine(proxies, "unrelated"), new byte[50]);
             project = project with { OfflineCachePath = shared, OfflineProxyPath = proxies };
+            project.SetSize(0); project.SetExternalSize(0, true);
             Assert.AreEqual(50L, MediaInventory.Read(project, [project], default).Size(MediaKind.Proxy));
             string ownedProxy = Directory.CreateDirectory(Path.Combine(proxies, project.Id)).FullName;
             File.WriteAllBytes(Path.Combine(ownedProxy, "mine"), new byte[9]);
@@ -87,4 +90,24 @@ public class MediaInventoryTests
         }
         finally { temp.Delete(true); }
     }
+    [TestMethod]
+    public void CachedBaseDoesNotScanUnrelatedProjectFilesAndCanArriveLater()
+    {
+        var temp = Directory.CreateTempSubdirectory("inventory-base-");
+        try
+        {
+            string root = Directory.CreateDirectory(Path.Combine(temp.FullName, "Project")).FullName;
+            if (!OperatingSystem.IsWindows())
+                Directory.CreateSymbolicLink(Path.Combine(root, "arbitrary"), temp.FullName);
+            var project = new ProjectArchiverDataModel("Test", "abc", [root], 0, 0, 0, null) { MediaPoolComplete = true };
+            var inventory = MediaInventory.Read(project, [project], default);
+            Assert.IsFalse(inventory.HasBase);
+            project.SetSize(123); project.SetExternalSize(4, true);
+            Assert.IsTrue(inventory.HasBase);
+            Assert.AreEqual(127L, inventory.Estimate(false, false, false).Bytes);
+            Assert.IsTrue(inventory.Estimate(false, false, false).Complete);
+        }
+        finally { temp.Delete(true); }
+    }
+
 }
