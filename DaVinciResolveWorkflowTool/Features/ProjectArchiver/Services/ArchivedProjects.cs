@@ -88,26 +88,7 @@ public static class ArchivedProjects
                 if (files.Length != 1) return null;
                 projectPath = files[0].FullName;
             }
-            ProjectSnapshot.CheckPath(projectPath);
-            using var archive = ZipFile.OpenRead(projectPath);
-            var project = archive.GetEntry("project.xml");
-            if (project == null) return null;
-            using var input = project.Open();
-            using var xml = XmlReader.Create(input, new XmlReaderSettings
-            {
-                DtdProcessing = DtdProcessing.Prohibit,
-                XmlResolver = null,
-                MaxCharactersInDocument = 8 * 1024 * 1024
-            });
-            if (xml.MoveToContent() != XmlNodeType.Element || xml.LocalName != "SM_Project") return null;
-            while (xml.Read())
-            {
-                if (xml.Depth == 1 && xml.NodeType == XmlNodeType.Element && xml.LocalName == "ProjectName")
-                {
-                    var name = xml.ReadElementContentAsString().Trim();
-                    return name.Length > 0 ? name : null;
-                }
-            }
+            return ArchiveExecution.ReadDrpName(projectPath, verifyFull: false);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or XmlException or JsonException or ArgumentException or NotSupportedException)
         { }

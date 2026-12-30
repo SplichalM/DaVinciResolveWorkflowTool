@@ -9,6 +9,7 @@ import tempfile
 import zipfile
 import shutil
 import struct
+import xml.parsers.expat
 from collections import Counter
 from collections import defaultdict
 
@@ -834,6 +835,87 @@ def clean_import(pm, database, folder, name, project_id, request, owned_names):
                 verify_temp_project(pm, database, folder, owned_names, name, project_id)
                 pm.CloseProject(project)
 
+def drp_project_name(path):
+    """Resolve emits C++-style XML names with double colons; disable namespace processing."""
+    with zipfile.ZipFile(path) as archive:
+        entries = [e for e in archive.infolist() if e.filename == "project.xml"]
+        require(len(entries) == 1 and 0 < entries[0].file_size <= 1024**3, "Missing, duplicate or oversized DRP project.xml")
+        parser = xml.parsers.expat.ParserCreate()
+        stack, names, name_parts = [], [], []
+        def start(tag, attributes):
+            require(bool(stack) or tag == "SM_Project", "Unexpected DRP project root")
+            require(not (len(stack) >= 2 and stack[:2] == ["SM_Project", "ProjectName"]), "Nested project name")
+            stack.append(tag)
+            if stack == ["SM_Project", "ProjectName"]:
+                name_parts.clear()
+        def end(tag):
+            if stack == ["SM_Project", "ProjectName"]:
+                names.append("".join(name_parts))
+            stack.pop()
+        def data(value):
+            if stack == ["SM_Project", "ProjectName"]:
+                name_parts.append(value)
+        def reject(*args):
+            raise RuntimeError("DTD or external XML entity in DRP")
+        parser.StartElementHandler = start
+        parser.EndElementHandler = end
+        parser.CharacterDataHandler = data
+        parser.StartDoctypeDeclHandler = reject
+        parser.ExternalEntityRefHandler = reject
+        with archive.open(entries[0]) as stream:
+            while True:
+                block = stream.read(1024 * 1024)
+                parser.Parse(block, not block)
+                if not block:
+                    break
+        require(len(names) == 1 and bool(names[0].strip()), "DRP must contain exactly one nonempty project name")
+        return names[0]
+
+
+def export_named_project(pm, database, temp, project, name, work_id, request, imports):
+    """Retry once on a known wrong name, only on the owned working copy, never the source."""
+    scratch = tempfile.mkdtemp(prefix="verified-name-", dir=os.path.dirname(request["Snapshot"]))
+    def verify(expected):
+        verify_temp_project(pm, database, temp, {expected}, expected, work_id)
+    def export(candidate):
+        verify(name)
+        require(not os.path.lexists(candidate), "DRP candidate already exists")
+        require(pm.ExportProject(name, candidate, True), "Could not export relinked DRP")
+        require(os.path.isfile(candidate), "DRP export is missing")
+        return drp_project_name(candidate)
+    candidate = os.path.join(scratch, "first.drp")
+    actual = export(candidate)
+    working_name = name
+    if actual != name:
+        verify(name)
+        alternate = "__Rename_" + uuid.uuid4().hex
+        require(alternate != name, "Temporary rename collision")
+        if project.SetName(alternate):
+            verify(alternate)
+            imports[0] = (alternate, work_id)
+            working_name = alternate
+            if project.SetName(name):
+                verify(name)
+                imports[0] = (name, work_id)
+                working_name = name
+                if pm.SaveProject():
+                    verify(name)
+                    retry = os.path.join(scratch, "retry.drp")
+                    actual = export(retry)
+                    candidate = retry
+            else:
+                verify(alternate)
+        else:
+            verify(name)
+    # Do not overwrite any existing archive output, even during a repair.
+    with open(candidate, "rb") as source, open(request["Output"], "xb") as target:
+        shutil.copyfileobj(source, target, 1024 * 1024)
+        target.flush()
+        os.fsync(target.fileno())
+    require(drp_project_name(request["Output"]) == actual, "Final DRP name changed while transferring verified export")
+    return working_name
+
+
 def relink(pm, request):
     check_current(pm, request)
     database = require(pm.GetCurrentDatabase(), "Resolve project library unavailable")
@@ -885,8 +967,7 @@ def relink(pm, request):
         verify_work()
         require(pm.SaveProject(), "Could not save relinked project copy")
         verify_work()
-        require(pm.ExportProject(name, request["Output"], True), "Could not export relinked DRP")
-        require(os.path.isfile(request["Output"]), "DRP export is missing")
+        name = export_named_project(pm, database, temp, project, name, work_id, request, imports)
         original_types = gallery_still_types(request["Snapshot"])
         output_types = gallery_still_types(request["Output"])
         require(original_types[".xml"] == output_types[".xml"] and all(output_types[key] >= number for key, number in original_types.items()),

@@ -13,15 +13,42 @@ public sealed record ArchiveRecovery(string Id, string Request, string? Staging,
 
 public enum ArchiveRecoveryChoice { Cancel, Resume, StartNew }
 
-public sealed record ArchiveStepProgress(string Key, string Label, long Current, long? Target, string State)
+internal sealed record ArchiveChecksumReceipt(string Path, long? ExpectedLength, long? ActualLength,
+    string? ExpectedSha256, string? ActualSha256, bool Verified, string? Detail = null);
+
+public sealed record ArchiveStepProgress(string Key, string Label, long Current, long? Target, string State, string? Detail = null)
 {
     public string Counter => State == "Skipped" ? "Skipped" : $"{Current} / {(Target.HasValue ? Target.Value.ToString() : "-")}";
     public bool Complete => State == "Complete";
+    public bool Warning => State is "Warning" or "Failed" or "Incomplete" or "Unverified";
+    public string? ResultDetail => Warning ? Detail : null;
+    public bool HasResultDetail => !string.IsNullOrWhiteSpace(ResultDetail);
+    public string CounterWithWarning => Warning ? Counter + " !" : Counter;
     public bool Running => State == "Running";
     public bool Skipped => State == "Skipped";
 }
 public sealed record ArchiveRunProgress(ArchiveStepProgress[] Steps)
 {
+    public int CompletedPercent
+    {
+        get
+        {
+            var applicable = Steps.Where(s => !s.Skipped).ToArray();
+            if (applicable.Length == 0) return 0;
+            double sum = applicable.Sum(s => s.Complete ? 1d : s.Target > 0 ? Math.Min(1d, (double)s.Current / s.Target.Value) : 0d);
+            if (applicable.All(s => s.Complete)) return 100;
+            return Math.Min(99, (int)Math.Round(100 * sum / applicable.Length, MidpointRounding.AwayFromZero));
+        }
+    }
+
+    public ArchiveRunProgress AsResult(string? detail) => new(Steps.Select(s => s.State switch
+    {
+        "Running" => s with { State = "Failed", Detail = detail ?? "Step did not finish." },
+        "Pending" => s with { State = "Incomplete" },
+        "Unverified" => s with { Detail = detail ?? "Result could not be verified." },
+        _ => s
+    }).ToArray());
+
     // Each applicable workflow stage has equal weight; this is completion, not an ETA.
     public int Percent
     {
@@ -29,8 +56,8 @@ public sealed record ArchiveRunProgress(ArchiveStepProgress[] Steps)
         {
             var applicable = Steps.Where(s => !s.Skipped).ToArray();
             if (applicable.Length == 0) return 0;
-            double sum = applicable.Sum(s => s.Complete ? 1d : s.Target > 0 ? Math.Min(1d, (double)s.Current / s.Target.Value) : 0d);
-            return applicable.All(s => s.Complete) ? 100 : Math.Min(99, (int)Math.Floor(100 * sum / applicable.Length));
+            double sum = applicable.Sum(s => (s.Complete || s.Warning) ? 1d : s.Target > 0 ? Math.Min(1d, (double)s.Current / s.Target.Value) : 0d);
+            return applicable.All(s => s.Complete || s.Warning) ? 100 : Math.Min(99, (int)Math.Floor(100 * sum / applicable.Length));
         }
     }
 }
@@ -54,7 +81,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
         ("Snapshots", "Native", true), ("SourceInventory", "Control", false), ("Plan", "Control", false),
         ("Capacity", "Control", false), ("Staging", "Transfer", false), ("CopyFiles", "Transfer", true),
         ("VerifyCopiedFiles", "Control", true), ("PlaceArchive", "Mutation", false),
-        ("RelinkProjects", "Native", true), ("VerifyFinalFiles", "Control", true),
+        ("RelinkProjects", "Native", true), ("VerifyProjectNames", "Control", true), ("VerifyFinalFiles", "Control", true),
         ("Manifest", "Transfer", false), ("Publish", "Mutation", false),
         ("MovePreflight", "Control", false), ("RemoveProjects", "Irreversible", true),
         ("CheckRemaining", "Control", false), ("Quarantine", "Irreversible", false),
@@ -75,6 +102,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
         "VerifyCopiedFiles" => "Verify copied files",
         "PlaceArchive" => "Place archive in final location",
         "RelinkProjects" => "Relink and verify Resolve projects",
+        "VerifyProjectNames" => "Verify exported project names",
         "VerifyFinalFiles" => "Verify final archive files",
         "Manifest" => "Write checksum manifest",
         "Publish" => "Validate and complete archive",
@@ -89,16 +117,16 @@ internal sealed class ArchiveProgressJournal : IDisposable
 
     internal static ArchiveRunProgress InitialProgress(int projects, bool move) =>
         new(Steps.Select(s => new ArchiveStepProgress(s.Key, Label(s.Key), 0,
-            s.Key is "Snapshots" or "RelinkProjects" or "RemoveProjects" ? projects : s.Dynamic ? null : 1,
+            s.Key is "Snapshots" or "RelinkProjects" or "VerifyProjectNames" or "RemoveProjects" ? projects : s.Dynamic ? null : 1,
             !move && (s.Key is "MovePreflight" or "RemoveProjects" or "CheckRemaining" or "Quarantine" or "RemoveSourceEntries") ? "Skipped" : "Pending")).ToArray());
 
     internal ArchiveRunProgress ReadProgress()
     {
-        using var command = Command("SELECT name,currentCount,targetCount,state FROM steps WHERE runId=$id ORDER BY ordinal", ("$id", Run));
+        using var command = Command("SELECT name,currentCount,targetCount,state,detail FROM steps WHERE runId=$id ORDER BY ordinal", ("$id", Run));
         using var reader = command.ExecuteReader();
         var rows = new List<ArchiveStepProgress>();
         while (reader.Read()) rows.Add(new(reader.GetString(0), Label(reader.GetString(0)), reader.GetInt64(1),
-            reader.IsDBNull(2) ? null : reader.GetInt64(2), reader.GetString(3)));
+            reader.IsDBNull(2) ? null : reader.GetInt64(2), reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4)));
         return new(rows.ToArray());
     }
 
@@ -133,7 +161,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             connection.Open();
             Execute("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
             var version = Scalar("PRAGMA user_version;");
-            if (version != 0 && version != 1) throw new IOException("Unsupported archive progress database version.");
+            if (version < 0 || version > 2) throw new IOException("Unsupported archive progress database version.");
             Execute("""
                 CREATE TABLE IF NOT EXISTS runs (
                     id TEXT PRIMARY KEY, request TEXT NOT NULL, startedUtc TEXT NOT NULL,
@@ -157,7 +185,14 @@ internal sealed class ArchiveProgressJournal : IDisposable
                     runId TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
                     timeUtc TEXT NOT NULL, step TEXT, state TEXT NOT NULL, detail TEXT
                 );
-                PRAGMA user_version=1;
+                CREATE TABLE IF NOT EXISTS checksums (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    runId TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                    timeUtc TEXT NOT NULL, stage TEXT NOT NULL, path TEXT NOT NULL,
+                    expectedLength INTEGER, actualLength INTEGER, expectedSha256 TEXT, actualSha256 TEXT,
+                    verified INTEGER NOT NULL, detail TEXT
+                );
+                PRAGMA user_version=2;
                 """);
         }
         catch { connection?.Dispose(); lease.Dispose(); throw; }
@@ -254,7 +289,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             {
                 var step = Steps[i];
                 long? target = step.Dynamic ? null : 1;
-                if (step.Key is "Snapshots" or "RelinkProjects" or "RemoveProjects") target = projects;
+                if (step.Key is "Snapshots" or "RelinkProjects" or "VerifyProjectNames" or "RemoveProjects") target = projects;
                 bool skipped = !move && (step.Key is "MovePreflight" or "RemoveProjects" or "CheckRemaining" or "Quarantine" or "RemoveSourceEntries");
                 Execute("INSERT INTO steps(runId,ordinal,name,kind,targetCount,state) VALUES($id,$ordinal,$name,$kind,$target,$state)",
                     ("$id", Run), ("$ordinal", i), ("$name", step.Key), ("$kind", step.Kind), ("$target", target), ("$state", skipped ? "Skipped" : "Pending"));
@@ -330,6 +365,17 @@ internal sealed class ArchiveProgressJournal : IDisposable
         Event(step, "Complete", detail);
         NotifyProgress();
     }
+    internal void Warn(string step, string detail)
+    {
+        Flush();
+        if (step != "VerifyProjectNames" ||
+            Execute("UPDATE steps SET state='Warning',detail=$detail WHERE runId=$id AND name=$name AND state='Running'",
+                ("$detail", detail), ("$id", Run), ("$name", step)) != 1)
+            throw new IOException("Invalid archive step warning: " + step);
+        Event(step, "Warning", detail);
+        NotifyProgress();
+    }
+
     internal void Skip(string step, string detail)
     {
         Flush();
@@ -393,6 +439,80 @@ internal sealed class ArchiveProgressJournal : IDisposable
         NotifyProgress(false);
     }
 
+    internal void RecordChecksum(string stage, ArchiveChecksumReceipt receipt)
+    {
+        batch ??= connection.BeginTransaction();
+        Execute("""
+            INSERT INTO checksums(runId,timeUtc,stage,path,expectedLength,actualLength,expectedSha256,actualSha256,verified,detail)
+            VALUES($id,$time,$stage,$path,$el,$al,$eh,$ah,$verified,$detail)
+            """, ("$id", Run), ("$time", Now), ("$stage", stage), ("$path", receipt.Path),
+            ("$el", receipt.ExpectedLength), ("$al", receipt.ActualLength), ("$eh", receipt.ExpectedSha256),
+            ("$ah", receipt.ActualSha256), ("$verified", receipt.Verified ? 1 : 0), ("$detail", receipt.Detail));
+        if (++batchCount >= 32) Flush();
+    }
+
+    internal void PrepareResult(bool success, string? detail)
+    {
+        Flush();
+        if (success && Scalar("SELECT count(*) FROM steps WHERE runId=$id AND state NOT IN ('Complete','Skipped','Warning')", ("$id", Run)) != 0)
+            throw new IOException("Archive journal still contains unfinished steps; recovery record retained.");
+        Execute("UPDATE runs SET state=$state,error=$error WHERE id=$id",
+            ("$state", success ? "Result" : "Review"), ("$error", detail), ("$id", Run));
+        Event("Run", success ? "Result" : "Review", detail);
+    }
+
+    internal void ExportReport(Stream output, ArchiveRunProgress result, string? outcome, bool success)
+    {
+        Flush();
+        using var writer = new Utf8JsonWriter(output, new JsonWriterOptions { Indented = true });
+        writer.WriteStartObject();
+        writer.WriteNumber("schemaVersion", 1);
+        writer.WriteString("generatedUtc", Now);
+        writer.WriteBoolean("archiveCompleted", success);
+        writer.WriteNumber("completedPercent", result.CompletedPercent);
+        writer.WriteNumber("incompletePercent", 100 - result.CompletedPercent);
+        writer.WriteString("outcome", outcome);
+        writer.WritePropertyName("run");
+        WriteRows(writer, "SELECT id,request,startedUtc,state,staging,destination,scratch,quarantine,error,stagingIdentity,requiresReview FROM runs WHERE id=$id");
+        writer.WritePropertyName("steps");
+        JsonSerializer.Serialize(writer, result.Steps, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        writer.WritePropertyName("files");
+        WriteRows(writer, "SELECT ordinal,source,relativePath,length,sourceIdentity,sha256,state FROM files WHERE runId=$id ORDER BY ordinal");
+        writer.WritePropertyName("checksumVerifications");
+        WriteRows(writer, "SELECT sequence,timeUtc,stage,path,expectedLength,actualLength,expectedSha256,actualSha256,verified,detail FROM checksums WHERE runId=$id ORDER BY sequence");
+        writer.WritePropertyName("events");
+        WriteRows(writer, "SELECT sequence,timeUtc,step,state,detail FROM events WHERE runId=$id ORDER BY sequence");
+        writer.WriteEndObject();
+        writer.Flush();
+    }
+
+    private void WriteRows(Utf8JsonWriter writer, string sql)
+    {
+        using var command = Command(sql, ("$id", Run));
+        using var reader = command.ExecuteReader();
+        writer.WriteStartArray();
+        while (reader.Read())
+        {
+            writer.WriteStartObject();
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                string key = reader.GetName(i);
+                writer.WritePropertyName(key);
+                if (reader.IsDBNull(i)) writer.WriteNullValue();
+                else if (key == "verified" || key == "requiresReview") writer.WriteBooleanValue(reader.GetInt64(i) != 0);
+                else if (key == "request")
+                {
+                    try { using var json = JsonDocument.Parse(reader.GetString(i)); json.RootElement.WriteTo(writer); }
+                    catch (JsonException) { writer.WriteStringValue(reader.GetString(i)); }
+                }
+                else if (reader.GetValue(i) is long number) writer.WriteNumberValue(number);
+                else writer.WriteStringValue(reader.GetString(i));
+            }
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+    }
+
     internal void Flush()
     {
         if (batch == null) return;
@@ -407,7 +527,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
         if (success)
         {
             // Complete means all applicable steps have an explicit outcome; never erase an uncertain run.
-            if (Scalar("SELECT count(*) FROM steps WHERE runId=$id AND state NOT IN ('Complete','Skipped')", ("$id", Run)) != 0)
+            if (Scalar("SELECT count(*) FROM steps WHERE runId=$id AND state NOT IN ('Complete','Skipped','Warning')", ("$id", Run)) != 0)
                 throw new IOException("Archive journal still contains unfinished steps; recovery record retained.");
             Execute("DELETE FROM runs WHERE id=$id OR state='Acknowledged'", ("$id", Run));
         }

@@ -181,12 +181,16 @@ public partial class ProjectArchiverView : UserControl
         return await dialog.ShowDialog<ArchiveRecoveryChoice>(parent);
     }
 
-    private async System.Threading.Tasks.Task ShowArchiveErrorAsync(string details)
+    private System.Threading.Tasks.Task ShowArchiveErrorAsync(string details) =>
+        ShowArchiveDetailsAsync("Archive verification failed",
+            "The archive could not be completed or verified. Review the details below; any incomplete copy is kept for inspection.", details);
+
+    private async System.Threading.Tasks.Task ShowArchiveDetailsAsync(string title, string summary, string details)
     {
         if (TopLevel.GetTopLevel(this) is not Window parent) return;
         var dialog = new Window
         {
-            Title = "Archive verification failed", Width = 780, Height = 470, MinWidth = 420, MinHeight = 250,
+            Title = title, Width = 780, Height = 470, MinWidth = 420, MinHeight = 250,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var close = new Button { Content = "Close", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
@@ -199,7 +203,7 @@ public partial class ProjectArchiverView : UserControl
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 12, Margin = new Thickness(18) };
         layout.Children.Add(new TextBlock
         {
-            Text = "The archive could not be completed or verified. Review the details below; any incomplete copy is kept for inspection.",
+            Text = summary,
             TextWrapping = Avalonia.Media.TextWrapping.Wrap
         });
         Grid.SetRow(text, 1); layout.Children.Add(text);

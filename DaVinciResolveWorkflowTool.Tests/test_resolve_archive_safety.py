@@ -17,6 +17,73 @@ TEMP_ID = '22222222222222222222222222222222'
 OTHER_ID = '33333333333333333333333333333333'
 TRANSFER = module.TRANSFER_PREFIX + 'a' * 32
 
+class ProjectNameExportTests(unittest.TestCase):
+    @staticmethod
+    def write_drp(path, name):
+        from xml.sax.saxutils import escape
+        import zipfile
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("project.xml", "<SM_Project><ProjectName>" + escape(name) +
+                             "</ProjectName><ListMgt::LmPowerNodeList/></SM_Project>")
+
+    def test_native_style_xml_and_escaped_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            filename = pathlib.Path(folder) / "name.drp"
+            self.write_drp(filename, "Český & project")
+            self.assertEqual(module.drp_project_name(filename), "Český & project")
+
+    def test_duplicate_project_name_rejected(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as folder:
+            filename = pathlib.Path(folder) / "invalid.drp"
+            with zipfile.ZipFile(filename, "w") as archive:
+                archive.writestr("project.xml", "<SM_Project><ProjectName>A</ProjectName><ProjectName>B</ProjectName></SM_Project>")
+            with self.assertRaises(RuntimeError):
+                module.drp_project_name(filename)
+
+    def verify_retry(self, names, expected, refuse=False):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder)
+            request = {"Snapshot": str(path / "source.drp"), "Output": str(path / "archive.drp")}
+            project, pm = Mock(), Mock()
+            current = ["Wanted"]
+            def set_name(name):
+                if refuse: return False
+                current[0] = name
+                return True
+            project.SetName.side_effect = set_name
+            values = iter(names)
+            def export(name, output, stills):
+                self.assertEqual(name, current[0])
+                self.write_drp(output, next(values))
+                return True
+            pm.ExportProject.side_effect = export
+            pm.SaveProject.return_value = True
+            def verify(manager, db, temp, owned, name, pid):
+                self.assertEqual(name, current[0])
+                self.assertEqual(owned, {current[0]})
+                self.assertEqual(pid, TEMP_ID)
+            imports = [("Wanted", TEMP_ID)]
+            with patch.object(module, "verify_temp_project", side_effect=verify):
+                module.export_named_project(pm, {}, TRANSFER, project, "Wanted", TEMP_ID, request, imports)
+            self.assertEqual(module.drp_project_name(request["Output"]), expected)
+            self.assertEqual(pm.ExportProject.call_count, len(names))
+            self.assertEqual(imports, [("Wanted", TEMP_ID)])
+            self.assertEqual(project.SetName.call_count, 1 if refuse else 2 if len(names) == 2 else 0)
+
+    def test_correct_name_does_not_retry(self):
+        self.verify_retry(["Wanted"], "Wanted")
+
+    def test_wrong_name_retries_once_and_uses_correct_result(self):
+        self.verify_retry(["Wrong", "Wanted"], "Wanted")
+
+    def test_second_wrong_name_is_valid_output_for_warning(self):
+        self.verify_retry(["Wrong", "Actual"], "Actual")
+
+    def test_refused_rename_retains_first_readable_export(self):
+        self.verify_retry(["Wrong"], "Wrong", refuse=True)
+
 class FakeProject:
     def __init__(self):
         self.settings = {"perfCacheClipsLocation": "shared-cache", "colorGalleryStillsLocation": "shared-gallery"}

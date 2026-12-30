@@ -534,7 +534,7 @@ internal static class ArchiveFileTransfer
         return hashes;
     }
 
-    internal static void Verify(ArchivePlan plan, string root, Dictionary<string, string> hashes, bool verifySource, CancellationToken token, Action? verified = null)
+    internal static void Verify(ArchivePlan plan, string root, Dictionary<string, string> hashes, bool verifySource, CancellationToken token, Action? verified = null, Action<ArchiveChecksumReceipt>? receipt = null)
     {
         plan.VerifyLinks();
         var issues = new List<string>();
@@ -545,16 +545,26 @@ internal static class ArchiveFileTransfer
             token.ThrowIfCancellationRequested();
             void VerifyFile(string path, string label)
             {
+                string? actualHash = null, error = null;
+                long? actualLength = null;
                 try
                 {
-                    if (!File.Exists(path)) { issues.Add("Missing file: " + label); return; }
-                    var actualLength = new FileInfo(path).Length;
-                    var actualHash = Hash(path, token);
+                    if (!File.Exists(path)) { error = "Missing file: " + label; issues.Add(error); return; }
+                    actualLength = new FileInfo(path).Length;
+                    actualHash = Hash(path, token);
                     if (actualLength != file.Length || actualHash != hashes[file.Source])
-                        issues.Add($"File mismatch: {label}\nExpected: {file.Length} bytes, SHA-256 {hashes[file.Source]}\nActual: {actualLength} bytes, SHA-256 {actualHash}");
+                    {
+                        error = $"File mismatch: {label}\\nExpected: {file.Length} bytes, SHA-256 {hashes[file.Source]}\\nActual: {actualLength} bytes, SHA-256 {actualHash}";
+                        issues.Add(error);
+                    }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                { issues.Add($"Cannot verify {label}: {ex.Message}"); }
+                { error = $"Cannot verify {label}: {ex.Message}"; issues.Add(error); }
+                finally
+                {
+                    if (!token.IsCancellationRequested)
+                        receipt?.Invoke(new(path, file.Length, actualLength, hashes[file.Source], actualHash, error == null && actualHash != null, error));
+                }
             }
             int before = issues.Count;
             VerifyFile(Path.Combine(root, file.Relative), file.Relative);

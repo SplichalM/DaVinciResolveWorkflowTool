@@ -14,7 +14,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
 {
     private static readonly StringComparer Paths = ArchiveFileTransfer.Paths;
     private sealed record Item(Project Project, string Name, string Snapshot, ResolveSnapshot Live, string? Database, string? DatabaseHash);
-    private sealed record ExportedProject(string SourceProjectId, string ProjectName, string ProjectFile, string SHA256);
+    private sealed record ExportedProject(string SourceProjectId, string ProjectName, string ProjectFile, string SHA256, string? RequestedProjectName = null);
 
     internal async Task<ArchiveOutcome> ExecuteAsync(Project[] chosen, Project[] members, string work, string archive,
         string library, ArchiveOptions options, Action<string>? progress, CancellationToken token, bool checkLibrary = true, ArchiveProgressJournal? run = null)
@@ -52,6 +52,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
         string? publishedFolder = null;
         string? staging = null;
         bool cleanupUncertain = false;
+        string? nameWarning = null;
         int removed = 0;
         MoveJournal? journal = null;
         string? quarantine = null;
@@ -119,7 +120,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             var hashes = ArchiveFileTransfer.Copy(plan, staging, progress, token, run, resumed != null);
             run?.Done("CopyFiles");
             run?.Start("VerifyCopiedFiles");
-            ArchiveFileTransfer.Verify(plan, staging, hashes, false, token, () => run?.Verified("VerifyCopiedFiles"));
+            ArchiveFileTransfer.Verify(plan, staging, hashes, false, token, () => run?.Verified("VerifyCopiedFiles"), receipt => run?.RecordChecksum("VerifyCopiedFiles", receipt));
             run?.Done("VerifyCopiedFiles");
             token.ThrowIfCancellationRequested();
             PhysicalPathSafety.Require(root, originalRootIdentity);
@@ -161,6 +162,24 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 run?.Advance("RelinkProjects", item.Project.Id);
                 exports.Add(new(item.Project.Id, item.Name, Path.GetFileName(drp), ArchiveFileTransfer.Hash(drp, token)));
             }
+            run?.Start("VerifyProjectNames");
+            var nameWarnings = new List<string>();
+            for (int i = 0; i < exports.Count; i++)
+            {
+                var export = exports[i];
+                var path = Path.Combine(plan.Destination, export.ProjectFile);
+                var actual = ArchiveExecution.ReadDrpName(path);
+                if (string.Equals(export.ProjectName, actual, StringComparison.Ordinal))
+                    run?.Advance("VerifyProjectNames", export.SourceProjectId);
+                else
+                    nameWarnings.Add(ArchiveExecution.ProjectNameMismatch(export.ProjectName, actual, path));
+                exports[i] = export with { RequestedProjectName = export.ProjectName, ProjectName = actual };
+            }
+            if (nameWarnings.Count != 0)
+            {
+                nameWarning = string.Join("\n", nameWarnings);
+                run?.Warn("VerifyProjectNames", nameWarning);
+            }
 
             void VerifyExports(CancellationToken ct)
             {
@@ -170,7 +189,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             }
             progress?.Invoke("Verifying shared archive");
             run?.Start("VerifyFinalFiles");
-            ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, false, token, () => run?.Verified("VerifyFinalFiles"));
+            ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, false, token, () => run?.Verified("VerifyFinalFiles"), receipt => run?.RecordChecksum("VerifyFinalFiles", receipt));
             run?.Done("VerifyFinalFiles");
             run?.Start("Manifest");
             VerifyExports(token);
@@ -178,7 +197,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             var manifest = new
             {
                 Version = 2, HasUnverifiedDependencies = items.Any(i => i.Live.DependencyWarnings is { Length: > 0 }), SourceProjectId = exports[0].SourceProjectId, ProjectName = exports[0].ProjectName,
-                ProjectFile = exports[0].ProjectFile, Projects = exports,
+                ProjectFile = exports[0].ProjectFile, Projects = exports, NameWarning = nameWarning,
                 LinkedSources = plan.LinkedSources,
                 LinkedArchivePaths = plan.LinkedArchivePaths,
                 DependencyWarnings = items.SelectMany(i => (i.Live.DependencyWarnings ?? []).Select(w => i.Name + ": " + w)).Distinct().ToArray(),
@@ -207,14 +226,14 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             PhysicalPathSafety.Require(plan.Destination, stagingIdentity);
             PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
             using var archiveLease = ArchiveMoveSafety.Publish(plan.Destination, archiveHashes, archiveLengths,
-                manifest.Directories, token, out var finalState);
+                manifest.Directories, token, out var finalState, receipt => run?.RecordChecksum("Publish", receipt));
             publishedFolder = plan.Destination;
             run?.Done("Publish");
             if (manifest.DependencyWarnings.Length != 0)
-                return new(publishedFolder, false, "Archive copy created; originals retained because dependencies require verification: " + string.Join("; ", manifest.DependencyWarnings) + " " + string.Join(" ", cleanupWarnings));
+                return new(publishedFolder, false, "Archive copy created; originals retained because dependencies require verification: " + string.Join("; ", manifest.DependencyWarnings) + " " + string.Join(" ", cleanupWarnings), nameWarning);
             if (cleanupWarnings.Count != 0)
-                return new(publishedFolder, false, "Shared archive verified; originals retained. " + string.Join(" ", cleanupWarnings));
-            if (!options.Move) return new(publishedFolder, false);
+                return new(publishedFolder, false, "Shared archive verified; originals retained. " + string.Join(" ", cleanupWarnings), nameWarning);
+            if (!options.Move) return new(publishedFolder, false, NameWarning: nameWarning);
 
             run?.Start("MovePreflight");
             progress?.Invoke("Rechecking shared projects before Move");
@@ -223,14 +242,14 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             var sourceIdentities = plan.Files.ToDictionary(f => f.Source, f => f.Identity, Paths);
             foreach (var e in original!.Where(x => !x.Value.Directory && x.Value.LinkTarget == null))
                 sourceIdentities[Path.Combine(root, e.Key)] = e.Value.Identity;
-            using var sourceLease = MoveReadLease.Acquire(sourceHashes, token, expectedIdentities: sourceIdentities);
+            using var sourceLease = MoveReadLease.Acquire(sourceHashes, token, expectedIdentities: sourceIdentities, receipt: receipt => run?.RecordChecksum("MovePreflight", receipt));
             void VerifyArchive(CancellationToken ct)
             {
                 try
                 {
                     PhysicalPathSafety.Require(plan.Destination, stagingIdentity);
                     PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
-                    archiveLease.Recheck(ct);
+                    archiveLease.Recheck(ct, receipt => run?.RecordChecksum("ArchiveLeaseRecheck", receipt));
                     ArchiveMoveSafety.VerifyArchiveInventory(plan.Destination, finalState, ct);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -250,7 +269,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 progress?.Invoke($"Removing verified Resolve project {removed + 1}/{items.Count}");
                 VerifyArchive(ct);
                 ArchiveMoveSafety.RequireState(root, original!, ct);
-                sourceLease.Recheck(ct);
+                sourceLease.Recheck(ct, receipt => run?.RecordChecksum("SourceLeaseRecheck", receipt));
                 if (checkLibrary)
                     retainRoot |= CheckMembership(chosen.Where(p => !removedIds.Contains(p.Id)).ToArray(),
                         members.Where(p => !removedIds.Contains(p.Id)).ToArray(), root, work, library, ct, true, removedIds);
@@ -258,7 +277,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 PhysicalPathSafety.Require(root, originalRootIdentity);
                 PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
                 foreach (var remaining in items.Where(i => !removedIds.Contains(i.Project.Id)))
-                    ArchiveMoveSafety.RequireDatabase(remaining.Database, remaining.DatabaseHash, ct);
+                    ArchiveMoveSafety.RequireDatabase(remaining.Database, remaining.DatabaseHash, ct, receipt => run?.RecordChecksum("VerifySourceDatabase", receipt));
                 ct.ThrowIfCancellationRequested();
                 run?.Start("RemoveProjects", detail: item.Project.Id);
                 journal.Record("before-project-removal", item.Project.Id);
@@ -273,7 +292,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 token.ThrowIfCancellationRequested();
             }
             ArchiveMoveSafety.RequireState(root, original!, CancellationToken.None);
-            sourceLease.Recheck(CancellationToken.None);
+            sourceLease.Recheck(CancellationToken.None, receipt => run?.RecordChecksum("SourceLeaseRecheck", receipt));
             VerifyArchive(CancellationToken.None);
             run?.Start("CheckRemaining");
             if (checkLibrary) retainRoot |= HasRemainingUse(root, work, library, CancellationToken.None);
@@ -283,7 +302,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 run?.Skip("Quarantine", "Working folder retained");
                 run?.Skip("RemoveSourceEntries", "Working folder retained");
                 journal.Record("complete-source-retained");
-                return new(publishedFolder, true, "Selected Resolve projects moved. The entire working folder was retained because it is shared or contains unverified files.");
+                return new(publishedFolder, true, "Selected Resolve projects moved. The entire working folder was retained because it is shared or contains unverified files.", nameWarning);
             }
             sourceLease.Dispose();
             ArchiveFileTransfer.Check(root);
@@ -303,16 +322,16 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             run?.Start("RemoveSourceEntries", original!.Count + 1);
             journal.Record("before-cleanup");
             ArchiveMoveSafety.DeleteQuarantine(root, quarantine, original!, sourceHashes, originalRootIdentity,
-                () => VerifyArchive(CancellationToken.None), token, path => run?.Removed(path));
+                () => VerifyArchive(CancellationToken.None), token, path => run?.Removed(path), receipt => run?.RecordChecksum("VerifyQuarantinedSource", receipt));
             run?.Flush();
                 journal.Record("complete");
-            return new(publishedFolder, true);
+            return new(publishedFolder, true, NameWarning: nameWarning);
         }
         catch (Exception ex) when (publishedFolder != null)
         {
             cleanupUncertain = true;
             return new(publishedFolder, false, (File.Exists(Path.Combine(publishedFolder, ArchiveExecution.IncompleteMarker)) ? "Shared archive verification failed. " : "Shared archive verified. ") + $"Move stopped after {removed}/{items.Count} project removals: {ex.Message}" +
-                (quarantine != null ? " Source retained at " + quarantine : "") + (journal != null ? " Recovery log: " + journal.Path : ""));
+                (quarantine != null ? " Source retained at " + quarantine : "") + (journal != null ? " Recovery log: " + journal.Path : ""), nameWarning);
         }
         catch (Exception ex) when (staging != null && ex is not OperationCanceledException)
         { cleanupUncertain = true; throw new IOException(ex.Message + " Incomplete archive retained at " + staging, ex); }

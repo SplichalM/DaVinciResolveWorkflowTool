@@ -26,7 +26,7 @@ internal sealed class MoveReadLease : IDisposable
         return Convert.ToHexString(sha.GetHashAndReset());
     }
     internal static MoveReadLease Acquire(IEnumerable<KeyValuePair<string, string>> expected, CancellationToken token,
-        IReadOnlyDictionary<string, long>? expectedLengths = null, IReadOnlyDictionary<string, PhysicalIdentity?>? expectedIdentities = null)
+        IReadOnlyDictionary<string, long>? expectedLengths = null, IReadOnlyDictionary<string, PhysicalIdentity?>? expectedIdentities = null, Action<ArchiveChecksumReceipt>? receipt = null)
     {
         var result = new MoveReadLease();
         var issues = new List<string>();
@@ -35,6 +35,9 @@ internal sealed class MoveReadLease : IDisposable
             foreach (var file in expected)
             {
                 token.ThrowIfCancellationRequested();
+                long? actualLength = null;
+                string? actualHash = null, error = null;
+                long? expectedLength = expectedLengths != null && expectedLengths.TryGetValue(file.Key, out var saved) ? saved : null;
                 try
                 {
                     ArchiveFileTransfer.Check(file.Key);
@@ -49,6 +52,7 @@ internal sealed class MoveReadLease : IDisposable
                         var before = File.GetLastWriteTimeUtc(file.Key);
                         var length = stream.Length;
                         var actual = Digest(stream, token);
+                        actualLength = length; actualHash = actual;
                         if (actual != file.Value || stream.Length != length ||
                             File.GetLastWriteTimeUtc(file.Key) != before ||
                             (expectedLengths != null && (!expectedLengths.TryGetValue(file.Key, out var savedLength) || savedLength != length)))
@@ -58,24 +62,45 @@ internal sealed class MoveReadLease : IDisposable
                     catch { stream.Dispose(); throw; }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                { issues.Add(file.Key + ": " + ex.Message); }
+                { error = file.Key + ": " + ex.Message; issues.Add(error); }
+                finally
+                {
+                    if (!token.IsCancellationRequested)
+                        receipt?.Invoke(new(file.Key, expectedLength, actualLength, file.Value, actualHash, error == null && actualHash != null, error));
+                }
             }
             if (issues.Count != 0) throw new IOException("File checksum verification failed:\n" + string.Join("\n\n", issues));
             return result;
         }
         catch { result.Dispose(); throw; }
     }
-    internal void Recheck(CancellationToken token)
+    internal void Recheck(CancellationToken token, Action<ArchiveChecksumReceipt>? receipt = null)
     {
         foreach (var (path, file) in files)
         {
             token.ThrowIfCancellationRequested();
-            ArchiveFileTransfer.Check(path);
-            PhysicalPathSafety.Require(path, file.Identity);
-            var info = new FileInfo(path);
-            if (!info.Exists || info.Length != file.Length || info.LastWriteTimeUtc != file.Write ||
-                (!OperatingSystem.IsWindows() && Digest(file.Stream, token) != file.Hash))
-                throw new IOException("Verified file changed during Move: " + path);
+            long? actualLength = null;
+            string? actualHash = null, error = null;
+            try
+            {
+                ArchiveFileTransfer.Check(path);
+                PhysicalPathSafety.Require(path, file.Identity);
+                var info = new FileInfo(path);
+                if (info.Exists) actualLength = info.Length;
+                // Windows lease prevents writes; only non-Windows actually computes a new digest.
+                if (!OperatingSystem.IsWindows()) actualHash = Digest(file.Stream, token);
+                if (!info.Exists || info.Length != file.Length || info.LastWriteTimeUtc != file.Write ||
+                    (actualHash != null && actualHash != file.Hash))
+                    throw new IOException("Verified file changed during Move: " + path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { error = ex.Message; throw; }
+            finally
+            {
+                if (!token.IsCancellationRequested)
+                    receipt?.Invoke(new(path, file.Length, actualLength, file.Hash, actualHash,
+                        error == null, error ?? (actualHash == null ? "Read-only lease metadata verified; checksum not recomputed" : null)));
+            }
         }
     }
     public void Dispose()
@@ -132,7 +157,7 @@ internal static class ArchiveMoveSafety
     // Both Copy and Move pass through this publication gate. Keep the read lease until the caller finishes.
     internal static MoveReadLease Publish(string root, Dictionary<string, string> hashes,
         Dictionary<string, long> lengths, IEnumerable<string> directories, CancellationToken token,
-        out Dictionary<string, ArchiveExecution.SourceEntry> finalState)
+        out Dictionary<string, ArchiveExecution.SourceEntry> finalState, Action<ArchiveChecksumReceipt>? receipt = null)
     {
         var expectedDirectories = directories.ToArray();
         // Compare file sets and hashes even when an inventory mismatch already exists, so one dialog
@@ -143,12 +168,12 @@ internal static class ArchiveMoveSafety
         MoveReadLease? lease = null;
         try
         {
-            try { lease = MoveReadLease.Acquire(hashes, token, lengths); }
+            try { lease = MoveReadLease.Acquire(hashes, token, lengths, receipt: receipt); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { errors.Add(ex.Message); }
             if (errors.Count != 0) throw new IOException(string.Join("\n\n", errors));
             if (lease == null) throw new IOException("Archive verification lease unavailable.");
             finalState = PublishedState(root, hashes, expectedDirectories, token);
-            lease.Recheck(token);
+            lease.Recheck(token, receipt);
             token.ThrowIfCancellationRequested();
             var marker = Path.Combine(root, ArchiveExecution.IncompleteMarker);
             ArchiveFileTransfer.Check(marker);
@@ -195,13 +220,16 @@ internal static class ArchiveMoveSafety
         if (errors.Count != 0)
             throw new IOException("The verified archive inventory changed; source cleanup stopped:\n" + string.Join("\n", errors));
     }
-    internal static void RequireDatabase(string? path, string? expectedHash, CancellationToken token)
+    internal static void RequireDatabase(string? path, string? expectedHash, CancellationToken token, Action<ArchiveChecksumReceipt>? receipt = null)
     {
-        if (path != null && (expectedHash == null || ArchiveFileTransfer.Hash(path, token) != expectedHash))
-            throw new IOException("The Resolve project changed after its export. Original retained.");
+        if (path == null) return;
+        var actual = ArchiveFileTransfer.Hash(path, token);
+        var ok = expectedHash != null && actual == expectedHash;
+        receipt?.Invoke(new(path, null, new FileInfo(path).Length, expectedHash, actual, ok));
+        if (!ok) throw new IOException("The Resolve project changed after its export. Original retained.");
     }
     internal static void DeleteQuarantine(string root, string quarantine, Dictionary<string, ArchiveExecution.SourceEntry> initial,
-        Dictionary<string, string> sourceHashes, PhysicalIdentity? rootIdentity, Action verifyArchive, CancellationToken token, Action<string>? removed = null)
+        Dictionary<string, string> sourceHashes, PhysicalIdentity? rootIdentity, Action verifyArchive, CancellationToken token, Action<string>? removed = null, Action<ArchiveChecksumReceipt>? receipt = null)
     {
         PhysicalPathSafety.RequireMoveSupport(true);
         PhysicalPathSafety.Require(quarantine, rootIdentity);
@@ -210,8 +238,11 @@ internal static class ArchiveMoveSafety
         {
             var original = Path.Combine(root, entry.Key);
             var moved = Path.Combine(quarantine, entry.Key);
-            if (!sourceHashes.TryGetValue(original, out var hash) || ArchiveFileTransfer.Hash(moved, token) != hash)
-                throw new IOException("Source checksum changed. Data retained at " + quarantine);
+            sourceHashes.TryGetValue(original, out var hash);
+            var actual = ArchiveFileTransfer.Hash(moved, token);
+            bool ok = hash != null && actual == hash;
+            receipt?.Invoke(new(moved, entry.Value.Length, new FileInfo(moved).Length, hash, actual, ok));
+            if (!ok) throw new IOException("Source checksum changed. Data retained at " + quarantine);
         }
         verifyArchive();
         RequireState(quarantine, initial, token);
@@ -230,9 +261,11 @@ internal static class ArchiveMoveSafety
             var path = Path.Combine(quarantine, entry.Key);
             ArchiveFileTransfer.Check(path);
             var info = new FileInfo(path);
-            if (info.Length != entry.Value.Length || info.LastWriteTimeUtc != entry.Value.Written ||
-                ArchiveFileTransfer.Hash(path, token) != sourceHashes[Path.Combine(root, entry.Key)])
-                throw new IOException("Source changed during cleanup: " + quarantine);
+            var expected = sourceHashes[Path.Combine(root, entry.Key)];
+            var actual = ArchiveFileTransfer.Hash(path, token);
+            bool ok = info.Length == entry.Value.Length && info.LastWriteTimeUtc == entry.Value.Written && actual == expected;
+            receipt?.Invoke(new(path, entry.Value.Length, info.Length, expected, actual, ok, "Before verified handle deletion"));
+            if (!ok) throw new IOException("Source changed during cleanup: " + quarantine);
             PhysicalPathSafety.Require(quarantine, rootIdentity);
             PhysicalPathSafety.DeleteFile(path, entry.Value.Identity ?? throw new IOException("Unverified physical source identity"), sourceHashes[Path.Combine(root, entry.Key)], token);
             removed?.Invoke(path);

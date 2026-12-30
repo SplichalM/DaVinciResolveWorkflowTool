@@ -11,7 +11,7 @@ using Project = DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.Proje
 
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
-internal sealed record ArchiveOutcome(string Folder, bool SourceRemoved, string? Warning = null);
+internal sealed record ArchiveOutcome(string Folder, bool SourceRemoved, string? Warning = null, string? NameWarning = null);
 internal sealed class ArchiveExecution(IArchiveResolve resolve)
 {
     internal const string IncompleteMarker = ".archive-incomplete";
@@ -47,6 +47,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         string? staging = null;
         bool published = false;
         bool preserveScratch = false;
+        string? nameWarning = null;
         string? quarantine = null;
         MoveJournal? journal = null;
         try
@@ -100,7 +101,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             run?.Done("CopyFiles");
             run?.Start("VerifyCopiedFiles");
             progress?.Invoke("Verifying SHA-256 checksums");
-            ArchiveFileTransfer.Verify(plan, staging, hashes, false, token, () => run?.Verified("VerifyCopiedFiles"));
+            ArchiveFileTransfer.Verify(plan, staging, hashes, false, token, () => run?.Verified("VerifyCopiedFiles"), receipt => run?.RecordChecksum("VerifyCopiedFiles", receipt));
             run?.Done("VerifyCopiedFiles");
             token.ThrowIfCancellationRequested();
             // The final pathname must already exist when Resolve relinks the media.
@@ -130,9 +131,18 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             preserveScratch = cleanupWarning != null;
             ValidateDrp(drp);
             run?.Advance("RelinkProjects", project.Id);
+            run?.Start("VerifyProjectNames");
+            var actualName = ReadDrpName(drp);
+            if (string.Equals(options.ResolveName, actualName, StringComparison.Ordinal))
+                run?.Advance("VerifyProjectNames", project.Id);
+            else
+            {
+                nameWarning = ProjectNameMismatch(options.ResolveName, actualName, drp);
+                run?.Warn("VerifyProjectNames", nameWarning);
+            }
             progress?.Invoke("Verifying final archive");
             run?.Start("VerifyFinalFiles");
-            ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, false, token, () => run?.Verified("VerifyFinalFiles"));
+            ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, false, token, () => run?.Verified("VerifyFinalFiles"), receipt => run?.RecordChecksum("VerifyFinalFiles", receipt));
             run?.Done("VerifyFinalFiles");
             run?.Start("Manifest");
             var drpHash = ArchiveFileTransfer.Hash(drp, token);
@@ -140,7 +150,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             var manifestState = SourceState(plan.Destination, token);
             var manifest = new
             {
-                Version = 1, HasUnverifiedDependencies = live.DependencyWarnings is { Length: > 0 }, SourceProjectId = project.Id, ProjectName = options.ResolveName, ProjectFile = Path.GetFileName(drp),
+                Version = 1, HasUnverifiedDependencies = live.DependencyWarnings is { Length: > 0 }, SourceProjectId = project.Id, ProjectName = actualName, RequestedProjectName = options.ResolveName, NameWarning = nameWarning, ProjectFile = Path.GetFileName(drp),
                 DependencyWarnings = live.DependencyWarnings ?? [],
                 LinkedSources = plan.LinkedSources,
                 LinkedArchivePaths = plan.LinkedArchivePaths,
@@ -174,38 +184,38 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             PhysicalPathSafety.Require(plan.Destination, stagingIdentity);
             PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
             using var archiveLease = ArchiveMoveSafety.Publish(plan.Destination, archiveHashes, archiveLengths,
-                manifest.Directories, token, out var finalState);
+                manifest.Directories, token, out var finalState, receipt => run?.RecordChecksum("Publish", receipt));
             published = true;
             run?.Done("Publish");
             if (live.DependencyWarnings is { Length: > 0 })
             {
                 preserveScratch = cleanupWarning != null;
-                return new(plan.Destination, false, "Archive copy created; original retained because dependencies require verification: " + string.Join("; ", live.DependencyWarnings) + " " + cleanupWarning);
+                return new(plan.Destination, false, "Archive copy created; original retained because dependencies require verification: " + string.Join("; ", live.DependencyWarnings) + " " + cleanupWarning, nameWarning);
             }
             if (cleanupWarning != null)
             {
                 preserveScratch = true;
-                return new(plan.Destination, false, "Archive verified; original retained. " + cleanupWarning);
+                return new(plan.Destination, false, "Archive verified; original retained. " + cleanupWarning, nameWarning);
             }
-            if (!options.Move) return new(plan.Destination, false);
+            if (!options.Move) return new(plan.Destination, false, NameWarning: nameWarning);
 
             // No destructive action until every source and archive file has been rechecked and leased.
             run?.Start("MovePreflight");
             progress?.Invoke("Rechecking original before Move");
             if (!plan.CoversSource(originalState!))
-                return new(plan.Destination, false, "Archive verified; unarchived files outside proven excluded helper categories. Original retained.");
+                return new(plan.Destination, false, "Archive verified; unarchived files outside proven excluded helper categories. Original retained.", nameWarning);
             var sourceHashes = ArchiveMoveSafety.CombineSourceHashes(hashes, excludedHashes!);
             var sourceIdentities = plan.Files.ToDictionary(f => f.Source, f => f.Identity, Paths);
             foreach (var e in originalState!.Where(x => !x.Value.Directory && x.Value.LinkTarget == null))
                 sourceIdentities[Path.Combine(root, e.Key)] = e.Value.Identity;
-            using var sourceLease = MoveReadLease.Acquire(sourceHashes, token, expectedIdentities: sourceIdentities);
+            using var sourceLease = MoveReadLease.Acquire(sourceHashes, token, expectedIdentities: sourceIdentities, receipt: receipt => run?.RecordChecksum("MovePreflight", receipt));
             void VerifyArchive(CancellationToken ct)
             {
                 try
                 {
                     PhysicalPathSafety.Require(plan.Destination, stagingIdentity);
                     PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
-                    archiveLease.Recheck(ct);
+                    archiveLease.Recheck(ct, receipt => run?.RecordChecksum("ArchiveLeaseRecheck", receipt));
                     ArchiveMoveSafety.VerifyArchiveInventory(plan.Destination, finalState, ct);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -216,12 +226,12 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             }
             VerifyArchive(token);
             ArchiveMoveSafety.RequireState(root, originalState!, token);
-            sourceLease.Recheck(token);
+            sourceLease.Recheck(token, receipt => run?.RecordChecksum("SourceLeaseRecheck", receipt));
             if (checkLibrary) CheckShared(project, work, library, token);
             ArchiveMoveSafety.RequireState(root, originalState!, token);
             PhysicalPathSafety.Require(root, originalRootIdentity);
             PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
-            ArchiveMoveSafety.RequireDatabase(database, dbHash, token); // Last slow check before the native call.
+            ArchiveMoveSafety.RequireDatabase(database, dbHash, token, receipt => run?.RecordChecksum("VerifySourceDatabase", receipt)); // Last slow check before the native call.
             token.ThrowIfCancellationRequested();
             var renamed = Path.Combine(Path.GetDirectoryName(root)!, ".archive-moved-" + Guid.NewGuid().ToString("N"));
             journal = new MoveJournal(root, plan.Destination, renamed, [project.Id]);
@@ -237,11 +247,11 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             token.ThrowIfCancellationRequested();
             // Keep archive handles open through cleanup, but release source handles before renaming.
             ArchiveMoveSafety.RequireState(root, originalState!, CancellationToken.None);
-            sourceLease.Recheck(CancellationToken.None);
+            sourceLease.Recheck(CancellationToken.None, receipt => run?.RecordChecksum("SourceLeaseRecheck", receipt));
             VerifyArchive(CancellationToken.None);
             run?.Start("CheckRemaining");
             if (checkLibrary && SharedArchiveExecution.HasRemainingUse(root, work, library, CancellationToken.None))
-                return new(plan.Destination, false, "Archive verified; another project needs the original files. Recovery log: " + journal.Path);
+                return new(plan.Destination, false, "Archive verified; another project needs the original files. Recovery log: " + journal.Path, nameWarning);
             run?.Done("CheckRemaining");
             sourceLease.Dispose();
             quarantine = root;
@@ -264,19 +274,19 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 run?.Start("RemoveSourceEntries", originalState!.Count + 1);
                 journal.Record("before-cleanup");
                 ArchiveMoveSafety.DeleteQuarantine(root, quarantine, originalState!, sourceHashes, originalRootIdentity,
-                    () => VerifyArchive(CancellationToken.None), token, path => run?.Removed(path));
+                    () => VerifyArchive(CancellationToken.None), token, path => run?.Removed(path), receipt => run?.RecordChecksum("VerifyQuarantinedSource", receipt));
                 run?.Flush();
                 journal.Record("complete");
-                return new(plan.Destination, true);
+                return new(plan.Destination, true, NameWarning: nameWarning);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
             {
-                return new(plan.Destination, false, (File.Exists(Path.Combine(plan.Destination, IncompleteMarker)) ? "Archive verification failed; remaining original files retained in " : "Archive verified; original files retained in ") + quarantine + ". " + ex.Message + " Recovery log: " + journal.Path);
+                return new(plan.Destination, false, (File.Exists(Path.Combine(plan.Destination, IncompleteMarker)) ? "Archive verification failed; remaining original files retained in " : "Archive verified; original files retained in ") + quarantine + ". " + ex.Message + " Recovery log: " + journal.Path, nameWarning);
             }
         }
         catch (Exception ex) when (published && (ex is IOException or UnauthorizedAccessException or OperationCanceledException))
         {
-            return new(staging!, false, (File.Exists(Path.Combine(staging!, IncompleteMarker)) ? "Archive verification failed. Original cleanup stopped: " : "Archive verified. Original cleanup stopped: ") + ex.Message + (journal != null ? " Recovery log: " + journal.Path : ""));
+            return new(staging!, false, (File.Exists(Path.Combine(staging!, IncompleteMarker)) ? "Archive verification failed. Original cleanup stopped: " : "Archive verified. Original cleanup stopped: ") + ex.Message + (journal != null ? " Recovery log: " + journal.Path : ""), nameWarning);
         }
         catch (Exception ex) when (staging != null && !published && ex is not OperationCanceledException)
         {
@@ -354,6 +364,45 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 throw new IOException("Cannot prove the working folder is exclusive to this project. Use Copy to keep the original.");
         }
         finally { foreach (var p in scan.Projects) p.DisposeThumbnails(); }
+    }
+
+    internal static string ProjectNameMismatch(string expected, string actual, string path) =>
+        $"Expected name: {expected}\nCurrent name: {actual}\nExport: {path}";
+
+    internal static string ReadDrpName(string path, bool verifyFull = true)
+    {
+        ArchiveFileTransfer.Check(path);
+        using var zip = ZipFile.OpenRead(path);
+        var entries = zip.Entries.Where(e => e.FullName == "project.xml").ToArray();
+        if (entries.Length != 1 || entries[0].Length <= 0 || entries[0].Length > 1024L * 1024 * 1024)
+            throw new IOException("Missing, duplicate or oversized DRP project.xml: " + path);
+        using var stream = entries[0].Open();
+        // Native Resolve XML has C++ names such as ListMgt::LmPowerNodeList.
+        // Disable namespace interpretation, prohibit DTDs/entities, and scan the complete document.
+        using var reader = new System.Xml.XmlTextReader(stream)
+        {
+            Namespaces = false, DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null
+        };
+        string? actual = null;
+        try
+        {
+            if (reader.MoveToContent() != System.Xml.XmlNodeType.Element || reader.Name != "SM_Project")
+                throw new IOException("Unexpected DRP XML project root: " + path);
+            while (!reader.EOF)
+            {
+                if (reader.Depth == 1 && reader.NodeType == System.Xml.XmlNodeType.Element && reader.Name == "ProjectName")
+                {
+                    if (actual != null) throw new IOException("Duplicate DRP project name: " + path);
+                    actual = reader.ReadElementContentAsString();
+                    if (!verifyFull && !string.IsNullOrWhiteSpace(actual)) return actual;
+                    continue;
+                }
+                reader.Read();
+            }
+        }
+        catch (System.Xml.XmlException ex) { throw new IOException("Invalid exported DRP project metadata: " + path, ex); }
+        if (string.IsNullOrWhiteSpace(actual)) throw new IOException("Missing exported DRP project name: " + path);
+        return actual;
     }
 
     internal static void ValidateDrp(string path)

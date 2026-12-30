@@ -68,7 +68,7 @@ public sealed class SharedArchiveExecutionTests
         {
             using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
             using var writer = new StreamWriter(zip.CreateEntry("project.xml").Open());
-            writer.Write($"<SM_Project><ProjectName>{name}</ProjectName></SM_Project>");
+            writer.Write($"<SM_Project><ProjectName>{System.Security.SecurityElement.Escape(name)}</ProjectName><ListMgt::LmPowerNodeList/></SM_Project>");
         }
     }
 

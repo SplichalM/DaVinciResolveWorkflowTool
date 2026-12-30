@@ -40,6 +40,7 @@ public sealed class ArchiveExecutionTests
         public bool Removed;
         public Action? NativeCleanup;
         public string? ExportedName;
+        public string? WrongExportName;
         public string? CleanupWarning;
         public Dictionary<string, string>? Linked;
         public string[] ExtraMedia = [];
@@ -48,7 +49,7 @@ public sealed class ArchiveExecutionTests
         public string[]? DependencyWarnings, SupplementalFiles;
         public Dictionary<string, string>? LinkedFusion;
         public Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
-        { Drp(snapshot); return Task.FromResult(new ResolveSnapshot([f.Media, f.External, ..ExtraMedia], [f.Proxy], WorkingPaths: WorkingPaths, FusionBindings: FusionBindings, DependencyWarnings: DependencyWarnings, SupplementalFiles: SupplementalFiles)); }
+        { Drp(snapshot, name); return Task.FromResult(new ResolveSnapshot([f.Media, f.External, ..ExtraMedia], [f.Proxy], WorkingPaths: WorkingPaths, FusionBindings: FusionBindings, DependencyWarnings: DependencyWarnings, SupplementalFiles: SupplementalFiles)); }
         public Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
             string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
             bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, CancellationToken token)
@@ -62,7 +63,7 @@ public sealed class ArchiveExecutionTests
             Assert.IsTrue(fusion.Values.All(File.Exists));
             if (AlterTarget) File.WriteAllText(media[f.Media], "altered");
             if (AlterSource) Fixture.Put(Path.Combine(f.Root, "Documents", "new.txt"), "new file");
-            Drp(output);
+            Drp(output, WrongExportName ?? resolveName);
             return Task.FromResult(CleanupWarning);
         }
         public Task RemoveIsolatedAsync(string name, string id, string scratch, string? expectedDatabaseHash, CancellationToken token)
@@ -75,11 +76,11 @@ public sealed class ArchiveExecutionTests
             NativeCleanup?.Invoke();
             return Task.CompletedTask;
         }
-        private static void Drp(string path)
+        private static void Drp(string path, string name)
         {
             using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
             using var entry = new StreamWriter(zip.CreateEntry("project.xml").Open());
-            entry.Write("<SM_Project><ProjectName>Test</ProjectName></SM_Project>");
+            entry.Write("<SM_Project><ProjectName>" + System.Security.SecurityElement.Escape(name) + "</ProjectName><ListMgt::LmPowerNodeList/></SM_Project>");
         }
     }
 
@@ -96,10 +97,85 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public void ArchiveHeaderUsesResolveNamesAndFullProjectAndDestinationPaths()
+    {
+        using var f = new Fixture();
+        var header = DaVinciResolveWorkflowTool.ViewModels.ProjectArchiverViewModel.ArchiveHeader(
+            [f.Project, f.Project with { Name = "Second Resolve project" }], f.Archive, "Renamed archive folder");
+        Assert.AreEqual("Original project, Second Resolve project", header.Names);
+        Assert.AreEqual(Path.GetFullPath(f.Root), header.ProjectFolder);
+        Assert.AreEqual(Path.Combine(f.Archive, "Renamed archive folder"), header.ArchiveFolder);
+    }
+
+    [TestMethod]
+    public async Task ResultReportContainsActualVerifiedHashesAndCanBeExportedTwice()
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f) { WrongExportName = "Actual title" };
+        using var run = new ArchiveProgressJournal(Path.Combine(f.Archive, "test-report.db"));
+        run.Begin("""{"project":"Synthetic","move":false}""", 1, false);
+        run.Start("Library"); run.Done("Library"); run.Start("Selection"); run.Done("Selection");
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Requested title", false, false, false, false), null, default, false, run);
+        var progress = run.ReadProgress().AsResult(result.NameWarning);
+        run.PrepareResult(true, result.NameWarning);
+        Assert.IsTrue(progress.CompletedPercent < 100);
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            using var stream = new MemoryStream();
+            run.ExportReport(stream, progress, result.NameWarning, true);
+            using var doc = System.Text.Json.JsonDocument.Parse(stream.ToArray());
+            var root = doc.RootElement;
+            Assert.IsTrue(root.GetProperty("archiveCompleted").GetBoolean());
+            Assert.AreEqual(100, root.GetProperty("completedPercent").GetInt32() + root.GetProperty("incompletePercent").GetInt32());
+            Assert.HasCount(22, root.GetProperty("steps").EnumerateArray().ToArray());
+            var name = root.GetProperty("steps").EnumerateArray().Single(x => x.GetProperty("key").GetString() == "VerifyProjectNames");
+            StringAssert.Contains(name.GetProperty("detail").GetString()!, "Actual title");
+            Assert.AreEqual("Warning", name.GetProperty("state").GetString());
+            var checks = root.GetProperty("checksumVerifications").EnumerateArray().ToArray();
+            Assert.IsTrue(checks.Any(x => x.GetProperty("stage").GetString() == "Publish" &&
+                x.GetProperty("path").GetString()!.EndsWith("project.drp") && x.GetProperty("verified").GetBoolean()));
+            var copied = checks.First(x => x.GetProperty("stage").GetString() == "VerifyCopiedFiles");
+            Assert.AreEqual(copied.GetProperty("expectedSha256").GetString(), copied.GetProperty("actualSha256").GetString());
+            Assert.IsTrue(copied.GetProperty("verified").GetBoolean());
+        }
+        run.Finish(true, null);
+        Assert.IsNull(run.Recover());
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task WrongExportNameReportsActualNameAndCompletesVerifiedArchive(bool move)
+    {
+        if (move && !OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f) { WrongExportName = "not the selected name" };
+        using var run = new ArchiveProgressJournal(Path.Combine(f.Archive, "test-progress.db"));
+        run.Begin("synthetic", 1, move);
+        run.Start("Library"); run.Done("Library"); run.Start("Selection"); run.Done("Selection");
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project,
+            f.Work, f.Archive, "", new("Moved", "Correct & name", false, false, false, move), null, default, false, run);
+        StringAssert.Contains(result.NameWarning!, "Correct & name");
+        StringAssert.Contains(result.NameWarning!, "not the selected name");
+        Assert.AreEqual(move, resolve.Removed);
+        Assert.AreEqual(!move, File.Exists(f.Media));
+        Assert.IsFalse(File.Exists(Path.Combine(result.Folder, ArchiveExecution.IncompleteMarker)));
+        var step = run.ReadProgress().Steps.Single(s => s.Key == "VerifyProjectNames");
+        Assert.IsTrue(step.Warning);
+        Assert.IsFalse(step.Complete);
+        Assert.AreEqual(0L, step.Current);
+        Assert.AreEqual(1L, step.Target);
+        using var manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(result.Folder, ArchiveExecution.Manifest)));
+        Assert.AreEqual("not the selected name", manifest.RootElement.GetProperty("ProjectName").GetString());
+        run.Finish(true, null);
+    }
+
+    [TestMethod]
     public void LiveProgressUsesKnownAndUnknownTargetsWithoutClaimingEarlyCompletion()
     {
         var initial = ArchiveProgressJournal.InitialProgress(3, false);
-        Assert.HasCount(21, initial.Steps);
+        Assert.HasCount(22, initial.Steps);
         Assert.AreEqual(0, initial.Percent);
         Assert.AreEqual("0 / 3", initial.Steps.Single(s => s.Key == "Snapshots").Counter);
         Assert.AreEqual("0 / -", initial.Steps.Single(s => s.Key == "CopyFiles").Counter);
@@ -663,7 +739,7 @@ public sealed class ArchiveExecutionTests
             new("Copy", "Original project", false, false, false, false), null, default, false);
         Assert.AreEqual("manual backup", File.ReadAllText(Path.Combine(result.Folder, "project.drp")));
         Assert.IsTrue(File.Exists(Path.Combine(result.Folder, "project-archive-1.drp")));
-        Assert.AreEqual("Test", ArchivedProjects.Scan(f.Archive).Projects.Single().ArchivedResolveName);
+        Assert.AreEqual("Original project", ArchivedProjects.Scan(f.Archive).Projects.Single().ArchivedResolveName);
     }
 
     [TestMethod]
