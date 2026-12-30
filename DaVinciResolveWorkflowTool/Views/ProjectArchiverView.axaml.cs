@@ -11,9 +11,20 @@ public partial class ProjectArchiverView : UserControl
 {
     public ProjectArchiverView() => InitializeComponent();
 
+    private async void ActiveClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) await model.SetModeAsync(false); }
+    private async void ArchivedClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) await model.SetModeAsync(true); }
+
     private async void RefreshClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (DataContext is ViewModels.ProjectArchiverViewModel model) await model.RefreshAsync();
+    }
+
+    private void ThumbnailMoved(object? sender, PointerEventArgs e)
+    {
+        if (sender is Border { DataContext: ProjectArchiverDataModel project } border)
+            project.SelectThumbnail(e.GetPosition(border).X, border.Bounds.Width);
     }
 
     private void CardPressed(object? sender, PointerPressedEventArgs e)
