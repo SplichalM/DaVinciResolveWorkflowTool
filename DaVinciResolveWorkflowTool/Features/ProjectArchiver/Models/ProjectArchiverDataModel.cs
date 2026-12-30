@@ -46,12 +46,15 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
     }
 
     public bool CanOpen => bytes.HasValue;
+    public long? MeasuredBytes => bytes;
+    public bool SizeMeasured => measured;
 
     public void SetSize(long? result)
     {
         bytes = result;
         measured = true;
         PropertyChanged?.Invoke(this, new(nameof(Size)));
+        PropertyChanged?.Invoke(this, new(nameof(MeasuredBytes)));
         PropertyChanged?.Invoke(this, new(nameof(CanOpen)));
     }
 

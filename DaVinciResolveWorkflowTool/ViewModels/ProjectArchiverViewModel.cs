@@ -64,9 +64,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
 
     public bool HasSelection => selected != null;
     public bool ShowDetails => selected?.DetailsActive == true;
-    public bool ShowArchiveSettings => HasSelection && !ShowDetails;
+    public bool ShowArchiveSettings => HasSelection && !Archived && !ShowDetails;
 
-    public void SelectCard(Project project) => ShowPanel(project, false);
+    public void SelectCard(Project project) => ShowPanel(project, project.IsArchived);
     public void ClosePanel() => ShowPanel(null, false);
 
     public void ToggleDetails(Project project)
@@ -75,16 +75,81 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         else ShowPanel(project, true);
     }
 
+    private CancellationTokenSource? destinationRequest;
+    private void SelectedChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(Project.MeasuredBytes)) NotifySettings();
+    }
     private void ShowPanel(Project? project, bool details)
     {
+        if (!ReferenceEquals(selected, project))
+        {
+            if (selected != null) selected.PropertyChanged -= SelectedChanged;
+            ResetArchiveSettings();
+            if (project != null) project.PropertyChanged += SelectedChanged;
+        }
         if (selected != null) selected.DetailsActive = false;
         selected = project;
+        if (selected != null && selected.IsArchived) details = true;
         if (selected != null) selected.DetailsActive = details;
         PropertyChanged?.Invoke(this, new(nameof(SelectedProject)));
         PropertyChanged?.Invoke(this, new(nameof(HasSelection)));
         PropertyChanged?.Invoke(this, new(nameof(ShowDetails)));
         PropertyChanged?.Invoke(this, new(nameof(ShowArchiveSettings)));
+        NotifySettings();
+        if (ShowArchiveSettings) _ = LoadDestinationAsync();
     }
+
+    private void ResetArchiveSettings()
+    {
+        destinationRequest?.Cancel();
+        changeProjectName = false;
+        unifyNames = 0;
+        NewProjectName = "";
+        IncludeProxy = IncludeCache = IncludeOptimized = false;
+        ProxyInfo = CacheInfo = OptimizedInfo = false;
+        ArchiveFreeSpace = "Unavailable";
+    }
+    private async Task LoadDestinationAsync()
+    {
+        destinationRequest?.Cancel();
+        using var request = new CancellationTokenSource();
+        destinationRequest = request;
+        ArchiveFreeSpace = "Calculating…";
+        NotifySettings();
+        try
+        {
+            var value = await Task.Run(() => ProjectVolume.Read(settings?.ArchiveFolder ?? "").Capacity, request.Token);
+            if (!request.IsCancellationRequested) { ArchiveFreeSpace = value.Ready ? value.FreeText : "Unavailable"; NotifySettings(); }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { if (!request.IsCancellationRequested) { ArchiveFreeSpace = "Unavailable"; NotifySettings(); } }
+        finally { if (ReferenceEquals(destinationRequest, request)) destinationRequest = null; }
+    }
+    public string ArchiveFreeSpace { get; private set; } = "Unavailable";
+    private void NotifySettings() => PropertyChanged?.Invoke(this, new(null));
+    private bool changeProjectName;
+    public bool ChangeProjectName
+    {
+        get => changeProjectName;
+        set { changeProjectName = value; if (value) unifyNames = 0; NotifySettings(); }
+    }
+    public string NewProjectName { get; set; } = "";
+    public string? RequestedName => ChangeProjectName && !string.IsNullOrWhiteSpace(NewProjectName) ? NewProjectName.Trim() : null;
+    private int unifyNames;
+    public string UnifyNamesLabel => unifyNames switch { 1 => "Use Resolve Project Name", 2 => "Use Project Folder Name", _ => "Off" };
+    public void CycleNames() { unifyNames = (unifyNames + 1) % 3; if (unifyNames != 0) changeProjectName = false; NotifySettings(); }
+    public string FolderNamePlaceholder => selected?.Roots.Length == 1 ? System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(selected.Roots[0])) : "Unavailable";
+    public bool IncludeProxy { get; set { if (field == value) return; field = value; NotifySettings(); } }
+    public bool IncludeCache { get; set { if (field == value) return; field = value; NotifySettings(); } }
+    public bool IncludeOptimized { get; set { if (field == value) return; field = value; NotifySettings(); } }
+    public bool ProxyInfo { get; set { if (field == value) return; field = value; NotifySettings(); } }
+    public bool CacheInfo { get; set { if (field == value) return; field = value; NotifySettings(); } }
+    public bool OptimizedInfo { get; set { if (field == value) return; field = value; NotifySettings(); } }
+    public string ArchiveEstimate => selected?.MeasuredBytes is long bytes
+        ? $"Folder: {bytes / 1073741824d:0.##} GB · total unavailable"
+        : selected?.SizeMeasured == false ? "Calculating…" : "Unavailable";
+    public string ArchiveEstimateWarning => "Folder size includes unclassified files. External media and optional sizes are unverified; the final total is unavailable.";
 
     public int SortIndex
     {

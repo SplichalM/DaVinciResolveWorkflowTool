@@ -42,6 +42,9 @@ public partial class ProjectArchiverView : UserControl
         if (DataContext is ViewModels.ProjectArchiverViewModel model) model.ClosePanel();
     }
 
+    private void CycleNamesClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.CycleNames(); }
+
     private void DetailsClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         e.Handled = true;

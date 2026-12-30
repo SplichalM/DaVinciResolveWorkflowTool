@@ -167,6 +167,60 @@ public sealed class ProjectCatalogTests
     }
 
     [TestMethod]
+    public async Task ArchiveSettingsAreScopedToActiveSelectionAndReset()
+    {
+        var model = new ProjectArchiverViewModel();
+        var active = new ProjectArchiverDataModel("Resolve name", "id", [Root], 0, 0, 0, null);
+        var archived = active with { IsArchived = true };
+        model.SelectCard(active);
+        Assert.IsTrue(model.ShowArchiveSettings);
+        Assert.AreEqual(Path.GetFileName(Root), model.FolderNamePlaceholder);
+        Assert.AreEqual("Off", model.UnifyNamesLabel);
+        Assert.IsFalse(model.ChangeProjectName);
+        model.ChangeProjectName = true;
+        model.NewProjectName = "   ";
+        Assert.IsNull(model.RequestedName);
+        model.NewProjectName = " New name ";
+        Assert.AreEqual("New name", model.RequestedName);
+        model.CycleNames();
+        Assert.IsFalse(model.ChangeProjectName);
+        Assert.AreEqual("Use Resolve Project Name", model.UnifyNamesLabel);
+        model.CycleNames();
+        Assert.AreEqual("Use Project Folder Name", model.UnifyNamesLabel);
+        model.CycleNames();
+        Assert.AreEqual("Off", model.UnifyNamesLabel);
+        model.CycleNames();
+        model.ChangeProjectName = true;
+        Assert.AreEqual("Off", model.UnifyNamesLabel);
+        model.IncludeProxy = true;
+        model.ProxyInfo = true;
+        Assert.IsTrue(model.IncludeProxy);
+        Assert.IsTrue(model.ProxyInfo);
+        Assert.AreEqual("Calculating…", model.ArchiveEstimate);
+        active.SetSize(1073741824);
+        StringAssert.Contains(model.ArchiveEstimate, "1 GB");
+        StringAssert.Contains(model.ArchiveEstimate, "unavailable");
+        var estimate = model.ArchiveEstimate;
+        model.IncludeCache = true;
+        model.IncludeOptimized = true;
+        Assert.AreEqual(estimate, model.ArchiveEstimate, "Unknown classifications must not be counted twice.");
+        model.ProxyInfo = false;
+        Assert.IsFalse(model.ProxyInfo);
+        model.ClosePanel();
+        model.SelectCard(active);
+        Assert.IsFalse(model.IncludeProxy);
+        Assert.IsFalse(model.ProxyInfo);
+        Assert.IsFalse(model.ChangeProjectName);
+        Assert.AreEqual("", model.NewProjectName);
+        model.SelectCard(archived);
+        Assert.IsFalse(model.ShowArchiveSettings);
+        Assert.IsTrue(model.ShowDetails);
+        await model.SetModeAsync(true);
+        Assert.IsFalse(model.HasSelection);
+        model.Dispose();
+    }
+
+    [TestMethod]
     public async Task CatalogReportsSingularAndPluralProjectCounts()
     {
         var settings = new Features.Settings.Services.SettingsService(
