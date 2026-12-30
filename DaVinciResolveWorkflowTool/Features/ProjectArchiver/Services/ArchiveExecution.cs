@@ -39,8 +39,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         if (checkLibrary) { PhysicalPathSafety.Separate(root, library); PhysicalPathSafety.Separate(archiveRoot, library); }
         var originalRootIdentity = PhysicalPathSafety.Identity(root);
         var originalArchiveRootIdentity = PhysicalPathSafety.Identity(archiveRoot);
-        var scratch = Directory.CreateTempSubdirectory("resolve-archive-");
-        string snapshot = Path.Combine(scratch.FullName, "source.drp");
+        var scratch = new ScratchWorkspace("resolve-archive-");
+        string snapshot = scratch.NewPath("source.drp");
         string? staging = null;
         bool published = false;
         bool preserveScratch = false;
@@ -49,7 +49,10 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         try
         {
             progress?.Invoke("Preparing Resolve project");
+            preserveScratch = true;
             var live = await resolve.SnapshotAsync(project.Name, project.Id, snapshot, token);
+            scratch.RecordExport(snapshot, token);
+            preserveScratch = false;
             ValidateDrp(snapshot);
             token.ThrowIfCancellationRequested();
             if (options.Move) originalState = SourceState(root, token, allowLinks: true);
@@ -89,10 +92,13 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 ? live.Proxies.Select(Path.GetFullPath).Distinct(Paths).ToDictionary(p => p, p => plan.Proxies[p], Paths)
                 : new Dictionary<string, string>(Paths);
             progress?.Invoke("Relinking and reopening archived Resolve project");
+            scratch.RequireRoot();
+            preserveScratch = true;
             var cleanupWarning = await resolve.RelinkAsync(project.Name, project.Id, options.ResolveName, snapshot, drp,
                 plan.CacheFolder, plan.ProxyFolder, plan.WorkingFolders[project.Id].Optimized,
                 Path.Combine(plan.Destination, "Gallery"), liveMedia, liveProxies, options.Proxy, live.ClipBindings, live.FusionBindings,
                 plan.Fusion, token);
+            preserveScratch = cleanupWarning != null;
             ValidateDrp(drp);
             progress?.Invoke("Verifying final archive");
             ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, false, token);
@@ -184,6 +190,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             journal = new MoveJournal(root, plan.Destination, renamed, [project.Id]);
             journal.Record("before-project-removal", project.Id);
             preserveScratch = true;
+            scratch.RequireRoot();
             await resolve.RemoveIsolatedAsync(project.Name, project.Id, scratch.FullName, dbHash, CancellationToken.None);
             preserveScratch = false;
             journal.Record("project-removed", project.Id);
@@ -231,15 +238,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             journal?.Dispose();
             // Scratch may contain isolated native working folders. Retain them on uncertainty,
             // and never enumerate/delete unexpected contents managed by Resolve.
-            if (!preserveScratch)
-                try
-                {
-                    ArchiveFileTransfer.Check(snapshot);
-                    File.Delete(snapshot);
-                    scratch.Delete(false);
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+            if (!preserveScratch) scratch.TryCleanup();
         }
     }
 

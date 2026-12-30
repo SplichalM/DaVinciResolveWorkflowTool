@@ -44,7 +44,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
         // Even a freshly checked catalog cannot authorize a whole-folder deletion if any dependency remains.
         bool retainRoot = chosen.Length != members.Length;
         if (checkLibrary) retainRoot |= CheckMembership(chosen, members, root, work, library, token, options.Move);
-        var scratch = Directory.CreateTempSubdirectory("resolve-shared-archive-");
+        var scratch = new ScratchWorkspace("resolve-shared-archive-");
         var items = new List<Item>();
         string? publishedFolder = null;
         string? staging = null;
@@ -58,9 +58,12 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             {
                 token.ThrowIfCancellationRequested();
                 var project = chosen[i];
-                var snapshot = Path.Combine(scratch.FullName, $"source-{i + 1:D3}.drp");
+                var snapshot = scratch.NewPath($"source-{i + 1:D3}.drp");
                 progress?.Invoke($"Preparing Resolve project {i + 1}/{chosen.Length}");
+                cleanupUncertain = true;
                 var live = await resolve.SnapshotAsync(project.Name, project.Id, snapshot, token);
+                scratch.RecordExport(snapshot, token);
+                cleanupUncertain = false;
                 ArchiveExecution.ValidateDrp(snapshot);
                 var database = checkLibrary ? Path.Combine(project.ProjectFileFolder, "Project.db") : null;
                 var hash = options.Move && database != null ? ArchiveFileTransfer.Hash(database, token) : null;
@@ -116,10 +119,13 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 var (cache, proxy, optimized) = plan.WorkingFolders[item.Project.Id];
                 var gallery = Path.Combine(staging, "Gallery", stem);
                 progress?.Invoke($"Relinking and verifying project {i + 1}/{items.Count}");
+                scratch.RequireRoot();
+                cleanupUncertain = true;
                 var warning = await resolve.RelinkAsync(item.Project.Name, item.Project.Id, item.Name, item.Snapshot, drp,
                     cache, proxy, optimized, gallery, liveMedia, liveProxy, options.Proxy, item.Live.ClipBindings, item.Live.FusionBindings,
                     (item.Live.FusionBindings ?? []).Select(b => Path.GetFullPath(b.Source)).Distinct(Paths).ToDictionary(p => p, p => plan.Fusion[p], Paths), token);
-                if (warning != null) { cleanupWarnings.Add(warning); cleanupUncertain = true; }
+                if (warning != null) cleanupWarnings.Add(warning);
+                cleanupUncertain = cleanupWarnings.Count != 0;
                 ArchiveExecution.ValidateDrp(drp);
                 exports.Add(new(item.Project.Id, item.Name, Path.GetFileName(drp), ArchiveFileTransfer.Hash(drp, token)));
             }
@@ -214,7 +220,10 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                     ArchiveMoveSafety.RequireDatabase(remaining.Database, remaining.DatabaseHash, ct);
                 ct.ThrowIfCancellationRequested();
                 journal.Record("before-project-removal", item.Project.Id);
+                scratch.RequireRoot();
+                cleanupUncertain = true;
                 await resolve.RemoveIsolatedAsync(item.Project.Name, item.Project.Id, scratch.FullName, item.DatabaseHash, CancellationToken.None);
+                cleanupUncertain = false;
                 removedIds.Add(item.Project.Id);
                 removed++;
                 journal.Record("project-removed", item.Project.Id);
@@ -258,12 +267,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             journal?.Dispose();
             // Retain scratch whenever a native operation has an uncertain outcome. Never delete
             // unknown contents or traverse a directory managed by Resolve.
-            if (!cleanupUncertain)
-            {
-                foreach (var item in items)
-                    try { ArchiveFileTransfer.Check(item.Snapshot); File.Delete(item.Snapshot); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                try { scratch.Delete(false); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            }
+            if (!cleanupUncertain) scratch.TryCleanup();
         }
     }
 
