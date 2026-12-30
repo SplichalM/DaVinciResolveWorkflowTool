@@ -65,9 +65,22 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
 
     public bool HasSelection => selected != null;
     public bool ShowDetails => selected?.DetailsActive == true;
-    public bool ShowArchiveSettings => HasSelection && !Archived && !ShowDetails;
+    public bool ShowArchiveSettings => selected?.IsActive == true && !ShowDetails;
+    public bool ShowRestoreSettings => selected?.IsArchived == true && !ShowDetails;
+    public bool ShowTransferSettings => ShowArchiveSettings || ShowRestoreSettings;
+    public string TransferSettingsTitle => ShowRestoreSettings ? "Restore Settings" : "Archive settings";
+    public string TransferActionLabel => ShowRestoreSettings ? "Restore Project" : "Archive Project";
+    public string TransferActionHint => ShowRestoreSettings ? "Restoring is not implemented yet" : "Archiving is not implemented yet";
+    public bool MoveArchive { get; private set; }
+    public string ArchiveModeLabel => MoveArchive ? "Move" : "Copy";
+    public void ToggleArchiveMode()
+    {
+        if (!ShowArchiveSettings) return;
+        MoveArchive = !MoveArchive;
+        NotifyValues(nameof(MoveArchive), nameof(ArchiveModeLabel));
+    }
 
-    public void SelectCard(Project project) => ShowPanel(project, project.IsArchived);
+    public void SelectCard(Project project) => ShowPanel(project, false);
     public void ClosePanel() => ShowPanel(null, false);
 
     public void ToggleDetails(Project project)
@@ -98,17 +111,17 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         }
         if (selected != null) selected.DetailsActive = false;
         selected = project;
-        if (selected != null && selected.IsArchived) details = true;
         if (selected != null) selected.DetailsActive = details;
         PropertyChanged?.Invoke(this, new(nameof(SelectedProject)));
         PropertyChanged?.Invoke(this, new(nameof(HasSelection)));
         PropertyChanged?.Invoke(this, new(nameof(ShowDetails)));
-        PropertyChanged?.Invoke(this, new(nameof(ShowArchiveSettings)));
+        NotifyValues(nameof(ShowArchiveSettings), nameof(ShowRestoreSettings), nameof(ShowTransferSettings),
+            nameof(TransferSettingsTitle), nameof(TransferActionLabel), nameof(TransferActionHint));
         NotifySettings();
-        if (ShowArchiveSettings)
+        if (ShowTransferSettings)
         {
-            _ = LoadDestinationAsync();
-            if (!ReferenceEquals(cacheProject, selected)) InventoryTask = LoadRenderCacheAsync(selected!);
+            DestinationTask = LoadDestinationAsync();
+            if (ShowArchiveSettings && !ReferenceEquals(cacheProject, selected)) InventoryTask = LoadRenderCacheAsync(selected!);
         }
     }
 
@@ -168,6 +181,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         mediaInventory = null;
         destinationRequest?.Cancel();
         changeProjectName = false;
+        MoveArchive = false;
         unifyNames = 0;
         resettingSettings = true;
         NewProjectName = "";
@@ -177,14 +191,17 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     }
     private DiskCapacity archiveDestination = DiskCapacity.Loading;
     private string? destinationPath;
-    public ArchiveDiskUsage ArchiveUsage => new(archiveDestination,
-        mediaInventory?.HasBase == true ? mediaInventory.Estimate(IncludeProxy, IncludeCache, IncludeOptimized).Bytes : null);
+    private long? TransferBytes => selected?.IsArchived == true ? selected.MeasuredBytes :
+        mediaInventory?.HasBase == true ? mediaInventory.Estimate(IncludeProxy, IncludeCache, IncludeOptimized).Bytes : null;
+    public ArchiveDiskUsage ArchiveUsage => new(archiveDestination, TransferBytes, selected?.IsArchived == true);
+    internal Task DestinationTask { get; private set; } = Task.CompletedTask;
+    internal Func<string, DiskCapacity> DestinationReader { get; set; } = path => ProjectVolume.Read(path).Capacity;
     private async Task LoadDestinationAsync()
     {
         destinationRequest?.Cancel();
         using var request = new CancellationTokenSource();
         destinationRequest = request;
-        var path = settings?.ArchiveFolder ?? "";
+        var path = (ShowRestoreSettings ? settings?.ProjectFolder : settings?.ArchiveFolder) ?? "";
         if (destinationPath != path)
         {
             destinationPath = path;
@@ -193,7 +210,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         }
         try
         {
-            var value = await Task.Run(() => ProjectVolume.Read(path).Capacity);
+            var value = await Task.Run(() => DestinationReader(path));
             if (!request.IsCancellationRequested) { archiveDestination = value; NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace)); }
         }
         catch (OperationCanceledException) { }
@@ -207,7 +224,8 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         if (!resettingSettings) NotifyValues(nameof(ChangeProjectName), nameof(NewProjectName), nameof(RequestedName),
             nameof(MatchNamesActive), nameof(PlannedArchiveName), nameof(UnifyNamesLabel), nameof(FolderNamePlaceholder),
             nameof(IncludeProxy), nameof(IncludeCache), nameof(IncludeOptimized), nameof(ProxyInfo), nameof(CacheInfo),
-            nameof(OptimizedInfo), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage), nameof(ArchiveFreeSpace), nameof(ArchiveEstimate));
+            nameof(OptimizedInfo), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage), nameof(ArchiveFreeSpace), nameof(ArchiveEstimate), nameof(ArchiveTotalHint),
+            nameof(MoveArchive), nameof(ArchiveModeLabel));
     }
     private bool changeProjectName;
     public bool ChangeProjectName
@@ -223,22 +241,28 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public string? RequestedName => ChangeProjectName && !string.IsNullOrWhiteSpace(NewProjectName) ? NewProjectName.Trim() : null;
     private int unifyNames;
     public bool MatchNamesActive => unifyNames != 0;
-    public string PlannedArchiveName => RequestedName ?? (unifyNames == 1 ? selected?.Name : FolderNamePlaceholder) ?? "Unavailable";
+    public string PlannedArchiveName => RequestedName ?? (unifyNames == 1
+        ? selected?.ResolveProjectName ?? FolderNamePlaceholder : FolderNamePlaceholder);
     public string ArchiveTotalDisplay
     {
         get
         {
-            if (cachePending && mediaInventory == null) return "-- GB";
-            if (mediaInventory == null) return selected?.SizeMeasured == false ? "-- GB" : "?? GB";
-            if (!mediaInventory.HasBase) return "?? GB";
-            var total = mediaInventory.Estimate(IncludeProxy, IncludeCache, IncludeOptimized);
-            return $"{total.Bytes / 1073741824d:0.##} GB";
+            if (TransferBytes is long bytes) return $"{bytes / 1073741824d:0.##} GB";
+            return cachePending || selected?.SizeMeasured == false ? "-- GB" : "?? GB";
         }
     }
-    public string ArchiveTotalHint => "Working folder size; optional media and external dependencies are not fully classified. The final archive may be smaller or larger.";
+    public string ArchiveTotalHint => ShowRestoreSettings ? "Measured archive folder size." : "Working folder size; optional media and external dependencies are not fully classified. The final archive may be smaller or larger.";
     public string UnifyNamesLabel => unifyNames switch { 1 => "Use Resolve Project Name", 2 => "Use Project Folder Name", _ => "Off" };
     public void CycleNames() { unifyNames = (unifyNames + 1) % 3; if (unifyNames != 0) changeProjectName = false; NotifySettings(); }
-    public string FolderNamePlaceholder => selected?.Roots.Length == 1 ? System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(selected.Roots[0])) : "Unavailable";
+    public string FolderNamePlaceholder
+    {
+        get
+        {
+            if (selected?.Roots.Length != 1) return "Unavailable";
+            var name = System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(selected.Roots[0]));
+            return selected.IsArchived && name.EndsWith(".dra", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
+        }
+    }
     public bool IncludeProxy { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(IncludeProxy), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage)); } }
     public bool IncludeCache { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(IncludeCache), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage)); } }
     public bool IncludeOptimized { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(IncludeOptimized), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage)); } }
@@ -413,9 +437,12 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                 foreach (var project in group)
                 {
                     project.SetSize(bytes);
-                    var external = await Task.Run(() => MediaPoolPaths.MeasureExternal(group.Key, project.MediaPoolPaths, project.MediaPoolComplete, token));
-                    if (token.IsCancellationRequested) return;
-                    project.SetExternalSize(external.Bytes, external.Complete);
+                    if (!project.IsArchived)
+                    {
+                        var external = await Task.Run(() => MediaPoolPaths.MeasureExternal(group.Key, project.MediaPoolPaths, project.MediaPoolComplete, token));
+                        if (token.IsCancellationRequested) return;
+                        project.SetExternalSize(external.Bytes, external.Complete);
+                    }
                 }
                 if (bytes is long size && size <= long.MaxValue - sum) sum += size;
                 else incomplete = true;

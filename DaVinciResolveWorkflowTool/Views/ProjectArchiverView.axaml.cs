@@ -63,6 +63,9 @@ public partial class ProjectArchiverView : UserControl
     private void OptimizedInfoClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.OptimizedInfo = !model.OptimizedInfo; }
 
+    private void ArchiveModeClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.ToggleArchiveMode(); }
+
     private void CycleNamesClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.CycleNames(); }
 
