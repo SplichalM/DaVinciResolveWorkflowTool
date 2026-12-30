@@ -49,25 +49,117 @@ def clips(project):
                 if not any(t in kind for t in ("timeline", "compound", "multicam", "fusion", "generator", "title", "adjustment", "nested")):
                     raise RuntimeError("Cannot verify source for Media Pool item: " + str(clip.GetName()))
 
+def database_identity(database):
+    require(isinstance(database, dict) and isinstance(database.get("DbName"), str) and
+            database["DbName"] and str(database.get("DbType", "")).lower() == "disk",
+            "A registered local disk library is required")
+    return {"DbName": database["DbName"], "DbType": "Disk"}
+
+def preference_files():
+    home = os.path.expanduser("~")
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA")
+        require(appdata, "Resolve preferences location unavailable")
+        return [os.path.join(appdata, "Blackmagic Design", "DaVinci Resolve", "Preferences", "dblist.conf")]
+    if sys.platform == "darwin":
+        return [os.path.join(home, "Library", "Preferences", "Blackmagic Design", "DaVinci Resolve", "dblist.conf"),
+                os.path.join(home, "Library", "Application Support", "Blackmagic Design", "DaVinci Resolve", "Preferences", "dblist.conf")]
+    return [os.path.join(home, ".local", "share", "DaVinciResolve", "configs", "dblist.conf"),
+            os.path.join(home, ".local", "share", "DaVinciResolve", "Preferences", "dblist.conf")]
+
+def registered_database(library):
+    require(isinstance(library, str) and os.path.isabs(library) and os.path.isdir(library),
+            "Resolve Project Files Folder is missing")
+    files = [p for p in preference_files() if os.path.isfile(p)]
+    require(len(files) == 1, "Resolve disk library registration is unavailable or ambiguous")
+    entries = []
+    with open(files[0], encoding="utf-8-sig") as file:
+        for line in file:
+            parts = line.rstrip("\r\n").split(":")
+            if len(parts) < 6:
+                continue
+            name, kind = parts[0], parts[-1]
+            # Resolve stores a Windows drive without its colon (D\path). Preserve
+            # any conventional drive colon if present; never guess a relative path.
+            path = ":".join(parts[1:-4])
+            if os.name == "nt" and re.match(r"^[A-Za-z][\\/]", path):
+                path = path[0] + ":" + path[1:]
+            entries.append((name, kind, path))
+    def matches(path):
+        try:
+            return os.path.isabs(path) and os.path.isdir(path) and os.path.samefile(path, library)
+        except OSError:
+            return False
+    matched = [name for name, kind, path in entries if kind.upper() == "DISK" and matches(path)]
+    require(len(matched) == 1 and matched[0] and sum(name.casefold() == matched[0].casefold() for name, _, _ in entries) == 1,
+            "The Settings folder does not identify a unique registered Resolve disk library")
+    return {"DbName": matched[0], "DbType": "Disk"}
+
+def current_matches(pm, database):
+    try:
+        return database_identity(pm.GetCurrentDatabase()) == database
+    except RuntimeError:
+        return False
+
+class GuardedManager:
+    """Fail closed before and after each manager API call; only initial connection can switch."""
+    def __init__(self, pm, request):
+        self.raw = pm
+        self.library = request["LibraryPath"]
+        self.database = registered_database(self.library)
+        expected = request.get("ExpectedDatabase")
+        require(expected is None or expected == self.database, "Resolve library registration changed during archive")
+        available = require(pm.GetDatabaseList(), "Resolve database list unavailable")
+        candidates = [x for x in available if isinstance(x, dict) and
+                      str(x.get("DbName", "")).casefold() == self.database["DbName"].casefold()]
+        require(len(candidates) == 1 and database_identity(candidates[0]) == self.database,
+                "The registered Settings library is not uniquely available in Resolve")
+        if not current_matches(pm, self.database):
+            current = pm.GetCurrentProject()
+            if current:
+                require(current.GetName() == "Untitled Project" and current.GetTimelineCount() == 0 and not list(clips(current)),
+                        "Save and close the open Resolve project before switching libraries")
+            # Verify registration again before the only permitted switch.
+            require(registered_database(self.library) == self.database, "Resolve library registration changed")
+            require(pm.SetCurrentDatabase(self.database), "Resolve refused to switch to the Settings library")
+        self.guard()
+    def guard(self):
+        require(registered_database(self.library) == self.database and current_matches(self.raw, self.database),
+                "Resolve project library changed; archive stopped")
+    def __getattr__(self, name):
+        method = getattr(self.raw, name)
+        def checked(*args, **kwargs):
+            self.guard()
+            result = method(*args, **kwargs)
+            self.guard()
+            return result
+        return checked
+
+def guard(pm):
+    if isinstance(pm, GuardedManager):
+        pm.guard()
+
+def source_route(request):
+    library = os.path.abspath(request["LibraryPath"])
+    folder = os.path.abspath(request["SourceFolder"])
+    require(norm(os.path.commonpath([library, folder])) == norm(library) and os.path.isfile(os.path.join(folder, "Project.db")),
+            "Source project database is not in the Settings library")
+    relative = os.path.relpath(folder, library).split(os.sep)
+    require(len(relative) >= 4 and relative[0].lower() == "users" and relative[2].lower() == "projects",
+            "Source project database is outside the expected Resolve Projects folder")
+    return relative[3:-1]
+
 def locate(pm, request):
+    route = source_route(request)
     require(pm.GotoRootFolder(), "Could not open library root")
-    pending = [()]
-    matches = []
-    while pending:
-        route = pending.pop()
-        require(pm.GotoRootFolder(), "Could not return to library root")
-        for part in route:
-            require(pm.OpenFolder(part), "Could not open project folder")
-        if request["SourceName"] in (pm.GetProjectListInCurrentFolder() or []):
-            matches.append(route)
-        for folder in pm.GetFolderListInCurrentFolder() or []:
-            pending.append(route + (folder,))
-    require(len(matches) == 1, "Project name is missing or ambiguous in the currently connected Resolve library")
-    require(pm.GotoRootFolder(), "Could not open library root")
-    for part in matches[0]:
-        require(pm.OpenFolder(part), "Could not open project folder")
+    for part in route:
+        require(pm.OpenFolder(part), "Could not open catalogued project folder")
+        require(pm.GetCurrentFolder() == part, "Resolve project folder changed")
+    require(request["SourceName"] in (pm.GetProjectListInCurrentFolder() or []),
+            "Catalogued project is missing in the expected library folder")
     project = require(pm.LoadProject(request["SourceName"]), "Could not load original project")
-    require(identity(project) == wanted(request), "Resolve project ID does not match the catalog; check the project library")
+    require(identity(project) == wanted(request) and project.GetName() == request["SourceName"],
+            "Resolve project identity does not match the catalog")
     return project
 
 def check_current(pm, request, allow_source=False):
@@ -103,7 +195,7 @@ def mapped_path(source, mapping):
 def path_map(request, key):
     return {norm(k): norm(v) for k, v in request[key].items()}
 
-def update_settings(project, request):
+def update_settings(project, request, pm):
     # The API names of working folder settings are exposed by GetSetting().
     settings = project.GetSetting() or {}
     for keys, target in [
@@ -114,7 +206,9 @@ def update_settings(project, request):
         key = next((name for name in settings if name.lower() in {k.lower() for k in keys}), None)
         if key:
             os.makedirs(target, exist_ok=True)
+            guard(pm)
             require(project.SetSetting(key, target), "Could not update working folder: " + key)
+            guard(pm)
             require(norm(project.GetSetting(key)) == norm(target), "Resolve did not retain the working folder: " + key)
             # Resolve may reset these settings when a DRP is imported.
 
@@ -147,12 +241,16 @@ def clean_import(pm, database, folder, name, project_id, request):
             if key:
                 target = os.path.join(scratch, leaf)
                 os.makedirs(target, exist_ok=False)
+                guard(pm)
                 require(project.SetSetting(key, target), "Could not isolate temporary working folder")
+                guard(pm)
                 paths[key] = norm(target)
         # Proxy unlink affects only this disposable project's metadata, not media files.
         for clip, _, proxy in clips(project):
             if proxy:
+                guard(pm)
                 require(clip.UnlinkProxyMedia(), "Could not unlink temporary proxy")
+                guard(pm)
         require(pm.SaveProject(), "Could not save temporary cleanup settings")
         require(pm.CloseProject(project), "Could not close temporary project")
         project = None
@@ -208,15 +306,21 @@ def relink(pm, request):
             source_proxy = original_proxy_links.get(norm(source), source_proxy)
             expected.append((clip, target, mapped_path(source_proxy, proxy) if source_proxy and request["IncludeProxy"] else None))
         for folder, items in groups.items():
+            guard(pm)
             require(project.GetMediaPool().RelinkClips(items, folder), "Resolve could not relink all clips in " + folder)
+            guard(pm)
         for clip, target, target_proxy in expected:
             require(norm(clip.GetClipProperty("File Path") or "") == target, "Relink verification failed for " + str(clip.GetName()))
             if target_proxy:
+                guard(pm)
                 require(clip.LinkProxyMedia(target_proxy), "Failed to link copied proxy")
+                guard(pm)
                 require(norm(clip.GetClipProperty("Proxy Media Path") or "") == target_proxy, "Proxy link verification failed")
             elif clip.GetClipProperty("Proxy Media Path"):
+                guard(pm)
                 require(clip.UnlinkProxyMedia(), "Failed to unlink excluded proxy")
-        update_settings(project, request)
+                guard(pm)
+        update_settings(project, request, pm)
         require(pm.SaveProject(), "Could not save relinked project copy")
         require(pm.ExportProject(name, request["Output"], True), "Could not export relinked DRP")
         require(os.path.isfile(request["Output"]), "DRP export is missing")
@@ -295,11 +399,15 @@ def remove_shared(pm, request):
         for key, leaf in isolated.items():
             target = os.path.join(scratch, leaf)
             os.makedirs(target, exist_ok=False)
+            guard(pm)
             require(project.SetSetting(key, target), "Could not isolate shared working folder")
+            guard(pm)
             isolated[key] = norm(target)
         for clip, _, proxy in clips(project):
             if proxy:
+                guard(pm)
                 require(clip.UnlinkProxyMedia(), "Could not isolate original proxy metadata")
+                guard(pm)
         require(pm.SaveProject(), "Could not save isolated shared project settings")
         require(pm.CloseProject(project), "Could not close shared project")
         project = None
@@ -322,12 +430,16 @@ def remove_shared(pm, request):
                 require(pm.GetCurrentDatabase() == database, "Resolve library changed during rollback")
                 project = project if project and identity(project) == project_id else reopen()
                 for key, value in original.items():
+                    guard(pm)
                     require(project.SetSetting(key, value), "Could not restore a project setting")
+                    guard(pm)
                 restored = set()
                 for clip, _, _ in clips(project):
                     clip_id = clip.GetUniqueId() if links else None
                     if clip_id in links:
+                        guard(pm)
                         require(clip.LinkProxyMedia(links[clip_id]), "Could not restore proxy metadata")
+                        guard(pm)
                         require(norm(clip.GetClipProperty("Proxy Media Path") or "") == norm(links[clip_id]),
                                 "Proxy restoration could not be verified")
                         restored.add(clip_id)
@@ -345,11 +457,18 @@ def remove_shared(pm, request):
 def run(request):
     import DaVinciResolveScript as dvr
     resolve = require(dvr.scriptapp("Resolve"), "Start DaVinci Resolve Studio and enable Local external scripting in Preferences")
-    pm = require(resolve.GetProjectManager(), "Resolve project manager unavailable")
+    source_route(request)
+    pm = GuardedManager(require(resolve.GetProjectManager(), "Resolve project manager unavailable"), request)
+    result = run_action(pm, request)
+    pm.guard()
+    result["Database"] = pm.database
+    return result
+
+def run_action(pm, request):
     action = request["Action"]
     if action == "snapshot":
         current = check_current(pm, request, allow_source=True)
-        project = current if current and identity(current) == wanted(request) else locate(pm, request)
+        project = locate(pm, request)
         require(identity(project) == wanted(request), "Wrong Resolve project")
         # Save only the precisely selected project before exporting the source snapshot.
         require(pm.SaveProject(), "Could not save original project")

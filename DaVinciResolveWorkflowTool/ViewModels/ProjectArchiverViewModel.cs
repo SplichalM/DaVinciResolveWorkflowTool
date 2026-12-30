@@ -105,7 +105,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         {
             var result = await Task.Run(() =>
             {
-                var adapter = new Infrastructure.ResolveAdapter.ResolveAdapter();
+                var adapter = new Infrastructure.ResolveAdapter.ResolveAdapter(library, chosen);
                 return group.Length > 1
                     ? new SharedArchiveExecution(adapter).ExecuteAsync(chosen, group, work, destination, library, options,
                         ((IProgress<string>)progress).Report, request.Token)

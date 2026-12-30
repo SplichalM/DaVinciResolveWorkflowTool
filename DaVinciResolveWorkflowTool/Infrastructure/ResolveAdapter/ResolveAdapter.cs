@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 
 namespace DaVinciResolveWorkflowTool.Infrastructure.ResolveAdapter;
 
@@ -23,10 +24,24 @@ internal interface IArchiveResolve
 
 public sealed class ResolveAdapter : IArchiveResolve
 {
-    private sealed record Response(bool Success, string? Error, string[]? Media, string[]? Proxies, Dictionary<string, string>? ProxyLinks, string? Warning);
+    private readonly string libraryPath;
+    private readonly Dictionary<string, string> sourceFolders;
+    private Dictionary<string, string>? expectedDatabase;
+    public ResolveAdapter(string library, IEnumerable<ProjectArchiverDataModel> projects)
+    {
+        if (!Path.IsPathFullyQualified(library)) throw new IOException("Set the Resolve Project Files Folder first.");
+        libraryPath = Path.GetFullPath(library);
+        sourceFolders = projects.ToDictionary(p => p.Id, p => p.ProjectFileFolder, StringComparer.Ordinal);
+    }
+    private string SourceFolder(string id) => sourceFolders.TryGetValue(id, out var folder) ? folder :
+        throw new IOException("The Resolve project's source folder is unknown.");
+    private sealed record Response(bool Success, string? Error, string[]? Media, string[]? Proxies,
+        Dictionary<string, string>? ProxyLinks, string? Warning, Dictionary<string, string>? Database);
     async Task<ResolveSnapshot> IArchiveResolve.SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
     {
-        var result = await RunAsync(new { Action = "snapshot", SourceName = name, Id = id, Snapshot = snapshot }, token);
+        var result = await RunAsync(new { Action = "snapshot", SourceName = name, Id = id, Snapshot = snapshot,
+            LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token);
+        RequireDatabase(result);
         return new(result.Media ?? throw new IOException("Resolve did not list media."), result.Proxies ?? [], result.ProxyLinks);
     }
     async Task<string?> IArchiveResolve.RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
@@ -35,14 +50,27 @@ public sealed class ResolveAdapter : IArchiveResolve
     {
         var result = await RunAsync(new { Action = "relink", SourceName = name, Id = id, ResolveName = resolveName, Snapshot = snapshot,
             Output = output, CacheFolder = cache, ProxyFolder = proxy, GalleryFolder = gallery, Media = media,
-            Proxies = proxies, IncludeProxy = includeProxy, ProxyLinks = proxyLinks ?? new Dictionary<string, string>() }, token);
+            Proxies = proxies, IncludeProxy = includeProxy, ProxyLinks = proxyLinks ?? new Dictionary<string, string>(),
+            LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token);
+        RequireDatabase(result);
         return result.Warning;
     }
     async Task IArchiveResolve.RemoveAsync(string name, string id, CancellationToken token) =>
-        await RunAsync(new { Action = "remove", SourceName = name, Id = id }, token);
+        RequireDatabase(await RunAsync(new { Action = "remove", SourceName = name, Id = id,
+            LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token));
 
     async Task IArchiveResolve.RemoveSharedAsync(string name, string id, string scratch, CancellationToken token) =>
-        await RunAsync(new { Action = "remove_shared", SourceName = name, Id = id, Scratch = scratch }, token);
+        RequireDatabase(await RunAsync(new { Action = "remove_shared", SourceName = name, Id = id, Scratch = scratch,
+            LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token));
+
+    private void RequireDatabase(Response response)
+    {
+        var database = response.Database ?? throw new IOException("The Resolve library identity could not be verified.");
+        if (expectedDatabase != null && (database.Count != expectedDatabase.Count ||
+            database.Any(p => !expectedDatabase.TryGetValue(p.Key, out var value) || value != p.Value)))
+            throw new IOException("The Resolve project library changed during archiving.");
+        expectedDatabase ??= database;
+    }
 
     private static string WindowsScriptLibrary()
     {
