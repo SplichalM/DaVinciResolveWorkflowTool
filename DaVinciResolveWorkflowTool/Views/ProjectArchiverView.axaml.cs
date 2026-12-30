@@ -148,7 +148,35 @@ public partial class ProjectArchiverView : UserControl
             if (!await dialog.ShowDialog<bool>(parent) || !ReferenceEquals(selected, model.SelectedProject) || !model.MoveArchive ||
                 !selectedIds.SequenceEqual((model.ShowSharedProjectSettings ? model.SelectedSharedProjects : new[] { model.SelectedProject! }).Select(p => p.Id))) return;
         }
-        await model.ArchiveProjectAsync(ConfirmLibrarySwitchAsync);
+        await model.ArchiveProjectAsync(ConfirmLibrarySwitchAsync, ShowArchiveErrorAsync);
+    }
+
+    private async System.Threading.Tasks.Task ShowArchiveErrorAsync(string details)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window parent) return;
+        var dialog = new Window
+        {
+            Title = "Archive verification failed", Width = 780, Height = 470, MinWidth = 420, MinHeight = 250,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var close = new Button { Content = "Close", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
+        var text = new TextBox
+        {
+            Text = details, IsReadOnly = true, AcceptsReturn = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            FontFamily = Avalonia.Media.FontFamily.Default
+        };
+        ScrollViewer.SetVerticalScrollBarVisibility(text, Avalonia.Controls.Primitives.ScrollBarVisibility.Auto);
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 12, Margin = new Thickness(18) };
+        layout.Children.Add(new TextBlock
+        {
+            Text = "The archive could not be completed or verified. Review the details below; any incomplete copy is kept for inspection.",
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+        });
+        Grid.SetRow(text, 1); layout.Children.Add(text);
+        Grid.SetRow(close, 2); layout.Children.Add(close);
+        dialog.Content = layout;
+        close.Click += (_, _) => dialog.Close();
+        await dialog.ShowDialog(parent);
     }
 
     private async System.Threading.Tasks.Task<bool> ConfirmLibrarySwitchAsync(

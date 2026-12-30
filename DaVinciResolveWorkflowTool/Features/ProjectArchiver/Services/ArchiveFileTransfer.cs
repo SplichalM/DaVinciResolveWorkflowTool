@@ -384,14 +384,28 @@ internal static class ArchiveFileTransfer
 
     internal static void Verify(ArchivePlan plan, string root, Dictionary<string, string> hashes, bool verifySource, CancellationToken token)
     {
+        var issues = new List<string>();
+        foreach (var directory in plan.Directories)
+            if (!Directory.Exists(Path.Combine(root, directory))) issues.Add("Missing directory: " + directory);
         foreach (var file in plan.Files)
         {
             token.ThrowIfCancellationRequested();
-            var target = Path.Combine(root, file.Relative);
-            if (new FileInfo(target).Length != file.Length || Hash(target, token) != hashes[file.Source])
-                throw new IOException("Archive checksum mismatch: " + file.Relative);
-            if (verifySource && (new FileInfo(file.Source).Length != file.Length || Hash(file.Source, token) != hashes[file.Source]))
-                throw new IOException("Source changed after copying: " + file.Source);
+            void VerifyFile(string path, string label)
+            {
+                try
+                {
+                    if (!File.Exists(path)) { issues.Add("Missing file: " + label); return; }
+                    var actualLength = new FileInfo(path).Length;
+                    var actualHash = Hash(path, token);
+                    if (actualLength != file.Length || actualHash != hashes[file.Source])
+                        issues.Add($"File mismatch: {label}\nExpected: {file.Length} bytes, SHA-256 {hashes[file.Source]}\nActual: {actualLength} bytes, SHA-256 {actualHash}");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { issues.Add($"Cannot verify {label}: {ex.Message}"); }
+            }
+            VerifyFile(Path.Combine(root, file.Relative), file.Relative);
+            if (verifySource) VerifyFile(file.Source, "Source: " + file.Source);
         }
+        if (issues.Count != 0) throw new IOException("Archive checksum verification failed:\n" + string.Join("\n\n", issues));
     }
 }

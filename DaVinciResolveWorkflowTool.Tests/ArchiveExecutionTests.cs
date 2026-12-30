@@ -82,6 +82,59 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public async Task ExtraFileAfterPublicationInvalidatesMarkerBeforeNativeMove()
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        var target = Path.Combine(f.Archive, "Moved");
+        void Tamper(string phase)
+        {
+            if (phase == "Rechecking original before Move")
+                File.WriteAllText(Path.Combine(target, "unexpected.txt"), "extra");
+        }
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, true), Tamper, default, false);
+        Assert.IsFalse(result.SourceRemoved);
+        Assert.IsFalse(resolve.Removed);
+        Assert.IsTrue(Directory.Exists(f.Root));
+        Assert.IsTrue(File.Exists(Path.Combine(target, ArchiveExecution.IncompleteMarker)));
+        StringAssert.Contains(result.Warning!, "unexpected.txt");
+        Assert.IsEmpty(ArchivedProjects.Scan(f.Archive).Projects);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PublicationGateReportsAllMismatchesAndRetainsIncompleteArchive(bool move)
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        var target = Path.Combine(f.Archive, "Moved");
+        void Tamper(string phase)
+        {
+            if (phase != "Checking final archive manifest") return;
+            File.WriteAllText(Path.Combine(target, "Materials", "main.mov"), "corruption");
+            File.WriteAllText(Path.Combine(target, "Documents", "contract.txt"), "changed");
+            File.Delete(Path.Combine(target, ArchiveExecution.Manifest)); // only synthetic fixture
+            File.WriteAllText(Path.Combine(target, "unexpected.txt"), "extra");
+            Directory.CreateDirectory(Path.Combine(target, "unexpectedFolder"));
+        }
+        var error = await Assert.ThrowsExactlyAsync<IOException>(() => new ArchiveExecution(resolve).ExecuteAsync(f.Project,
+            f.Work, f.Archive, "", new("Moved", "Original project", false, false, false, move), Tamper, default, false));
+        StringAssert.Contains(error.Message, "main.mov");
+        StringAssert.Contains(error.Message, "contract.txt");
+        StringAssert.Contains(error.Message, "Expected:");
+        StringAssert.Contains(error.Message, "Actual:");
+        StringAssert.Contains(error.Message, ArchiveExecution.Manifest);
+        StringAssert.Contains(error.Message, "unexpected.txt");
+        StringAssert.Contains(error.Message, "unexpectedFolder");
+        Assert.IsTrue(File.Exists(Path.Combine(target, ArchiveExecution.IncompleteMarker)));
+        Assert.IsTrue(Directory.Exists(f.Root));
+        Assert.IsFalse(resolve.Removed);
+        Assert.IsEmpty(ArchivedProjects.Scan(f.Archive).Projects);
+    }
+
+    [TestMethod]
     public async Task ExtraDependenciesAreCopiedAndUnverifiedMoveRetainsOriginal()
     {
         using var f = new Fixture();

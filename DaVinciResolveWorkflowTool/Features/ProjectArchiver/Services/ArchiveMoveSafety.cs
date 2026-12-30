@@ -25,27 +25,37 @@ internal sealed class MoveReadLease : IDisposable
         while ((count = stream.Read(buffer)) != 0) { token.ThrowIfCancellationRequested(); sha.AppendData(buffer, 0, count); }
         return Convert.ToHexString(sha.GetHashAndReset());
     }
-    internal static MoveReadLease Acquire(IEnumerable<KeyValuePair<string, string>> expected, CancellationToken token)
+    internal static MoveReadLease Acquire(IEnumerable<KeyValuePair<string, string>> expected, CancellationToken token,
+        IReadOnlyDictionary<string, long>? expectedLengths = null)
     {
         var result = new MoveReadLease();
+        var issues = new List<string>();
         try
         {
             foreach (var file in expected)
             {
                 token.ThrowIfCancellationRequested();
-                ArchiveFileTransfer.Check(file.Key);
-                var stream = File.Open(file.Key, FileMode.Open, FileAccess.Read, FileShare.Read);
                 try
                 {
-                    var before = File.GetLastWriteTimeUtc(file.Key);
-                    var length = stream.Length;
-                    if (Digest(stream, token) != file.Value || stream.Length != length ||
-                        File.GetLastWriteTimeUtc(file.Key) != before)
-                        throw new IOException("File changed before Move: " + file.Key);
-                    result.files.Add(file.Key, (stream, file.Value, length, before));
+                    ArchiveFileTransfer.Check(file.Key);
+                    var stream = File.Open(file.Key, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    try
+                    {
+                        var before = File.GetLastWriteTimeUtc(file.Key);
+                        var length = stream.Length;
+                        var actual = Digest(stream, token);
+                        if (actual != file.Value || stream.Length != length ||
+                            File.GetLastWriteTimeUtc(file.Key) != before ||
+                            (expectedLengths != null && (!expectedLengths.TryGetValue(file.Key, out var savedLength) || savedLength != length)))
+                            throw new IOException($"Expected: {(expectedLengths != null && expectedLengths.TryGetValue(file.Key, out var bytes) ? bytes.ToString() : "unknown")} bytes, SHA-256 {file.Value}\nActual: {length} bytes, SHA-256 {actual}");
+                        result.files.Add(file.Key, (stream, file.Value, length, before));
+                    }
+                    catch { stream.Dispose(); throw; }
                 }
-                catch { stream.Dispose(); throw; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { issues.Add(file.Key + ": " + ex.Message); }
             }
+            if (issues.Count != 0) throw new IOException("File checksum verification failed:\n" + string.Join("\n\n", issues));
             return result;
         }
         catch { result.Dispose(); throw; }
@@ -95,18 +105,89 @@ internal static class ArchiveMoveSafety
         if (!ArchiveExecution.SameState(original, ArchiveExecution.SourceState(root, token)))
             throw new IOException("Original working folder changed; source retained.");
     }
-    internal static Dictionary<string, ArchiveExecution.SourceEntry> PublishedState(string root, Dictionary<string, string> expectedHashes, CancellationToken token)
+    internal static Dictionary<string, ArchiveExecution.SourceEntry> PublishedState(string root, Dictionary<string, string> expectedHashes,
+        IEnumerable<string> expectedDirectories, CancellationToken token)
     {
         var state = ArchiveExecution.SourceState(root, token);
-        if (!state.Remove(ArchiveExecution.IncompleteMarker) ||
-            !state.Where(e => !e.Value.Directory).Select(e => Path.Combine(root, e.Key)).ToHashSet(Paths).SetEquals(expectedHashes.Keys))
-            throw new IOException("Archive contents do not match the final manifest.");
+        var errors = new List<string>();
+        if (!state.Remove(ArchiveExecution.IncompleteMarker, out var marker) || marker.Directory)
+            errors.Add("Missing or invalid incomplete archive marker.");
+        var actualFiles = state.Where(e => !e.Value.Directory).Select(e => Path.Combine(root, e.Key)).ToHashSet(Paths);
+        foreach (var missing in expectedHashes.Keys.Except(actualFiles, Paths)) errors.Add("Missing file: " + missing);
+        foreach (var extra in actualFiles.Except(expectedHashes.Keys, Paths)) errors.Add("Unexpected file: " + extra);
+        var actualDirs = state.Where(e => e.Value.Directory).Select(e => e.Key).ToHashSet(Paths);
+        foreach (var missing in expectedDirectories.Except(actualDirs, Paths)) errors.Add("Missing directory: " + missing);
+        foreach (var extra in actualDirs.Except(expectedDirectories, Paths)) errors.Add("Unexpected directory: " + extra);
+        if (errors.Count != 0)
+            throw new IOException("Archive contents do not match the final manifest:\n" + string.Join("\n", errors));
         return state;
     }
+
+    // Both Copy and Move pass through this publication gate. Keep the read lease until the caller finishes.
+    internal static MoveReadLease Publish(string root, Dictionary<string, string> hashes,
+        Dictionary<string, long> lengths, IEnumerable<string> directories, CancellationToken token,
+        out Dictionary<string, ArchiveExecution.SourceEntry> finalState)
+    {
+        var expectedDirectories = directories.ToArray();
+        // Compare file sets and hashes even when an inventory mismatch already exists, so one dialog
+        // can report missing, unexpected and corrupted files together.
+        var errors = new List<string>();
+        try { PublishedState(root, hashes, expectedDirectories, token); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { errors.Add(ex.Message); }
+        MoveReadLease? lease = null;
+        try
+        {
+            try { lease = MoveReadLease.Acquire(hashes, token, lengths); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { errors.Add(ex.Message); }
+            if (errors.Count != 0) throw new IOException(string.Join("\n\n", errors));
+            if (lease == null) throw new IOException("Archive verification lease unavailable.");
+            finalState = PublishedState(root, hashes, expectedDirectories, token);
+            lease.Recheck(token);
+            token.ThrowIfCancellationRequested();
+            var marker = Path.Combine(root, ArchiveExecution.IncompleteMarker);
+            ArchiveFileTransfer.Check(marker);
+            File.Delete(marker); // Only our incomplete marker; all copied files remain.
+            try { VerifyArchiveInventory(root, finalState, token); }
+            catch
+            {
+                // A concurrent directory change during publication must not expose a false complete archive.
+                MarkIncomplete(root);
+                throw;
+            }
+            return lease;
+        }
+        catch { lease?.Dispose(); throw; }
+    }
+
+    internal static (string Hash, long Length) WriteManifest(string path, object manifest)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, new JsonSerializerOptions { WriteIndented = true });
+        using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        { stream.Write(bytes); stream.Flush(true); }
+        return (Convert.ToHexString(SHA256.HashData(bytes)), bytes.LongLength);
+    }
+
+    internal static void MarkIncomplete(string root)
+    {
+        ArchiveFileTransfer.Check(root);
+        var marker = Path.Combine(root, ArchiveExecution.IncompleteMarker);
+        if (File.Exists(marker))
+            ArchiveFileTransfer.Check(marker);
+        else
+            using (new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+    }
+
     internal static void VerifyArchiveInventory(string root, Dictionary<string, ArchiveExecution.SourceEntry> expected, CancellationToken token)
     {
-        if (!ArchiveExecution.SameState(expected, ArchiveExecution.SourceState(root, token)))
-            throw new IOException("The verified archive inventory changed; source retained.");
+        var actual = ArchiveExecution.SourceState(root, token);
+        var errors = new List<string>();
+        foreach (var missing in expected.Keys.Except(actual.Keys, Paths)) errors.Add("Missing archive entry: " + missing);
+        foreach (var extra in actual.Keys.Except(expected.Keys, Paths)) errors.Add("Unexpected archive entry: " + extra);
+        foreach (var entry in expected)
+            if (actual.TryGetValue(entry.Key, out var value) && value != entry.Value)
+                errors.Add($"Archive entry changed: {entry.Key} (expected {entry.Value.Length} bytes, actual {value.Length} bytes)");
+        if (errors.Count != 0)
+            throw new IOException("The verified archive inventory changed; source cleanup stopped:\n" + string.Join("\n", errors));
     }
     internal static void RequireDatabase(string? path, string? expectedHash, CancellationToken token)
     {

@@ -87,13 +87,15 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, false, token);
             var drpHash = ArchiveFileTransfer.Hash(drp, token);
             var copied = plan.Files.ToDictionary(f => f.Relative, f => hashes[f.Source], Paths);
+            var manifestState = SourceState(plan.Destination, token);
             var manifest = new
             {
                 Version = 1, HasUnverifiedDependencies = live.DependencyWarnings is { Length: > 0 }, SourceProjectId = project.Id, ProjectName = options.ResolveName, ProjectFile = Path.GetFileName(drp),
                 DependencyWarnings = live.DependencyWarnings ?? [],
                 FusionFiles = plan.Fusion.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 SupplementalFiles = plan.Supplemental.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
-                Files = SourceState(plan.Destination, token).Where(x => !x.Value.Directory).Select(x => Path.Combine(plan.Destination, x.Key))
+                Directories = manifestState.Where(x => x.Value.Directory).Select(x => x.Key).ToArray(),
+                Files = manifestState.Where(x => !x.Value.Directory).Select(x => Path.Combine(plan.Destination, x.Key))
                     .Where(p => !Paths.Equals(p, Path.Combine(plan.Destination, IncompleteMarker)))
                     .Select(p =>
                     {
@@ -105,16 +107,17 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                     }).ToArray()
             };
             var manifestPath = Path.Combine(plan.Destination, Manifest);
-            using (var stream = new FileStream(manifestPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            { JsonSerializer.Serialize(stream, manifest, new JsonSerializerOptions { WriteIndented = true }); stream.Flush(true); }
-            token.ThrowIfCancellationRequested();
-            if (ArchiveFileTransfer.Hash(drp, token) != drpHash) throw new IOException("DRP checksum mismatch.");
+            var manifestReceipt = ArchiveMoveSafety.WriteManifest(manifestPath, manifest);
             var archiveHashes = manifest.Files.ToDictionary(f => Path.Combine(plan.Destination, f.Path), f => f.SHA256, Paths);
-            if (plan.Files.Any(f => !archiveHashes.TryGetValue(Path.Combine(plan.Destination, f.Relative), out var hash) || hash != hashes[f.Source]))
-                throw new IOException("Incomplete archive manifest.");
-            archiveHashes.Add(manifestPath, ArchiveFileTransfer.Hash(manifestPath, token));
-            var finalState = ArchiveMoveSafety.PublishedState(plan.Destination, archiveHashes, token);
-            File.Delete(Path.Combine(plan.Destination, IncompleteMarker));
+            var archiveLengths = manifest.Files.ToDictionary(f => Path.Combine(plan.Destination, f.Path), f => f.Length, Paths);
+            if (plan.Files.Any(f => !archiveHashes.TryGetValue(Path.Combine(plan.Destination, f.Relative), out var hash) || hash != hashes[f.Source]) ||
+                !archiveHashes.TryGetValue(drp, out var savedDrpHash) || savedDrpHash != drpHash)
+                throw new IOException("Incomplete archive manifest or DRP checksum: " + drp);
+            archiveHashes.Add(manifestPath, manifestReceipt.Hash);
+            archiveLengths.Add(manifestPath, manifestReceipt.Length);
+            progress?.Invoke("Checking final archive manifest");
+            using var archiveLease = ArchiveMoveSafety.Publish(plan.Destination, archiveHashes, archiveLengths,
+                manifest.Directories, token, out var finalState);
             published = true;
             if (live.DependencyWarnings is { Length: > 0 })
             {
@@ -133,12 +136,19 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             if (!plan.CoversSource(originalState!))
                 return new(plan.Destination, false, "Archive verified; unarchived files outside proven excluded helper categories. Original retained.");
             var sourceHashes = ArchiveMoveSafety.CombineSourceHashes(hashes, excludedHashes!);
-            using var archiveLease = MoveReadLease.Acquire(archiveHashes, token);
             using var sourceLease = MoveReadLease.Acquire(sourceHashes, token);
             void VerifyArchive(CancellationToken ct)
             {
-                archiveLease.Recheck(ct);
-                ArchiveMoveSafety.VerifyArchiveInventory(plan.Destination, finalState, ct);
+                try
+                {
+                    archiveLease.Recheck(ct);
+                    ArchiveMoveSafety.VerifyArchiveInventory(plan.Destination, finalState, ct);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    ArchiveMoveSafety.MarkIncomplete(plan.Destination);
+                    throw new IOException("Archive verification failed. " + ex.Message, ex);
+                }
             }
             VerifyArchive(token);
             ArchiveMoveSafety.RequireState(root, originalState!, token);
@@ -180,12 +190,12 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return new(plan.Destination, false, "Archive verified; original files retained in " + quarantine + ". " + ex.Message + " Recovery log: " + journal.Path);
+                return new(plan.Destination, false, (File.Exists(Path.Combine(plan.Destination, IncompleteMarker)) ? "Archive verification failed; remaining original files retained in " : "Archive verified; original files retained in ") + quarantine + ". " + ex.Message + " Recovery log: " + journal.Path);
             }
         }
         catch (Exception ex) when (published && (ex is IOException or UnauthorizedAccessException or OperationCanceledException))
         {
-            return new(staging!, false, "Archive verified. Original cleanup stopped: " + ex.Message + (journal != null ? " Recovery log: " + journal.Path : ""));
+            return new(staging!, false, (File.Exists(Path.Combine(staging!, IncompleteMarker)) ? "Archive verification failed. Original cleanup stopped: " : "Archive verified. Original cleanup stopped: ") + ex.Message + (journal != null ? " Recovery log: " + journal.Path : ""));
         }
         catch (Exception ex) when (staging != null && !published && ex is not OperationCanceledException)
         {

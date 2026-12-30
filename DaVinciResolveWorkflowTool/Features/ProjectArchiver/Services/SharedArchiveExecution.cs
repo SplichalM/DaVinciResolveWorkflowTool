@@ -139,22 +139,14 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 exports.Any(e => !entries.TryGetValue(e.ProjectFile, out var f) || f.SHA256 != e.SHA256))
                 throw new IOException("Incomplete archive manifest.");
             var manifestPath = Path.Combine(plan.Destination, ArchiveExecution.Manifest);
-            using (var stream = new FileStream(manifestPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            { JsonSerializer.Serialize(stream, manifest, new JsonSerializerOptions { WriteIndented = true }); stream.Flush(true); }
-            var manifestHash = ArchiveFileTransfer.Hash(manifestPath, token);
-            void VerifyPublished(CancellationToken ct)
-            {
-                ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, false, ct);
-                VerifyExports(ct);
-                if (ArchiveFileTransfer.Hash(manifestPath, ct) != manifestHash ||
-                    manifest.Files.Any(e => ArchiveFileTransfer.Hash(Path.Combine(plan.Destination, e.Path), ct) != e.SHA256))
-                    throw new IOException("Archive manifest verification failed.");
-            }
-            VerifyPublished(token);
+            var manifestReceipt = ArchiveMoveSafety.WriteManifest(manifestPath, manifest);
             var archiveHashes = manifest.Files.ToDictionary(e => Path.Combine(plan.Destination, e.Path), e => e.SHA256, Paths);
-            archiveHashes.Add(manifestPath, manifestHash);
-            var finalState = ArchiveMoveSafety.PublishedState(plan.Destination, archiveHashes, token);
-            File.Delete(Path.Combine(plan.Destination, ArchiveExecution.IncompleteMarker));
+            var archiveLengths = manifest.Files.ToDictionary(e => Path.Combine(plan.Destination, e.Path), e => e.Length, Paths);
+            archiveHashes.Add(manifestPath, manifestReceipt.Hash);
+            archiveLengths.Add(manifestPath, manifestReceipt.Length);
+            progress?.Invoke("Checking final archive manifest");
+            using var archiveLease = ArchiveMoveSafety.Publish(plan.Destination, archiveHashes, archiveLengths,
+                manifest.Directories, token, out var finalState);
             publishedFolder = plan.Destination;
             if (manifest.DependencyWarnings.Length != 0)
                 return new(publishedFolder, false, "Archive copy created; originals retained because dependencies require verification: " + string.Join("; ", manifest.DependencyWarnings) + " " + string.Join(" ", cleanupWarnings));
@@ -165,12 +157,19 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             progress?.Invoke("Rechecking shared projects before Move");
             retainRoot |= !plan.CoversSource(original!);
             var sourceHashes = ArchiveMoveSafety.CombineSourceHashes(hashes, excludedHashes!);
-            using var archiveLease = MoveReadLease.Acquire(archiveHashes, token);
             using var sourceLease = MoveReadLease.Acquire(sourceHashes, token);
             void VerifyArchive(CancellationToken ct)
             {
-                archiveLease.Recheck(ct);
-                ArchiveMoveSafety.VerifyArchiveInventory(plan.Destination, finalState, ct);
+                try
+                {
+                    archiveLease.Recheck(ct);
+                    ArchiveMoveSafety.VerifyArchiveInventory(plan.Destination, finalState, ct);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    ArchiveMoveSafety.MarkIncomplete(plan.Destination);
+                    throw new IOException("Archive verification failed. " + ex.Message, ex);
+                }
             }
             var removedIds = new HashSet<string>(StringComparer.Ordinal);
             var renamed = Path.Combine(Path.GetDirectoryName(root)!, ".archive-moved-" + Guid.NewGuid().ToString("N"));
@@ -222,7 +221,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
         catch (Exception ex) when (publishedFolder != null)
         {
             cleanupUncertain = true;
-            return new(publishedFolder, false, $"Shared archive verified. Move stopped after {removed}/{items.Count} project removals: {ex.Message}" +
+            return new(publishedFolder, false, (File.Exists(Path.Combine(publishedFolder, ArchiveExecution.IncompleteMarker)) ? "Shared archive verification failed. " : "Shared archive verified. ") + $"Move stopped after {removed}/{items.Count} project removals: {ex.Message}" +
                 (quarantine != null ? " Source retained at " + quarantine : "") + (journal != null ? " Recovery log: " + journal.Path : ""));
         }
         catch (Exception ex) when (staging != null && ex is not OperationCanceledException)

@@ -73,6 +73,32 @@ public sealed class SharedArchiveExecutionTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task SharedPublicationGateChecksEveryDrpAndManifest(bool move)
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        var target = Path.Combine(f.Archive, "Group");
+        var damaged = new List<string>();
+        void Tamper(string phase)
+        {
+            if (phase != "Checking final archive manifest") return;
+            foreach (var drp in Directory.GetFiles(target, "*.drp"))
+            { damaged.Add(Path.GetFileName(drp)); File.AppendAllText(drp, "changed"); }
+            File.AppendAllText(Path.Combine(target, ArchiveExecution.Manifest), "manifest changed");
+        }
+        var error = await Assert.ThrowsExactlyAsync<IOException>(() => new SharedArchiveExecution(resolve).ExecuteAsync(f.Projects,
+            f.Projects, f.Work, f.Archive, "", new("Group", "Ignored", false, false, false, move), Tamper, default, false));
+        Assert.HasCount(3, damaged);
+        foreach (var name in damaged) StringAssert.Contains(error.Message, name);
+        StringAssert.Contains(error.Message, ArchiveExecution.Manifest);
+        Assert.IsTrue(File.Exists(Path.Combine(target, ArchiveExecution.IncompleteMarker)));
+        Assert.IsTrue(Directory.Exists(f.Root));
+        Assert.IsEmpty(resolve.Removed);
+    }
+
+    [TestMethod]
     public async Task SharedMoveWithUnverifiedDependencyRetainsEveryProjectAndDeduplicatesFusionFiles()
     {
         using var f = new Fixture();

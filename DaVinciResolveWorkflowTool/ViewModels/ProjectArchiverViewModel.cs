@@ -84,7 +84,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         NotifyValues(nameof(ArchiveProgress), nameof(ShowArchiveProgress), nameof(ArchiveRunning), nameof(CanArchive));
     }
     public void CancelArchive() => archiveExecution?.Cancel();
-    public async Task ArchiveProjectAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch = null)
+    public async Task ArchiveProjectAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch = null, Func<string, Task>? showArchiveError = null)
     {
         if (!CanArchive || selected == null || settings == null) return;
         var project = selected;
@@ -128,6 +128,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                         ((IProgress<string>)progress).Report, request.Token);
             });
             outcomeMessage = result.Warning ?? (result.SourceRemoved ? "Archive verified. Original moved." : "Archive verified. Original retained.");
+            if (showArchiveError != null && result.Warning != null &&
+                System.IO.File.Exists(System.IO.Path.Combine(result.Folder, ArchiveExecution.IncompleteMarker)))
+                await showArchiveError(result.Warning + "\nArchive: " + result.Folder);
             ClosePanel();
             DisposeUncachedVisible();
             Projects = [];
@@ -136,7 +139,11 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             await RefreshAsync();
         }
         catch (OperationCanceledException) { outcomeMessage = "Archive cancelled. Original retained."; }
-        catch (Exception ex) { outcomeMessage = "Archive failed: " + ex.Message; }
+        catch (Exception ex)
+        {
+            outcomeMessage = showArchiveError == null ? "Archive failed: " + ex.Message : "Archive failed. Original retained. See error details.";
+            if (showArchiveError != null) await showArchiveError(ex.Message);
+        }
         finally
         {
             archiveExecution = null;
