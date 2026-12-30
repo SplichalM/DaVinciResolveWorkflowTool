@@ -48,6 +48,8 @@
     <Style Selector="Button.catalogTab.active">
       <Setter Property="Foreground" Value="{DynamicResource PrimaryButtonTextBrush}"/>
     </Style>
+    <Style Selector="TextBlock.archiveDiskPercent"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Style>
+    <Style Selector="TextBlock.archiveDiskPercent.over"><Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/></Style>
     <Style Selector="TextBlock.optionalSize"><Setter Property="Opacity" Value="0.35"/></Style>
     <Style Selector="TextBlock.optionalSize.enabled"><Setter Property="Opacity" Value="1"/><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Style>
     <Style Selector="Button.archiveAction:disabled"><Setter Property="Opacity" Value="1"/><Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/><Setter Property="Foreground" Value="{DynamicResource PrimaryButtonTextBrush}"/></Style>
@@ -160,13 +162,39 @@
               <TextBlock IsVisible="{Binding OptimizedInfo}" TextWrapping="Wrap" Text="Internally transcoded source files created with Generate Optimized Media. They are less portable and can be regenerated if the originals exist."/>
             </StackPanel>
           </ScrollViewer>
-          <Grid Grid.Row="2" IsVisible="{Binding ShowArchiveSettings}" ColumnDefinitions="*,Auto" Margin="0,8,0,0">
+          <StackPanel Grid.Row="2" IsVisible="{Binding ShowArchiveSettings}" Spacing="8" Margin="0,8,0,0">
+            <Border Name="ArchiveDestinationPanel" Classes="metric" Padding="8">
+              <StackPanel Spacing="5">
+                <TextBlock Classes="muted" Text="{Binding ArchiveUsage.Heading}" TextTrimming="CharacterEllipsis"/>
+                <Grid ColumnDefinitions="76,*" ColumnSpacing="10">
+                  <Viewbox Width="76" Height="76" Stretch="Uniform" VerticalAlignment="Center">
+                    <Grid Width="200" Height="200">
+                      <Ellipse Margin="1" StrokeThickness="34" Stroke="{DynamicResource PanelSurfaceBrush}"/>
+                      <Path Data="{Binding ArchiveUsage.UsedArc}" StrokeThickness="34" Stroke="{DynamicResource CapacityAccentBrush}"/>
+                      <Path Data="{Binding ArchiveUsage.OtherUsedArc}" StrokeThickness="34" Stroke="{DynamicResource CapacityOtherUsedBrush}"/>
+                      <TextBlock Name="ArchiveDiskPercent" Classes="archiveDiskPercent" Classes.over="{Binding ArchiveUsage.OverCapacity}"
+                                 Text="{Binding ArchiveUsage.Percent}" FontSize="36" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Grid>
+                  </Viewbox>
+                  <Grid Grid.Column="1" ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="6" RowSpacing="3" VerticalAlignment="Center">
+                    <TextBlock Classes="muted" Text="Total Capacity"/>
+                    <TextBlock Grid.Column="1" Text="{Binding ArchiveUsage.TotalText}" TextAlignment="Right"/>
+                    <TextBlock Grid.Row="1" Classes="muted" Text="Before"/>
+                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ArchiveUsage.BeforeText}" TextAlignment="Right"/>
+                    <TextBlock Grid.Row="2" Classes="muted" Text="After"/>
+                    <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding ArchiveUsage.AfterText}" TextAlignment="Right"/>
+                  </Grid>
+                </Grid>
+              </StackPanel>
+            </Border>
+            <Grid ColumnDefinitions="*,Auto">
             <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
               <TextBlock Name="PlannedArchiveName" Text="{Binding PlannedArchiveName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding PlannedArchiveName}"/>
               <TextBlock Text="{Binding ArchiveTotalDisplay}" ToolTip.Tip="{Binding ArchiveTotalHint}"/>
             </StackPanel>
             <Button Name="ArchiveAction" Grid.Column="1" Classes="primary archiveAction" Content="Archive Project" IsEnabled="False" ToolTip.Tip="Archiving is not implemented yet"/>
-          </Grid>
+            </Grid>
+          </StackPanel>
           <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
             <Grid DataContext="{Binding SelectedProject}">
             <StackPanel IsVisible="{Binding IsArchived}" Spacing="8" Margin="0,0,8,0">

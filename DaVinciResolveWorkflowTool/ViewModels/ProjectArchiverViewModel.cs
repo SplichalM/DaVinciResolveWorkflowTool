@@ -85,7 +85,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         if (e.PropertyName is nameof(Project.MeasuredBytes) or nameof(Project.ExternalBytes))
         {
             if (mediaInventory != null && selected != null) mediaInventory = mediaInventory.WithBase(selected);
-            NotifyValues(nameof(ArchiveTotalDisplay));
+            NotifyValues(nameof(ArchiveTotalDisplay), nameof(ArchiveUsage));
         }
     }
     private void ShowPanel(Project? project, bool details)
@@ -155,7 +155,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     }
     private void NotifyValues(params string[] names)
     { foreach (var name in names) PropertyChanged?.Invoke(this, new(name)); }
-    private void NotifyMedia() => NotifyValues(nameof(RenderCacheDisplay), nameof(ProxyDisplay), nameof(OptimizedDisplay), nameof(ArchiveTotalDisplay));
+    private void NotifyMedia() => NotifyValues(nameof(RenderCacheDisplay), nameof(ProxyDisplay), nameof(OptimizedDisplay), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage));
     private string MediaDisplay(MediaKind kind) => cachePending && mediaInventory == null ? "-- GB" : mediaInventory?.Size(kind) is long bytes ? MediaInventory.FormatSize(bytes) : "?? GB";
     public string RenderCacheDisplay => MediaDisplay(MediaKind.RenderCache);
     public string ProxyDisplay => MediaDisplay(MediaKind.Proxy);
@@ -174,32 +174,40 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         IncludeProxy = IncludeCache = IncludeOptimized = false;
         ProxyInfo = CacheInfo = OptimizedInfo = false;
         resettingSettings = false;
-        ArchiveFreeSpace = "Unavailable";
     }
+    private DiskCapacity archiveDestination = DiskCapacity.Loading;
+    private string? destinationPath;
+    public ArchiveDiskUsage ArchiveUsage => new(archiveDestination,
+        mediaInventory?.HasBase == true ? mediaInventory.Estimate(IncludeProxy, IncludeCache, IncludeOptimized).Bytes : null);
     private async Task LoadDestinationAsync()
     {
         destinationRequest?.Cancel();
         using var request = new CancellationTokenSource();
         destinationRequest = request;
-        ArchiveFreeSpace = "Calculating…";
-        NotifySettings();
+        var path = settings?.ArchiveFolder ?? "";
+        if (destinationPath != path)
+        {
+            destinationPath = path;
+            archiveDestination = DiskCapacity.Loading;
+            NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace));
+        }
         try
         {
-            var value = await Task.Run(() => ProjectVolume.Read(settings?.ArchiveFolder ?? "").Capacity);
-            if (!request.IsCancellationRequested) { ArchiveFreeSpace = value.Ready ? value.FreeText : "Unavailable"; NotifySettings(); }
+            var value = await Task.Run(() => ProjectVolume.Read(path).Capacity);
+            if (!request.IsCancellationRequested) { archiveDestination = value; NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace)); }
         }
         catch (OperationCanceledException) { }
-        catch (Exception) { if (!request.IsCancellationRequested) { ArchiveFreeSpace = "Unavailable"; NotifySettings(); } }
+        catch (Exception) { if (!request.IsCancellationRequested) { archiveDestination = DiskCapacity.Unavailable; NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace)); } }
         finally { if (ReferenceEquals(destinationRequest, request)) destinationRequest = null; }
     }
-    public string ArchiveFreeSpace { get; private set; } = "Unavailable";
+    public string ArchiveFreeSpace => archiveDestination.FreeText;
     private bool resettingSettings;
     private void NotifySettings()
     {
         if (!resettingSettings) NotifyValues(nameof(ChangeProjectName), nameof(NewProjectName), nameof(RequestedName),
             nameof(MatchNamesActive), nameof(PlannedArchiveName), nameof(UnifyNamesLabel), nameof(FolderNamePlaceholder),
             nameof(IncludeProxy), nameof(IncludeCache), nameof(IncludeOptimized), nameof(ProxyInfo), nameof(CacheInfo),
-            nameof(OptimizedInfo), nameof(ArchiveTotalDisplay), nameof(ArchiveFreeSpace), nameof(ArchiveEstimate));
+            nameof(OptimizedInfo), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage), nameof(ArchiveFreeSpace), nameof(ArchiveEstimate));
     }
     private bool changeProjectName;
     public bool ChangeProjectName
@@ -231,9 +239,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public string UnifyNamesLabel => unifyNames switch { 1 => "Use Resolve Project Name", 2 => "Use Project Folder Name", _ => "Off" };
     public void CycleNames() { unifyNames = (unifyNames + 1) % 3; if (unifyNames != 0) changeProjectName = false; NotifySettings(); }
     public string FolderNamePlaceholder => selected?.Roots.Length == 1 ? System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(selected.Roots[0])) : "Unavailable";
-    public bool IncludeProxy { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(IncludeProxy), nameof(ArchiveTotalDisplay)); } }
-    public bool IncludeCache { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(IncludeCache), nameof(ArchiveTotalDisplay)); } }
-    public bool IncludeOptimized { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(IncludeOptimized), nameof(ArchiveTotalDisplay)); } }
+    public bool IncludeProxy { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(IncludeProxy), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage)); } }
+    public bool IncludeCache { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(IncludeCache), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage)); } }
+    public bool IncludeOptimized { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(IncludeOptimized), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage)); } }
     public bool ProxyInfo { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(ProxyInfo)); } }
     public bool CacheInfo { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(CacheInfo)); } }
     public bool OptimizedInfo { get; set { if (field == value) return; field = value; if (!resettingSettings) NotifyValues(nameof(OptimizedInfo)); } }

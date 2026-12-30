@@ -27,6 +27,7 @@ public class ArchiveSettingsUiTests
         Dispatcher.UIThread.RunJobs();
         Assert.IsTrue(view.FindControl<ScrollViewer>("ArchiveSettingsPanel")!.IsVisible);
         Assert.IsFalse(view.FindControl<Button>("ArchiveAction")!.IsEnabled);
+        Assert.IsTrue(view.FindControl<Border>("ArchiveDestinationPanel")!.IsEffectivelyVisible);
         view.FindControl<Button>("ChangeNameToggle")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         Assert.IsTrue(view.FindControl<TextBox>("ArchiveName")!.IsVisible);
@@ -52,6 +53,7 @@ public class ArchiveSettingsUiTests
         model.ToggleDetails(project);
         Dispatcher.UIThread.RunJobs();
         Assert.IsFalse(view.FindControl<ScrollViewer>("ArchiveSettingsPanel")!.IsVisible);
+        Assert.IsFalse(view.FindControl<Border>("ArchiveDestinationPanel")!.IsEffectivelyVisible);
         window.Close();
         model.Dispose();
     }
