@@ -165,6 +165,27 @@
               <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"><Button Content="Optimized Media" Classes.active="{Binding IncludeOptimized}" Click="OptimizedClicked" HorizontalAlignment="Left"/><TextBlock Grid.Column="1" Classes="optionalSize" Classes.enabled="{Binding IncludeOptimized}" Text="{Binding OptimizedDisplay}" VerticalAlignment="Center"/><Button Grid.Column="2" Content="i" Classes.active="{Binding OptimizedInfo}" Click="OptimizedInfoClicked" Width="30" Height="30" MinHeight="30" Padding="0"/></Grid>
               <TextBlock IsVisible="{Binding OptimizedInfo}" TextWrapping="Wrap" Text="Internally transcoded source files created with Generate Optimized Media. They are less portable and can be regenerated if the originals exist."/>
               </StackPanel>
+              <StackPanel Name="SharedProjectSettingsPanel" IsVisible="{Binding ShowSharedProjectSettings}" Spacing="8">
+                <Border Height="1" Background="{DynamicResource PanelDividerBrush}"/>
+                <TextBlock Text="Shared Project Settings" Classes="muted" Foreground="{DynamicResource SelectionAccentBrush}"/>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                  <TextBlock Text="Project Selection" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                  <Button Name="SharedStrategyToggle" Grid.Column="1" Content="{Binding SharedStrategyLabel}"
+                          Classes.active="{Binding SharedCustomSelection}" Click="SharedStrategyClicked"/>
+                </Grid>
+                <ItemsControl Name="SharedProjectList" IsVisible="{Binding ShowSharedSelection}" ItemsSource="{Binding SharedProjectChoices}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" HorizontalAlignment="Stretch">
+                        <TextBlock Text="{Binding Name}" TextWrapping="Wrap"/>
+                      </CheckBox>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Name="SharedRetentionWarning" IsVisible="{Binding ShowSharedRetentionWarning}"
+                           Foreground="{DynamicResource SelectionAccentBrush}" TextWrapping="Wrap"
+                           Text="The shared project folder will not be removed because it is still used by unselected projects."/>
+              </StackPanel>
             </StackPanel>
           </ScrollViewer>
           <StackPanel Grid.Row="2" IsVisible="{Binding ShowTransferSettings}" Spacing="8" Margin="0,8,0,0">

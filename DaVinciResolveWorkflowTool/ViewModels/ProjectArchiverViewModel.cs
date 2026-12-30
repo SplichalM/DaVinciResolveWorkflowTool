@@ -77,8 +77,44 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     {
         if (!ShowArchiveSettings) return;
         MoveArchive = !MoveArchive;
-        NotifyValues(nameof(MoveArchive), nameof(ArchiveModeLabel));
+        NotifyValues(nameof(MoveArchive), nameof(ArchiveModeLabel), nameof(ShowSharedRetentionWarning));
     }
+
+    public bool ShowSharedProjectSettings => ShowArchiveSettings && selected?.Shared == true;
+    public bool SharedCustomSelection { get; private set; }
+    public string SharedStrategyLabel => SharedCustomSelection ? "Custom Selection" : "Archive Together";
+    public bool ShowSharedSelection => ShowSharedProjectSettings && SharedCustomSelection;
+    public SharedProjectChoice[] SharedProjectChoices { get; private set; } = [];
+    public Project[] SelectedSharedProjects => SharedProjectChoices
+        .Where(choice => !SharedCustomSelection || choice.IsSelected).Select(choice => choice.Project).ToArray();
+    public bool ShowSharedRetentionWarning => ShowSharedSelection && MoveArchive &&
+        SharedProjectChoices.Any(choice => !choice.IsSelected);
+
+    public void ToggleSharedStrategy()
+    {
+        if (!ShowSharedProjectSettings) return;
+        SharedCustomSelection = !SharedCustomSelection;
+        NotifySharedSettings();
+    }
+
+    private void SharedChoiceChanged(object? sender, PropertyChangedEventArgs e) =>
+        NotifyValues(nameof(SelectedSharedProjects), nameof(ShowSharedRetentionWarning));
+
+    private void SetSharedChoices(Project? project)
+    {
+        foreach (var choice in SharedProjectChoices) choice.PropertyChanged -= SharedChoiceChanged;
+        SharedCustomSelection = false;
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        SharedProjectChoices = project is { IsActive: true, Shared: true }
+            ? Projects.Where(p => p.IsActive && p.Roots.Any(root => project.Roots.Contains(root, comparer)))
+                .Select(p => new SharedProjectChoice(p)).ToArray()
+            : [];
+        foreach (var choice in SharedProjectChoices) choice.PropertyChanged += SharedChoiceChanged;
+    }
+
+    private void NotifySharedSettings() => NotifyValues(nameof(ShowSharedProjectSettings),
+        nameof(SharedCustomSelection), nameof(SharedStrategyLabel), nameof(ShowSharedSelection),
+        nameof(SharedProjectChoices), nameof(SelectedSharedProjects), nameof(ShowSharedRetentionWarning));
 
     public void SelectCard(Project project) => ShowPanel(project, false);
     public void ClosePanel() => ShowPanel(null, false);
@@ -107,6 +143,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         {
             if (selected != null) selected.PropertyChanged -= SelectedChanged;
             ResetArchiveSettings();
+            SetSharedChoices(project);
             if (project != null) project.PropertyChanged += SelectedChanged;
         }
         if (selected != null) selected.DetailsActive = false;
@@ -118,6 +155,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         NotifyValues(nameof(ShowArchiveSettings), nameof(ShowRestoreSettings), nameof(ShowTransferSettings),
             nameof(TransferSettingsTitle), nameof(TransferActionLabel), nameof(TransferActionHint));
         NotifySettings();
+        NotifySharedSettings();
         if (ShowTransferSettings)
         {
             DestinationTask = LoadDestinationAsync();
