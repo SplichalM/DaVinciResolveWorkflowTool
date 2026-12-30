@@ -25,8 +25,10 @@
       <Setter Property="Template">
         <ControlTemplate>
           <Border Name="TabSurface" Background="{TemplateBinding Background}" CornerRadius="7,7,0,0"
-                  BorderBrush="Transparent" BorderThickness="1,1,1,0">
+                  BorderBrush="{DynamicResource ButtonBorderBrush}" BorderThickness="1,1,1,0">
             <Grid>
+              <Border Name="TabTopEdge" Height="2" Margin="10,2,10,0" VerticalAlignment="Top"
+                      Background="{DynamicResource ButtonTopHighlightBrush}" IsHitTestVisible="False"/>
               <ContentPresenter Content="{TemplateBinding Content}" Margin="{TemplateBinding Padding}"
                                 HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Grid>
@@ -39,7 +41,9 @@
     </Style>
     <Style Selector="Button.catalogTab.active /template/ Border#TabSurface">
       <Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource SelectionAccentBrush}"/>
+    </Style>
+    <Style Selector="Button.catalogTab.active /template/ Border#TabTopEdge">
+      <Setter Property="Background" Value="{DynamicResource PanelDividerBrush}"/>
     </Style>
     <Style Selector="Button.catalogTab.active">
       <Setter Property="Foreground" Value="{DynamicResource PrimaryButtonTextBrush}"/>
