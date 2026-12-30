@@ -16,6 +16,17 @@ public partial class ProjectArchiverView : UserControl
         if (DataContext is ViewModels.ProjectArchiverViewModel model) await model.RefreshAsync();
     }
 
+    private void ThumbnailMoved(object? sender, PointerEventArgs e)
+    {
+        if (sender is Border { DataContext: ProjectArchiverDataModel project } border)
+            project.SelectThumbnail(e.GetPosition(border).X, border.Bounds.Width);
+    }
+
+    private void ThumbnailExited(object? sender, PointerEventArgs e)
+    {
+        if (sender is Border { DataContext: ProjectArchiverDataModel project }) project.SelectThumbnail(0, 1);
+    }
+
     private void CardPressed(object? sender, PointerPressedEventArgs e)
     {
         if (e.Source is Control source && (source is Button || source.FindAncestorOfType<Button>() != null))

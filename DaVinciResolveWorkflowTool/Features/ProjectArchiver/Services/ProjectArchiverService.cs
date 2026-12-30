@@ -49,6 +49,8 @@ public sealed class ProjectArchiverService
             catch (Exception e) when (IsFileError(e)) { warnings++; }
         }
 
+        try
+        {
         while (pending.TryPop(out var folder))
         {
             token.ThrowIfCancellationRequested();
@@ -78,6 +80,12 @@ public sealed class ProjectArchiverService
             catch (Exception e) when (IsFileError(e)) { warnings++; }
         }
 
+        }
+        catch
+        {
+            foreach (var project in projects) project.DisposeThumbnails();
+            throw;
+        }
         var counts = projects.SelectMany(p => p.Roots).CountBy(x => x, Paths).ToDictionary(Paths);
         return (projects.Select(p => p with { Shared = p.Roots.Any(root => counts[root] > 1) })
             .ToArray(), warnings);
@@ -202,6 +210,6 @@ public sealed class ProjectArchiverService
             }
             catch (SqliteException) { incomplete = true; }
         }
-        return (project, incomplete);
+        return (project with { Thumbnails = ProjectThumbnail.Read(db) }, incomplete);
     }
 }

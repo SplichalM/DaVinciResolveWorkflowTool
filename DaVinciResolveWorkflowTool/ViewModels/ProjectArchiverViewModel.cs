@@ -102,6 +102,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         active = request;
         var token = request.Token;
         ClosePanel();
+        foreach (var project in Projects) project.DisposeThumbnails();
         Projects = [];
         ProjectFolderMissing = false;
         Capacity = DiskCapacity.Loading;
@@ -119,7 +120,11 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
             PropertyChanged?.Invoke(this, new(nameof(ProjectFolderMissing)));
             var result = await Task.Run(() => new ProjectArchiverService().Scan(
                 settings?.ResolveProjectFilesFolder ?? "", work, token), token);
-            token.ThrowIfCancellationRequested();
+            if (token.IsCancellationRequested)
+            {
+                foreach (var project in result.Projects) project.DisposeThumbnails();
+                token.ThrowIfCancellationRequested();
+            }
             ProjectFolderMissing = !System.IO.Directory.Exists(work);
             Projects = Sort(result.Projects, SortIndex);
             Status = Projects.Length switch

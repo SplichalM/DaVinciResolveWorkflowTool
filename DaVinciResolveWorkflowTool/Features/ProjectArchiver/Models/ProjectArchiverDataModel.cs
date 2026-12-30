@@ -6,6 +6,21 @@ namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 public sealed record ProjectArchiverDataModel(string Name, string Id, string[] Roots,
     int MediaCount, int ExternalCount, long? Timelines, DateTimeOffset? Modified) : System.ComponentModel.INotifyPropertyChanged
 {
+    public Avalonia.Media.Imaging.Bitmap[] Thumbnails { get; init; } = [];
+    private int thumbnailIndex;
+    public Avalonia.Media.Imaging.Bitmap? Thumbnail => Thumbnails.Length == 0 ? null : Thumbnails[thumbnailIndex];
+    public void SelectThumbnail(double x, double width)
+    {
+        int index = ThumbnailIndex(x, width, Thumbnails.Length);
+        if (index == thumbnailIndex) return;
+        thumbnailIndex = index;
+        PropertyChanged?.Invoke(this, new(nameof(Thumbnail)));
+    }
+    public static int ThumbnailIndex(double x, double width, int count) =>
+        width > 0 && double.IsFinite(x) && double.IsFinite(width) && count > 0
+            ? (int)Math.Clamp(Math.Floor(x / width * count), 0, count - 1) : 0;
+    public void DisposeThumbnails() { foreach (var bitmap in Thumbnails) bitmap.Dispose(); }
+
     public DateOnly? NameDate => Name.Length >= 10 &&
         DateOnly.TryParseExact(Name[..10], "yyyy_MM_dd", CultureInfo.InvariantCulture,
             DateTimeStyles.None, out var date) ? date : null;

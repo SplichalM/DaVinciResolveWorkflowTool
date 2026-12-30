@@ -519,4 +519,14 @@ public sealed class ProjectCatalogTests
             if (unavailable != null) Assert.IsFalse(ProjectVolume.Read(Path.Combine(unavailable, "missing")).Capacity.Ready);
         }
     }
+    [TestMethod]
+    public void ThumbnailPointerPositionsAreClampedToEqualSegments()
+    {
+        Assert.AreEqual(0, ProjectArchiverDataModel.ThumbnailIndex(-1, 100, 4));
+        Assert.AreEqual(0, ProjectArchiverDataModel.ThumbnailIndex(24.99, 100, 4));
+        Assert.AreEqual(1, ProjectArchiverDataModel.ThumbnailIndex(25, 100, 4));
+        Assert.AreEqual(3, ProjectArchiverDataModel.ThumbnailIndex(100, 100, 4));
+        Assert.AreEqual(0, ProjectArchiverDataModel.ThumbnailIndex(50, 0, 4));
+        Assert.AreEqual(0, ProjectArchiverDataModel.ThumbnailIndex(50, 100, 0));
+    }
 }
