@@ -661,4 +661,43 @@ public sealed class ProjectCatalogTests
         cancel.Cancel();
         Assert.IsEmpty(ArchivedProjects.Scan(archive.FullName, cancel.Token).Projects);
     }
+    [TestMethod]
+    public async Task CachedCatalogRevalidatesAndInvalidatesWhenRootsChange()
+    {
+        var database = Fixture("Original", Clip);
+        var archive = Directory.CreateDirectory(Path.Combine(temp.FullName, "Archive"));
+        Directory.CreateDirectory(Path.Combine(archive.FullName, "Old.dra"));
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        { ProjectFolder = Work, ResolveProjectFilesFolder = Library, ArchiveFolder = archive.FullName };
+        var model = new ProjectArchiverViewModel(settings);
+        await model.RefreshAsync();
+        var first = model.Projects.Single();
+        await model.SetModeAsync(true);
+        Execute(database, "UPDATE SM_Project SET ProjectName='Changed'");
+        bool sawCached = false;
+        model.PropertyChanged += (_, _) =>
+        {
+            if (model.ActiveMode && model.Status.Contains("Updating") &&
+                model.Projects.Length == 1 && ReferenceEquals(first, model.Projects[0])) sawCached = true;
+        };
+        await model.SetModeAsync(false);
+        Assert.IsTrue(sawCached);
+        Assert.AreEqual("Changed", model.Projects.Single().Name);
+        File.WriteAllText(database + "-wal", "busy");
+        await model.RefreshAsync();
+        Assert.IsEmpty(model.Projects);
+        StringAssert.Contains(model.Status, "Skipped or incomplete");
+        File.Delete(database + "-wal");
+        await model.RefreshAsync();
+        Assert.AreEqual("Changed", model.Projects.Single().Name);
+        await model.SetModeAsync(true);
+        settings.ProjectFolder = Path.Combine(temp.FullName, "missing");
+        sawCached = false;
+        await model.SetModeAsync(false);
+        Assert.IsFalse(sawCached);
+        Assert.IsEmpty(model.Projects);
+        Assert.IsTrue(model.ProjectFolderMissing);
+        model.Dispose();
+    }
 }
