@@ -71,6 +71,14 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public string TransferSettingsTitle => ShowRestoreSettings ? "Restore Settings" : "Archive settings";
     public string TransferActionLabel => ShowRestoreSettings ? "Restore Project" : "Archive Project";
     public string TransferActionHint => ShowRestoreSettings ? "Restoring is not implemented yet" : "Archiving is not implemented yet";
+    public bool MoveArchive { get; private set; }
+    public string ArchiveModeLabel => MoveArchive ? "Move" : "Copy";
+    public void ToggleArchiveMode()
+    {
+        if (!ShowArchiveSettings) return;
+        MoveArchive = !MoveArchive;
+        NotifyValues(nameof(MoveArchive), nameof(ArchiveModeLabel));
+    }
 
     public void SelectCard(Project project) => ShowPanel(project, false);
     public void ClosePanel() => ShowPanel(null, false);
@@ -173,6 +181,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         mediaInventory = null;
         destinationRequest?.Cancel();
         changeProjectName = false;
+        MoveArchive = false;
         unifyNames = 0;
         resettingSettings = true;
         NewProjectName = "";
@@ -215,7 +224,8 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         if (!resettingSettings) NotifyValues(nameof(ChangeProjectName), nameof(NewProjectName), nameof(RequestedName),
             nameof(MatchNamesActive), nameof(PlannedArchiveName), nameof(UnifyNamesLabel), nameof(FolderNamePlaceholder),
             nameof(IncludeProxy), nameof(IncludeCache), nameof(IncludeOptimized), nameof(ProxyInfo), nameof(CacheInfo),
-            nameof(OptimizedInfo), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage), nameof(ArchiveFreeSpace), nameof(ArchiveEstimate), nameof(ArchiveTotalHint));
+            nameof(OptimizedInfo), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage), nameof(ArchiveFreeSpace), nameof(ArchiveEstimate), nameof(ArchiveTotalHint),
+            nameof(MoveArchive), nameof(ArchiveModeLabel));
     }
     private bool changeProjectName;
     public bool ChangeProjectName

@@ -42,7 +42,19 @@ public class ArchiveSettingsUiTests
         Assert.AreEqual(Avalonia.Media.TextTrimming.None, planned.TextTrimming);
         var totalSize = view.FindControl<TextBlock>("ArchiveTotalSize")!;
         Assert.AreEqual(26d, totalSize.FontSize);
-        Assert.AreSame(planned.Parent, totalSize.Parent!.Parent);
+        Assert.AreSame(planned.Parent, totalSize.Parent!.Parent!.Parent);
+        var mode = view.FindControl<Button>("ArchiveModeToggle")!;
+        Assert.IsTrue(mode.IsEffectivelyVisible);
+        Assert.AreEqual("Copy", mode.Content);
+        mode.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.IsTrue(model.MoveArchive);
+        Assert.AreEqual("Move", mode.Content);
+        Assert.AreEqual(60d, mode.Width);
+        mode.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.IsFalse(model.MoveArchive);
+        Assert.AreEqual("Copy", mode.Content);
         view.FindControl<TextBox>("ArchiveName")!.Text = "A long project name that needs the full width of the panel";
         Dispatcher.UIThread.RunJobs();
         Assert.AreEqual("A long project name that needs the full width of the panel", planned.Text);
@@ -68,6 +80,7 @@ public class ArchiveSettingsUiTests
         Assert.IsTrue(view.FindControl<ScrollViewer>("ArchiveSettingsPanel")!.IsEffectivelyVisible);
         Assert.IsFalse(view.FindControl<StackPanel>("OptionalMediaSettings")!.IsEffectivelyVisible);
         Assert.IsTrue(view.FindControl<Border>("ArchiveDestinationPanel")!.IsEffectivelyVisible);
+        Assert.IsFalse(mode.IsEffectivelyVisible);
         Assert.AreEqual("Restore Project", view.FindControl<Button>("ArchiveAction")!.Content);
         Assert.IsFalse(view.FindControl<Button>("ArchiveAction")!.IsEnabled);
         window.Close();
