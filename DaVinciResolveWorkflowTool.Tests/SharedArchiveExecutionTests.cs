@@ -103,6 +103,35 @@ public sealed class SharedArchiveExecutionTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task SharedExternalCacheCopiesUniqueIdChildrenOrWholeConfiguredTree(bool matchingIds)
+    {
+        using var f = new Fixture();
+        var cache = Path.Combine(Path.GetDirectoryName(f.External)!, "ExternalCache");
+        Directory.CreateDirectory(cache);
+        foreach (var p in f.Projects)
+        {
+            var dir = Path.Combine(cache, matchingIds ? p.Id : p.Id + "-unmatched");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, p.Id + ".cache"), "data");
+        }
+        var other = Path.Combine(cache, "other-project.cache");
+        File.WriteAllText(other, "external");
+        var projects = f.Projects.Select(p => p with { OfflineCachePath = cache }).ToArray();
+        var result = await new SharedArchiveExecution(new FakeResolve(f)).ExecuteAsync(projects, projects,
+            f.Work, f.Archive, "", new("Group", "Ignored", false, true, false, true), null, default, false);
+        Assert.IsTrue(result.SourceRemoved, result.Warning);
+        Assert.IsFalse(Directory.Exists(f.Root));
+        Assert.IsTrue(File.Exists(other));
+        var files = Directory.GetFiles(result.Folder, "*", SearchOption.AllDirectories);
+        Assert.AreEqual(matchingIds ? 0 : 1, files.Count(path => Path.GetFileName(path) == "other-project.cache"));
+        foreach (var p in projects)
+            Assert.AreEqual(1, files.Count(path => Path.GetFileName(path) == p.Id + ".cache"));
+        Assert.HasCount(3, Directory.GetDirectories(cache));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task AnySelectedIncompleteMediaPoolStopsBeforeGroupSnapshot(bool move)
     {
         using var f = new Fixture();

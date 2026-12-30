@@ -89,8 +89,9 @@ internal static class ArchiveFileTransfer
     private static string ProjectChild(string folder, Project project)
     {
         var id = project.Id.Replace("-", "").Trim('{', '}');
-        return Directory.EnumerateDirectories(folder).FirstOrDefault(p =>
-            string.Equals(Path.GetFileName(p).Replace("-", "").Trim('{', '}'), id, StringComparison.OrdinalIgnoreCase)) ?? folder;
+        var matches = Directory.EnumerateDirectories(folder).Where(p =>
+            string.Equals(Path.GetFileName(p).Replace("-", "").Trim('{', '}'), id, StringComparison.OrdinalIgnoreCase)).ToArray();
+        return matches.Length == 1 ? matches[0] : folder;
     }
 
     // These are estimates of what will be retained; the transfer never deletes external files.
@@ -157,21 +158,16 @@ internal static class ArchiveFileTransfer
         }
         string DestinationFor(string folder, string category) => Inside(root, folder)
             ? Path.Combine(final, Path.GetRelativePath(root, folder))
-            : grouped ? Path.Combine(final, category, ShortHash(folder)) : Path.Combine(final, category);
+            : grouped ? Path.Combine(final, category, ShortHash(OperatingSystem.IsWindows() ? folder.ToUpperInvariant() : folder)) : Path.Combine(final, category);
 
         void AddOptional(string folder, MediaKind kind, Project member)
         {
-            if (!grouped || Inside(root, folder))
-            {
-                optional.Add((Inside(root, folder) ? folder : ProjectChild(folder, member), kind, folder));
-                return;
-            }
-            // An external shared cache must not be copied wholesale on an unproven match.
-            var child = ProjectChild(folder, member);
-            if (!Paths.Equals(child, folder)) optional.Add((child, kind, folder));
-            else if (kind == MediaKind.RenderCache && options.Cache || kind == MediaKind.Optimized && options.Optimized)
-                throw new IOException("Cannot identify the selected project's external cache. Use an exclusive project cache folder.");
-            // External proxies without a project UUID are copied only by their live file references.
+            // The configured external helper root is copied, never moved or deleted.
+            // Prefer a uniquely matching project UUID child. If no unique match exists,
+            // retain the complete verified configured helper tree rather than losing cache.
+            // Add() deduplicates common source files when selected projects share that tree.
+            var source = Inside(root, folder) ? folder : ProjectChild(folder, member);
+            optional.Add((source, kind, folder));
         }
 
         foreach (var member in members)
@@ -232,8 +228,18 @@ internal static class ArchiveFileTransfer
         if (optional.GroupBy(x => x.CategoryRoot, Paths).Any(g => g.Select(x => x.Kind).Distinct().Count() > 1))
             throw new IOException("Working folders overlap incompatible media categories.");
         var (finalCacheFolder, finalProxyFolder, _) = workingFolders[project.Id];
-        if (omit.Any(p => Inside(p, root) || Inside(p, archive) || Inside(archive, p)))
-            throw new IOException("A configured working folder overlaps a project or archive root.");
+        if (omit.Any(p => Inside(p, root) || Inside(p, archive) || Inside(archive, p) ||
+            Paths.Equals(Path.TrimEndingDirectorySeparator(p), Path.TrimEndingDirectorySeparator(Path.GetPathRoot(p)!)) ||
+            members.Any(member => Path.IsPathFullyQualified(member.ProjectFileFolder) &&
+                OverlappingWorkingFolder(p, member.ProjectFileFolder))))
+            throw new IOException("A configured working folder overlaps a drive, project, Resolve library or archive root.");
+        // Cache may contain Optimized Media, but other overlapping categories are ambiguous.
+        foreach (var a in optional)
+            foreach (var b in optional)
+                if (a.Kind != b.Kind && Inside(a.CategoryRoot, b.CategoryRoot) &&
+                    !(a.Kind == MediaKind.RenderCache && b.Kind == MediaKind.Optimized &&
+                      !Paths.Equals(a.CategoryRoot, b.CategoryRoot)))
+                    throw new IOException("Configured working folders overlap incompatible media categories.");
 
         void Add(string source, string relative)
         {

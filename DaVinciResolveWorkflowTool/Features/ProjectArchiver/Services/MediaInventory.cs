@@ -60,9 +60,10 @@ internal sealed class MediaInventory
     private static bool SameId(string a, string b) => string.Equals(a.Replace("-", "").Trim('{', '}'), b.Replace("-", "").Trim('{', '}'), StringComparison.OrdinalIgnoreCase);
     private static string? ProjectChild(string root, Project project)
     {
-        var child = Directory.EnumerateDirectories(root).FirstOrDefault(p => SameId(Path.GetFileName(p), project.Id));
-        if (child != null) Check(child);
-        return child;
+        var children = Directory.EnumerateDirectories(root).Where(p => SameId(Path.GetFileName(p), project.Id)).ToArray();
+        if (children.Length != 1) return null;
+        Check(children[0]);
+        return children[0];
     }
     private static IEnumerable<string> Walk(string root, CancellationToken token)
     {
