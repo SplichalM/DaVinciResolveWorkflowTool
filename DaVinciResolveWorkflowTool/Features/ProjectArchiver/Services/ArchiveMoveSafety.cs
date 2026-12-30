@@ -201,7 +201,7 @@ internal static class ArchiveMoveSafety
             throw new IOException("The Resolve project changed after its export. Original retained.");
     }
     internal static void DeleteQuarantine(string root, string quarantine, Dictionary<string, ArchiveExecution.SourceEntry> initial,
-        Dictionary<string, string> sourceHashes, PhysicalIdentity? rootIdentity, Action verifyArchive, CancellationToken token)
+        Dictionary<string, string> sourceHashes, PhysicalIdentity? rootIdentity, Action verifyArchive, CancellationToken token, Action<string>? removed = null)
     {
         PhysicalPathSafety.RequireMoveSupport(true);
         PhysicalPathSafety.Require(quarantine, rootIdentity);
@@ -222,6 +222,7 @@ internal static class ArchiveMoveSafety
             PhysicalPathSafety.Require(quarantine, rootIdentity);
             var path = Path.Combine(quarantine, entry.Key);
             PhysicalPathSafety.DeleteLink(path, entry.Value.Identity ?? throw new IOException("Unverified physical link identity"), entry.Value.LinkTarget!);
+            removed?.Invoke(path);
         }
         foreach (var entry in initial.Where(e => !e.Value.Directory && e.Value.LinkTarget == null))
         {
@@ -234,6 +235,7 @@ internal static class ArchiveMoveSafety
                 throw new IOException("Source changed during cleanup: " + quarantine);
             PhysicalPathSafety.Require(quarantine, rootIdentity);
             PhysicalPathSafety.DeleteFile(path, entry.Value.Identity ?? throw new IOException("Unverified physical source identity"), sourceHashes[Path.Combine(root, entry.Key)], token);
+            removed?.Invoke(path);
         }
         foreach (var entry in initial.Where(e => e.Value.Directory && e.Value.LinkTarget == null).OrderByDescending(e => e.Key.Length))
         {
@@ -241,8 +243,10 @@ internal static class ArchiveMoveSafety
             ArchiveFileTransfer.Check(path);
             PhysicalPathSafety.Require(quarantine, rootIdentity);
             PhysicalPathSafety.DeleteDirectory(path, entry.Value.Identity ?? throw new IOException("Unverified physical directory identity"));
+            removed?.Invoke(path);
         }
         PhysicalPathSafety.DeleteDirectory(quarantine, rootIdentity ?? throw new IOException("Unverified physical source root"));
+        removed?.Invoke(quarantine);
     }
 }
 

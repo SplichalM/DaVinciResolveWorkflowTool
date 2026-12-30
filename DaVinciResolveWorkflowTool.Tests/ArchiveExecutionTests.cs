@@ -96,6 +96,150 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public void RecoveryBlocksNewRunUntilPreviousNativeSessionStops()
+    {
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        using (var original = new ArchiveProgressJournal(db, () => ["synthetic-session"]))
+        {
+            original.Begin("synthetic", 1, true);
+            original.Start("RemoveProjects");
+        }
+        using (var stillRunning = new ArchiveProgressJournal(db, () => ["synthetic-session"]))
+        {
+            var recovery = stillRunning.Recover()!;
+            Assert.IsTrue(recovery.NativeSessionStillRunning);
+            Assert.ThrowsExactly<IOException>(() => stillRunning.Begin("synthetic", 1, false, recovery));
+        }
+        using var restarted = new ArchiveProgressJournal(db, () => ["new-synthetic-session"]);
+        var reviewed = restarted.Recover()!;
+        Assert.IsTrue(reviewed.Unsafe);
+        Assert.IsFalse(reviewed.NativeSessionStillRunning);
+    }
+
+    [TestMethod]
+    public void ProgressDatabaseLocksConcurrentRunsAndResetsControls()
+    {
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        using (var first = new ArchiveProgressJournal(db))
+        {
+            first.Begin("synthetic", 1, false);
+            first.Start("Library"); first.Done("Library");
+            Assert.ThrowsExactly<IOException>(() => new ArchiveProgressJournal(db));
+        }
+        using var second = new ArchiveProgressJournal(db);
+        var recovered = second.Recover()!;
+        Assert.IsFalse(recovered.Unsafe);
+        StringAssert.Contains(recovered.Details, "Library: 1/1 Complete");
+        StringAssert.Contains(second.Recover()!.Details, "Library: 0/1 Pending");
+    }
+
+    [TestMethod]
+    public async Task ResumeRejectsDamagedExistingFileWithoutOverwritingIt()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        using var cancel = new CancellationTokenSource();
+        using (var first = new ArchiveProgressJournal(db))
+        {
+            first.Begin("synthetic", 1, false);
+            first.Start("Library"); first.Done("Library");
+            first.Start("Selection"); first.Done("Selection");
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(f.Project,
+                f.Work, f.Archive, "", new("Moved", "Original project", false, false, false, false),
+                phase => { if (phase == "Verifying SHA-256 checksums") cancel.Cancel(); }, cancel.Token, false, first));
+        }
+        using var second = new ArchiveProgressJournal(db);
+        var recovery = second.Recover()!;
+        var damaged = Path.Combine(recovery.Staging!, "Materials", "main.mov");
+        File.WriteAllText(damaged, "damaged synthetic copy");
+        second.Begin("synthetic", 1, false, recovery, resume: true);
+        second.Start("Library"); second.Done("Library");
+        second.Start("Selection"); second.Done("Selection");
+        await Assert.ThrowsExactlyAsync<IOException>(() => new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(f.Project,
+            f.Work, f.Archive, "", new("Moved", "Original project", false, false, false, false), null, default, false, second));
+        Assert.AreEqual("damaged synthetic copy", File.ReadAllText(damaged));
+        Assert.IsTrue(File.Exists(f.Media));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ProgressJournalCompletesVerifiedArchive(bool move)
+    {
+        if (move && !OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        using var run = new ArchiveProgressJournal(db);
+        run.Begin("synthetic", 1, move);
+        run.Start("Library"); run.Done("Library");
+        run.Start("Selection"); run.Done("Selection");
+        var resolve = new FakeResolve(f);
+        var outcome = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, move), null, default, false, run);
+        Assert.AreEqual(move, outcome.SourceRemoved, outcome.Warning);
+        Assert.IsNull(outcome.Warning);
+        run.Finish(true, null);
+        Assert.IsNull(run.Recover());
+    }
+
+    [TestMethod]
+    public async Task InterruptedCopyReverifiesCompletedFilesAndContinues()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        using var cancel = new CancellationTokenSource();
+        using (var first = new ArchiveProgressJournal(db))
+        {
+            first.Begin("synthetic", 1, false);
+            first.Start("Library"); first.Done("Library");
+            first.Start("Selection"); first.Done("Selection");
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(f.Project,
+                f.Work, f.Archive, "", new("Moved", "Original project", false, false, false, false),
+                phase => { if (phase == "Verifying SHA-256 checksums") cancel.Cancel(); }, cancel.Token, false, first));
+            first.Finish(false, "synthetic interruption");
+        }
+        using var second = new ArchiveProgressJournal(db);
+        var recovery = second.Recover()!;
+        Assert.IsFalse(recovery.Unsafe, recovery.Details);
+        Assert.IsNotNull(recovery.Staging);
+        Assert.IsTrue(Directory.Exists(recovery.Staging));
+        second.Begin("synthetic", 1, false, recovery, resume: true);
+        second.Start("Library"); second.Done("Library");
+        second.Start("Selection"); second.Done("Selection");
+        var result = await new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, false), null, default, false, second);
+        Assert.IsTrue(Directory.Exists(f.Root));
+        Assert.IsFalse(Directory.Exists(recovery.Staging));
+        Assert.IsTrue(Directory.Exists(result.Folder));
+        second.Finish(true, null);
+        Assert.IsNull(second.Recover());
+    }
+
+    [TestMethod]
+    public void InterruptedIrreversibleStepNeverOffersResume()
+    {
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        using (var first = new ArchiveProgressJournal(db))
+        {
+            first.Begin("synthetic", 1, true);
+            first.Start("Library"); first.Done("Library");
+            first.Start("RemoveProjects", detail: "id");
+        }
+        using var second = new ArchiveProgressJournal(db);
+        var recovery = second.Recover()!;
+        Assert.IsTrue(recovery.Unsafe);
+        StringAssert.Contains(recovery.Details, "RemoveProjects: 0/1 Running");
+        Assert.IsTrue(second.Recover()!.Unsafe);
+        Assert.ThrowsExactly<IOException>(() => second.Begin("synthetic", 1, true, recovery, resume: true));
+        Assert.IsTrue(Directory.Exists(f.Root));
+    }
+
+    [TestMethod]
     public async Task LinkedFolderCopiesVerifiedTargetOnceAndCountsContentsOnce()
     {
         using var f = new Fixture { RetainFixture = true };

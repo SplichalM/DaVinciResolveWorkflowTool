@@ -202,6 +202,8 @@ public sealed class ResolveAdapter : IArchiveResolve
             // Killing the local script cannot guarantee cancellation of an already-started Resolve operation.
             // Archive execution will not remove source data unless all prior stages returned success.
             if (!process.HasExited) { process.Kill(true); await process.WaitForExitAsync(); }
+            if (!token.IsCancellationRequested)
+                throw new IOException("Resolve scripting timed out. Native results are unverified; inspect recovery before retrying.");
             throw;
         }
     }

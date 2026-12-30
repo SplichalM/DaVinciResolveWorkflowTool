@@ -84,7 +84,8 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         NotifyValues(nameof(ArchiveProgress), nameof(ShowArchiveProgress), nameof(ArchiveRunning), nameof(CanArchive));
     }
     public void CancelArchive() => archiveExecution?.Cancel();
-    public async Task ArchiveProjectAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch = null, Func<string, Task>? showArchiveError = null)
+    public async Task ArchiveProjectAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch = null, Func<string, Task>? showArchiveError = null,
+        Func<ArchiveRecovery, bool, Task<ArchiveRecoveryChoice>>? chooseRecovery = null)
     {
         if (!CanArchive || selected == null || settings == null) return;
         var project = selected;
@@ -106,31 +107,63 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         SetArchiveProgress("Preparing archive…");
         var progress = new Progress<string>(message => { if (ReferenceEquals(archiveExecution, request)) SetArchiveProgress(message); });
         string? outcomeMessage = null;
+        ArchiveProgressJournal? run = null;
+        bool startedRun = false;
         try
         {
+            run = ArchiveProgressJournal.OpenLocal();
+            var signature = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Work = work, Library = library, Archive = destination, Options = options,
+                Projects = chosen.Select(p => new { p.Id, p.Name, p.ProjectFileFolder, p.Roots }).ToArray(),
+                Group = group.Select(p => p.Id).ToArray()
+            });
+            var prior = run.Recover();
+            bool resume = false;
+            if (prior != null)
+            {
+                bool canResume = !prior.Unsafe && prior.Request == signature && prior.Staging != null && prior.StagingIdentity != null;
+                if (chooseRecovery == null)
+                    throw new System.IO.IOException(prior.Details + "\\nReview the interrupted archive before starting another.");
+                var choice = await chooseRecovery(prior, canResume);
+                if (choice == ArchiveRecoveryChoice.Cancel)
+                { outcomeMessage = "Recovery cancelled. All files retained."; return; }
+                resume = choice == ArchiveRecoveryChoice.Resume && canResume;
+                if (choice == ArchiveRecoveryChoice.Resume && !canResume)
+                    throw new System.IO.IOException("This archive cannot be resumed safely.");
+            }
+            run.Begin(signature, chosen.Length, options.Move, prior, resume);
+            startedRun = true;
+            run.Start("Library");
             var adapter = new Infrastructure.ResolveAdapter.ResolveAdapter(library, chosen);
             SetArchiveProgress("Checking Resolve project library");
             if (!await adapter.PrepareArchiveLibraryAsync(confirmLibrarySwitch, request.Token))
             {
                 outcomeMessage = "Archive cancelled. Original retained.";
+                run.Skip("Library", "Library switch declined; no switch attempted");
                 return;
             }
+            run.Done("Library");
+            run.Start("Selection");
             request.Token.ThrowIfCancellationRequested();
             if (!ReferenceEquals(project, selected) || settings.ResolveProjectFilesFolder != library ||
                 settings.ProjectFolder != work || settings.ArchiveFolder != destination)
                 throw new InvalidOperationException("Archive selection or settings changed. Please retry.");
+            run.Done("Selection");
             var result = await Task.Run(() =>
             {
                 return group.Length > 1
                     ? new SharedArchiveExecution(adapter).ExecuteAsync(chosen, group, work, destination, library, options,
-                        ((IProgress<string>)progress).Report, request.Token)
+                        ((IProgress<string>)progress).Report, request.Token, run: run)
                     : new ArchiveExecution(adapter).ExecuteAsync(project, work, destination, library, options,
-                        ((IProgress<string>)progress).Report, request.Token);
+                        ((IProgress<string>)progress).Report, request.Token, run: run);
             });
             outcomeMessage = result.Warning ?? (result.SourceRemoved ? "Archive verified. Original moved." : "Archive verified. Original retained.");
             if (showArchiveError != null && result.Warning != null &&
                 System.IO.File.Exists(System.IO.Path.Combine(result.Folder, ArchiveExecution.IncompleteMarker)))
                 await showArchiveError(result.Warning + "\nArchive: " + result.Folder);
+            run.Finish(result.Warning == null || result.SourceRemoved, result.Warning);
+            startedRun = false;
             ClosePanel();
             DisposeUncachedVisible();
             Projects = [];
@@ -138,14 +171,20 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             ClearCache(false);
             await RefreshAsync();
         }
-        catch (OperationCanceledException) { outcomeMessage = "Archive cancelled. Original retained."; }
+        catch (OperationCanceledException) { outcomeMessage = "Archive cancelled. Review the recovery record before retrying."; }
         catch (Exception ex)
         {
-            outcomeMessage = showArchiveError == null ? "Archive failed: " + ex.Message : "Archive failed. Original retained. See error details.";
+            outcomeMessage = showArchiveError == null ? "Archive failed: " + ex.Message : "Archive stopped. Review recovery and error details.";
             if (showArchiveError != null) await showArchiveError(ex.Message);
         }
         finally
         {
+            if (run != null)
+            {
+                try { if (startedRun) run.Finish(false, outcomeMessage ?? "Interrupted"); }
+                catch (Exception ex) { outcomeMessage = "Recovery record retained. " + ex.Message; }
+                finally { run.Dispose(); }
+            }
             archiveExecution = null;
             SetArchiveProgress(outcomeMessage ?? "Archive stopped.");
         }

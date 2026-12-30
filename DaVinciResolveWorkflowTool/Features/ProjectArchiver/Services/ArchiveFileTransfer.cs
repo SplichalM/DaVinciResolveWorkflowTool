@@ -473,10 +473,11 @@ internal static class ArchiveFileTransfer
         while ((count = stream.Read(buffer)) != 0) { token.ThrowIfCancellationRequested(); hash.AppendData(buffer, 0, count); }
         return Convert.ToHexString(hash.GetHashAndReset());
     }
-    internal static Dictionary<string, string> Copy(ArchivePlan plan, string staging, Action<string>? progress, CancellationToken token)
+    internal static Dictionary<string, string> Copy(ArchivePlan plan, string staging, Action<string>? progress, CancellationToken token, ArchiveProgressJournal? journal = null, bool resume = false)
     {
         plan.VerifyLinks();
         var hashes = new Dictionary<string, string>(Paths);
+        var stagingIdentity = PhysicalPathSafety.Identity(staging);
         foreach (var path in plan.Directories) Directory.CreateDirectory(Path.Combine(staging, path));
         long done = 0;
         int lastPercent = -1;
@@ -487,8 +488,21 @@ internal static class ArchiveFileTransfer
             PhysicalPathSafety.Require(file.Source, file.Identity);
             PhysicalPathSafety.Require(plan.Source, plan.SourceIdentity);
             PhysicalPathSafety.Require(Path.GetDirectoryName(plan.Destination)!, plan.ArchiveParentIdentity);
+            PhysicalPathSafety.Require(staging, stagingIdentity);
             var target = Path.Combine(staging, file.Relative);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            if (resume && File.Exists(target))
+            {
+                var sourceHash = Hash(file.Source, token);
+                if (new FileInfo(target).Length != file.Length || Hash(target, token) != sourceHash ||
+                    new FileInfo(file.Source).Length != file.Length || File.GetLastWriteTimeUtc(file.Source) != file.Written)
+                    throw new IOException("Interrupted file is incomplete or changed; retained without overwriting: " + target);
+                PhysicalPathSafety.Require(file.Source, file.Identity);
+                hashes.Add(file.Source, sourceHash);
+                done += file.Length;
+                journal?.Copied(file, sourceHash);
+                continue;
+            }
             using (var input = File.Open(file.Source, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var output = File.Open(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
@@ -513,13 +527,14 @@ internal static class ArchiveFileTransfer
                 hashes.Add(file.Source, Convert.ToHexString(hash.GetHashAndReset()));
             }
             File.SetLastWriteTimeUtc(target, file.Written);
+            journal?.Copied(file, hashes[file.Source]);
             // Report at most once per percentage point, including large source files.
         }
         plan.VerifyLinks();
         return hashes;
     }
 
-    internal static void Verify(ArchivePlan plan, string root, Dictionary<string, string> hashes, bool verifySource, CancellationToken token)
+    internal static void Verify(ArchivePlan plan, string root, Dictionary<string, string> hashes, bool verifySource, CancellationToken token, Action? verified = null)
     {
         plan.VerifyLinks();
         var issues = new List<string>();
@@ -541,8 +556,10 @@ internal static class ArchiveFileTransfer
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 { issues.Add($"Cannot verify {label}: {ex.Message}"); }
             }
+            int before = issues.Count;
             VerifyFile(Path.Combine(root, file.Relative), file.Relative);
             if (verifySource) VerifyFile(file.Source, "Source: " + file.Source);
+            if (issues.Count == before) verified?.Invoke();
         }
         if (issues.Count != 0) throw new IOException("Archive checksum verification failed:\n" + string.Join("\n\n", issues));
     }

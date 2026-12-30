@@ -73,6 +73,27 @@ public sealed class SharedArchiveExecutionTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ProgressJournalCompletesVerifiedArchive(bool move)
+    {
+        if (move && !OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        using var run = new ArchiveProgressJournal(db);
+        run.Begin("synthetic", f.Projects.Length, move);
+        run.Start("Library"); run.Done("Library");
+        run.Start("Selection"); run.Done("Selection");
+        var resolve = new FakeResolve(f);
+        var outcome = await new SharedArchiveExecution(resolve).ExecuteAsync(f.Projects, f.Projects, f.Work, f.Archive, "",
+            new("Group", "Ignored", false, false, false, move), null, default, false, run);
+        Assert.AreEqual(move, outcome.SourceRemoved, outcome.Warning);
+        Assert.IsNull(outcome.Warning);
+        run.Finish(true, null);
+        Assert.IsNull(run.Recover());
+    }
+
+    [TestMethod]
     public async Task SharedMoveDeletesOnlyLocalJunctionAndKeepsExternalFolder()
     {
         if (!OperatingSystem.IsWindows()) return;

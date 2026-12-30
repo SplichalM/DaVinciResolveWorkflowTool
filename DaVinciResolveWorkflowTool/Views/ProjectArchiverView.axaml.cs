@@ -148,7 +148,37 @@ public partial class ProjectArchiverView : UserControl
             if (!await dialog.ShowDialog<bool>(parent) || !ReferenceEquals(selected, model.SelectedProject) || !model.MoveArchive ||
                 !selectedIds.SequenceEqual((model.ShowSharedProjectSettings ? model.SelectedSharedProjects : new[] { model.SelectedProject! }).Select(p => p.Id))) return;
         }
-        await model.ArchiveProjectAsync(ConfirmLibrarySwitchAsync, ShowArchiveErrorAsync);
+        await model.ArchiveProjectAsync(ConfirmLibrarySwitchAsync, ShowArchiveErrorAsync, ChooseRecoveryAsync);
+    }
+
+    private async System.Threading.Tasks.Task<ArchiveRecoveryChoice> ChooseRecoveryAsync(ArchiveRecovery recovery, bool canResume)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window parent) return ArchiveRecoveryChoice.Cancel;
+        var dialog = new Window
+        {
+            Title = "Interrupted Archive", Width = 780, Height = 500, MinWidth = 480, MinHeight = 300,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var cancel = new Button { Content = "Cancel" };
+        var start = new Button { Content = recovery.Unsafe ? "Reviewed – Start New" : "Start New", IsEnabled = !recovery.NativeSessionStillRunning };
+        var resume = new Button { Content = "Resume verified copy", IsVisible = canResume, Classes = { "primary" } };
+        var details = new TextBox { Text = recovery.Details, IsReadOnly = true, AcceptsReturn = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+        ScrollViewer.SetVerticalScrollBarVisibility(details, Avalonia.Controls.Primitives.ScrollBarVisibility.Auto);
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 12, Margin = new Thickness(18) };
+        layout.Children.Add(new TextBlock
+        {
+            Text = recovery.Unsafe
+                ? "The previous operation may have changed Resolve or source data. Save and restart Resolve, inspect the original projects and archive paths below, and start a fresh operation only after confirming the prior action has stopped. No old files will be removed automatically."
+                : "An archive was interrupted. Resume rechecks the library, project, source and copied files. Start New keeps the incomplete archive untouched. Cancel leaves everything as is.",
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+        });
+        Grid.SetRow(details, 1); layout.Children.Add(details);
+        var buttons = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right, Spacing = 8, Children = { cancel, start, resume } };
+        Grid.SetRow(buttons, 2); layout.Children.Add(buttons); dialog.Content = layout;
+        cancel.Click += (_, _) => dialog.Close(ArchiveRecoveryChoice.Cancel);
+        start.Click += (_, _) => dialog.Close(ArchiveRecoveryChoice.StartNew);
+        resume.Click += (_, _) => dialog.Close(ArchiveRecoveryChoice.Resume);
+        return await dialog.ShowDialog<ArchiveRecoveryChoice>(parent);
     }
 
     private async System.Threading.Tasks.Task ShowArchiveErrorAsync(string details)

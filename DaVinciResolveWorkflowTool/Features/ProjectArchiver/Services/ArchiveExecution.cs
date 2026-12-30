@@ -19,8 +19,9 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
     private static readonly StringComparer Paths = ArchiveFileTransfer.Paths;
 
     internal async Task<ArchiveOutcome> ExecuteAsync(Project project, string work, string archive, string library,
-        ArchiveOptions options, Action<string>? progress, CancellationToken token, bool checkLibrary = true)
+        ArchiveOptions options, Action<string>? progress, CancellationToken token, bool checkLibrary = true, ArchiveProgressJournal? run = null)
     {
+        run?.Start("Preflight");
         if (project.IsArchived || project.Roots.Length != 1) throw new IOException("Project has no unique working folder.");
         if (!project.MediaPoolComplete) throw new IOException("Media Pool inventory is incomplete. Refresh the catalog before archiving.");
         if (options.Move && project.Shared) throw new IOException("Move is not available for a shared project folder. Use Copy.");
@@ -39,7 +40,9 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         if (checkLibrary) { PhysicalPathSafety.Separate(root, library); PhysicalPathSafety.Separate(archiveRoot, library); }
         var originalRootIdentity = PhysicalPathSafety.Identity(root);
         var originalArchiveRootIdentity = PhysicalPathSafety.Identity(archiveRoot);
+        run?.Done("Preflight");
         var scratch = new ScratchWorkspace("resolve-archive-");
+        run?.Paths(scratch: scratch.FullName);
         string snapshot = scratch.NewPath("source.drp");
         string? staging = null;
         bool published = false;
@@ -49,17 +52,22 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         try
         {
             progress?.Invoke("Preparing Resolve project");
+            run?.Start("Snapshots", detail: project.Id);
             preserveScratch = true;
             var live = await resolve.SnapshotAsync(project.Name, project.Id, snapshot, token);
             scratch.RecordExport(snapshot, token);
             preserveScratch = false;
             ValidateDrp(snapshot);
+            run?.Advance("Snapshots", project.Id);
+            run?.Start("SourceInventory");
             token.ThrowIfCancellationRequested();
             if (options.Move) originalState = SourceState(root, token, allowLinks: true);
             string? database = checkLibrary ? Path.Combine(project.ProjectFileFolder, "Project.db") : null;
             var dbHash = options.Move && database != null ? ArchiveFileTransfer.Hash(database, token) : null;
             // Resolve's live Media Pool is authoritative; also retain the independently discovered source dependencies.
             var mandatory = live.Media.Concat(project.AllMediaPaths).Distinct(Paths).ToArray();
+            run?.Done("SourceInventory");
+            run?.Start("Plan");
             progress?.Invoke("Building file list");
             var executionProject = live.ApplyWorkingPaths(project, options.Proxy, checkLibrary);
             PhysicalPathSafety.Require(root, originalRootIdentity);
@@ -67,23 +75,44 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             var plan = ArchiveFileTransfer.Build(executionProject, work, archive, options, mandatory, live.Proxies, token,
                 fusionPaths: live.FusionBindings?.Select(b => b.Source), supplementalPaths: live.SupplementalFiles, protectedLibrary: checkLibrary ? library : null);
             var excludedHashes = options.Move ? ArchiveMoveSafety.HashExcluded(plan, originalState!, token) : null;
+            run?.PlanFiles(plan);
+            run?.Done("Plan");
+            run?.Start("Capacity");
+            var resumed = run?.VerifiedResumeRoot(plan, archiveRoot);
+            long alreadyCopied = resumed == null ? 0 : plan.Files.Where(f => File.Exists(Path.Combine(resumed, f.Relative)) &&
+                new FileInfo(Path.Combine(resumed, f.Relative)).Length == f.Length).Sum(f => f.Length);
             var free = ProjectVolume.Read(archiveRoot).Capacity;
-            if (!free.Ready || checked(plan.Bytes + new FileInfo(snapshot).Length + 16 * 1024 * 1024) > free.Free)
+            if (!free.Ready || checked(plan.Bytes - alreadyCopied + new FileInfo(snapshot).Length + 16 * 1024 * 1024) > free.Free)
                 throw new IOException("Not enough free space for the files and exported Resolve project.");
-            staging = Path.Combine(archiveRoot, ".archive-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(staging);
-            using (new FileStream(Path.Combine(staging, IncompleteMarker), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
-            var hashes = ArchiveFileTransfer.Copy(plan, staging, progress, token);
+            run?.Done("Capacity");
+            run?.Start("Staging");
+            staging = resumed ?? Path.Combine(archiveRoot, ".archive-" + Guid.NewGuid().ToString("N"));
+            run?.Paths(staging: staging, destination: plan.Destination);
+            if (resumed == null)
+            {
+                Directory.CreateDirectory(staging);
+                using (new FileStream(Path.Combine(staging, IncompleteMarker), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            }
+            run?.Paths(stagingIdentity: PhysicalPathSafety.Identity(staging));
+            run?.Done("Staging");
+            run?.Start("CopyFiles");
+            var hashes = ArchiveFileTransfer.Copy(plan, staging, progress, token, run, resumed != null);
+            run?.Done("CopyFiles");
+            run?.Start("VerifyCopiedFiles");
             progress?.Invoke("Verifying SHA-256 checksums");
-            ArchiveFileTransfer.Verify(plan, staging, hashes, false, token);
+            ArchiveFileTransfer.Verify(plan, staging, hashes, false, token, () => run?.Verified("VerifyCopiedFiles"));
+            run?.Done("VerifyCopiedFiles");
             token.ThrowIfCancellationRequested();
             // The final pathname must already exist when Resolve relinks the media.
             PhysicalPathSafety.Require(root, originalRootIdentity);
             PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
             var stagingIdentity = PhysicalPathSafety.Identity(staging);
+            run?.Start("PlaceArchive");
             Directory.Move(staging, plan.Destination);
             PhysicalPathSafety.Require(plan.Destination, stagingIdentity);
             staging = plan.Destination;
+            run?.Done("PlaceArchive");
+            run?.Start("RelinkProjects");
             var drp = Path.Combine(plan.Destination, "project.drp");
             for (int suffix = 1; File.Exists(drp) || Directory.Exists(drp); suffix++)
                 drp = Path.Combine(plan.Destination, $"project-archive-{suffix}.drp");
@@ -100,8 +129,12 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 plan.Fusion, token);
             preserveScratch = cleanupWarning != null;
             ValidateDrp(drp);
+            run?.Advance("RelinkProjects", project.Id);
             progress?.Invoke("Verifying final archive");
-            ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, false, token);
+            run?.Start("VerifyFinalFiles");
+            ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, false, token, () => run?.Verified("VerifyFinalFiles"));
+            run?.Done("VerifyFinalFiles");
+            run?.Start("Manifest");
             var drpHash = ArchiveFileTransfer.Hash(drp, token);
             var copied = plan.Files.ToDictionary(f => f.Relative, f => hashes[f.Source], Paths);
             var manifestState = SourceState(plan.Destination, token);
@@ -134,6 +167,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 throw new IOException("Incomplete archive manifest or DRP checksum: " + drp);
             archiveHashes.Add(manifestPath, manifestReceipt.Hash);
             archiveLengths.Add(manifestPath, manifestReceipt.Length);
+            run?.Done("Manifest");
+            run?.Start("Publish");
             progress?.Invoke("Checking final archive manifest");
             plan.VerifyLinks();
             PhysicalPathSafety.Require(plan.Destination, stagingIdentity);
@@ -141,6 +176,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             using var archiveLease = ArchiveMoveSafety.Publish(plan.Destination, archiveHashes, archiveLengths,
                 manifest.Directories, token, out var finalState);
             published = true;
+            run?.Done("Publish");
             if (live.DependencyWarnings is { Length: > 0 })
             {
                 preserveScratch = cleanupWarning != null;
@@ -154,6 +190,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             if (!options.Move) return new(plan.Destination, false);
 
             // No destructive action until every source and archive file has been rechecked and leased.
+            run?.Start("MovePreflight");
             progress?.Invoke("Rechecking original before Move");
             if (!plan.CoversSource(originalState!))
                 return new(plan.Destination, false, "Archive verified; unarchived files outside proven excluded helper categories. Original retained.");
@@ -188,35 +225,45 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             token.ThrowIfCancellationRequested();
             var renamed = Path.Combine(Path.GetDirectoryName(root)!, ".archive-moved-" + Guid.NewGuid().ToString("N"));
             journal = new MoveJournal(root, plan.Destination, renamed, [project.Id]);
+            run?.Done("MovePreflight");
+            run?.Start("RemoveProjects", detail: project.Id);
             journal.Record("before-project-removal", project.Id);
             preserveScratch = true;
             scratch.RequireRoot();
             await resolve.RemoveIsolatedAsync(project.Name, project.Id, scratch.FullName, dbHash, CancellationToken.None);
             preserveScratch = false;
             journal.Record("project-removed", project.Id);
+            run?.Advance("RemoveProjects", project.Id);
             // Keep archive handles open through cleanup, but release source handles before renaming.
             ArchiveMoveSafety.RequireState(root, originalState!, CancellationToken.None);
             sourceLease.Recheck(CancellationToken.None);
             VerifyArchive(CancellationToken.None);
+            run?.Start("CheckRemaining");
             if (checkLibrary && SharedArchiveExecution.HasRemainingUse(root, work, library, CancellationToken.None))
                 return new(plan.Destination, false, "Archive verified; another project needs the original files. Recovery log: " + journal.Path);
+            run?.Done("CheckRemaining");
             sourceLease.Dispose();
             quarantine = root;
             try
             {
                 ArchiveFileTransfer.Check(root);
                 ArchiveMoveSafety.RequireState(root, originalState!, CancellationToken.None);
+                run?.Paths(quarantine: renamed);
+                run?.Start("Quarantine");
                 journal.Record("before-quarantine");
                 PhysicalPathSafety.Require(root, originalRootIdentity);
                 Directory.Move(root, renamed); // Never fall back to deletion in the active source folder.
                 quarantine = renamed;
                 PhysicalPathSafety.Require(quarantine, originalRootIdentity);
                 journal.Record("quarantined");
+                run?.Done("Quarantine");
                 if (checkLibrary && SharedArchiveExecution.HasRemainingUse(root, work, library, CancellationToken.None))
                     throw new IOException("A new project dependency appeared; quarantined files retained.");
+                run?.Start("RemoveSourceEntries", originalState!.Count + 1);
                 journal.Record("before-cleanup");
                 ArchiveMoveSafety.DeleteQuarantine(root, quarantine, originalState!, sourceHashes, originalRootIdentity,
-                    () => VerifyArchive(CancellationToken.None), CancellationToken.None);
+                    () => VerifyArchive(CancellationToken.None), CancellationToken.None, path => run?.Removed(path));
+                run?.Flush();
                 journal.Record("complete");
                 return new(plan.Destination, true);
             }
@@ -238,7 +285,13 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             journal?.Dispose();
             // Scratch may contain isolated native working folders. Retain them on uncertainty,
             // and never enumerate/delete unexpected contents managed by Resolve.
-            if (!preserveScratch) scratch.TryCleanup();
+            if (!preserveScratch)
+            {
+                run?.Start("ScratchCleanup");
+                bool cleaned = scratch.TryCleanup();
+                run?.Done("ScratchCleanup", cleaned ? "Removed verified scratch" : "Unverified scratch retained");
+            }
+            else run?.Skip("ScratchCleanup", "Native outcome uncertain; retained");
         }
     }
 
