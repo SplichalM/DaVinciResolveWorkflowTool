@@ -64,8 +64,6 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
     public string? OfflineCachePath { get; init; }
     public string? OfflineProxyPath { get; init; }
     public string? OfflineGalleryPath { get; init; }
-    public string[] OfflineProxyPaths { get; init; } = [];
-    public bool OfflineProxyComplete { get; init; }
     public string[] MediaPoolPaths { get; init; } = [];
     public bool MediaPoolComplete { get; init; }
     public long? ExternalBytes { get; private set; }

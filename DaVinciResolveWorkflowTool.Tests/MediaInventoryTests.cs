@@ -1,5 +1,6 @@
 using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
+using DaVinciResolveWorkflowTool.ViewModels;
 
 namespace DaVinciResolveWorkflowTool.Tests;
 
@@ -7,76 +8,72 @@ namespace DaVinciResolveWorkflowTool.Tests;
 public class MediaInventoryTests
 {
     [TestMethod]
-    public async Task InventoryCountsEightCombinationsAndSharedCacheRemainsUnknown()
+    public async Task FolderInventoryCountsAllToggleCombinationsAndReusesResult()
     {
         var temp = Directory.CreateTempSubdirectory("inventory-");
         try
         {
-            var root = Directory.CreateDirectory(Path.Combine(temp.FullName, "Project"));
-            var cache = Directory.CreateDirectory(Path.Combine(root.FullName, "CacheClip"));
-            var owner = Directory.CreateDirectory(Path.Combine(cache.FullName, Guid.NewGuid().ToString()));
-            var marker = Path.Combine(owner.FullName, "Info.txt");
-            File.WriteAllText(marker, "Database Name: SPEED\nUser Name: guest\nProject Name: Test\n");
-            var output = Directory.CreateDirectory(Path.Combine(owner.FullName, Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "Output"));
-            var optimized = Directory.CreateDirectory(Path.Combine(cache.FullName, "OptimizedMedia", new string('a',32), new string('b',32)));
-            File.WriteAllBytes(Path.Combine(output.FullName, "frame.dvcc"), new byte[20]);
-            File.WriteAllBytes(Path.Combine(optimized.FullName, "frame.dvcc"), new byte[30]);
-            var source = Path.Combine(root.FullName, "source.mov"); File.WriteAllBytes(source, new byte[10]);
-            var external = Path.Combine(temp.FullName, "external.mov"); File.WriteAllBytes(external, new byte[7]);
-            var proxy = Path.Combine(temp.FullName, "proxy.mov"); File.WriteAllBytes(proxy, new byte[11]);
-            var project = new ProjectArchiverDataModel("Test", "abc", [root.FullName], 2, 1, 1, null)
-            { MediaPoolPaths = [source, external, external], MediaPoolComplete = true };
-            var runtime = new RuntimeMedia("abc", "Test", cache.FullName, [proxy, proxy], true);
-            var inventory = MediaInventory.Read(project, [project], runtime, default);
-            Assert.AreEqual(11L, inventory.Size(MediaKind.Proxy));
-            Assert.AreEqual(20L, inventory.Size(MediaKind.RenderCache));
-            Assert.AreEqual(30L, inventory.Size(MediaKind.Optimized));
-            long mandatory = 17 + new FileInfo(marker).Length;
-            var model = new DaVinciResolveWorkflowTool.ViewModels.ProjectArchiverViewModel
-            { MediaProbe = (_, _, _) => Task.FromResult<RuntimeMedia?>(runtime) };
-            typeof(DaVinciResolveWorkflowTool.ViewModels.ProjectArchiverViewModel).GetProperty("Projects")!.SetValue(model, new[] { project });
+            string root = Directory.CreateDirectory(Path.Combine(temp.FullName, "Project")).FullName;
+            string proxy = Directory.CreateDirectory(Path.Combine(root, "pRoXy Media")).FullName;
+            string cache = Directory.CreateDirectory(Path.Combine(root, "Cache Clip")).FullName;
+            string optimized = Directory.CreateDirectory(Path.Combine(cache, "Optimized Media")).FullName;
+            File.WriteAllBytes(Path.Combine(proxy, "proxy"), new byte[11]);
+            File.WriteAllBytes(Path.Combine(cache, "render"), new byte[20]);
+            File.WriteAllBytes(Path.Combine(optimized, "optimized"), new byte[30]);
+            string source = Path.Combine(root, "source"); File.WriteAllBytes(source, new byte[10]);
+            string external = Path.Combine(temp.FullName, "external"); File.WriteAllBytes(external, new byte[7]);
+            var project = new ProjectArchiverDataModel("Test", "abc", [root], 2, 1, 1, null) { MediaPoolPaths = [source, external, external], MediaPoolComplete = true };
+            var inv = MediaInventory.Read(project, [project], default);
+            Assert.AreEqual(11L, inv.Size(MediaKind.Proxy));
+            Assert.AreEqual(20L, inv.Size(MediaKind.RenderCache));
+            Assert.AreEqual(30L, inv.Size(MediaKind.Optimized));
+            var model = new ProjectArchiverViewModel();
+            typeof(ProjectArchiverViewModel).GetProperty("Projects")!.SetValue(model, new[] { project });
             model.SelectCard(project);
             await model.InventoryTask;
-            Assert.AreEqual("< 0.01 GB", model.ProxyDisplay);
-            Assert.AreEqual("< 0.01 GB", model.RenderCacheDisplay);
-            Assert.AreEqual("< 0.01 GB", model.OptimizedDisplay);
+            var task = model.InventoryTask;
             for (int i = 0; i < 8; i++)
             {
-                var result = inventory.Estimate((i & 1) != 0, (i & 2) != 0, (i & 4) != 0);
-                Assert.AreEqual(mandatory + ((i & 1) != 0 ? 11 : 0) + ((i & 2) != 0 ? 20 : 0) + ((i & 4) != 0 ? 30 : 0), result.Bytes);
-                Assert.IsTrue(result.Complete);
-                model.IncludeProxy = (i & 1) != 0;
-                model.IncludeCache = (i & 2) != 0;
-                model.IncludeOptimized = (i & 4) != 0;
-                Assert.AreEqual("≈ " + MediaInventory.FormatSize(result.Bytes), model.ArchiveTotalDisplay);
+                bool p = (i & 1) != 0, c = (i & 2) != 0, o = (i & 4) != 0;
+                var estimate = inv.Estimate(p, c, o);
+                Assert.AreEqual(17 + (p ? 11 : 0) + (c ? 20 : 0) + (o ? 30 : 0), estimate.Bytes);
+                Assert.IsTrue(estimate.Complete);
+                model.IncludeProxy = p; model.IncludeCache = c; model.IncludeOptimized = o;
+                Assert.AreSame(task, model.InventoryTask);
+                Assert.AreEqual("≈ " + MediaInventory.FormatSize(estimate.Bytes), model.ArchiveTotalDisplay);
             }
             model.Dispose();
-            var withoutProxyProof = MediaInventory.Read(project, [project], null, default);
-            Assert.IsNull(withoutProxyProof.Size(MediaKind.Proxy));
-            Assert.IsNull(withoutProxyProof.Size(MediaKind.RenderCache));
-            Assert.IsNull(withoutProxyProof.Size(MediaKind.Optimized));
-            Assert.AreEqual(mandatory + 50, withoutProxyProof.Estimate(false, false, false).Bytes);
-            Assert.IsTrue(withoutProxyProof.Estimate(false, false, false).Complete);
-            Assert.IsFalse(withoutProxyProof.Estimate(true, false, false).Complete);
-            var absent = MediaInventory.Read(project, [project], runtime with { ProxyPaths = [] }, default);
-            Assert.AreEqual(0L, absent.Size(MediaKind.Proxy));
-            var shared = project with { Shared = true };
-            var sharedInventory = MediaInventory.Read(shared, [shared], runtime, default);
-            Assert.IsNull(sharedInventory.Size(MediaKind.Optimized));
-            Assert.AreEqual(30L, sharedInventory.OptimizedUpperBound);
-            Assert.IsTrue(sharedInventory.Estimate(false, false, true).Bounded);
-            Assert.IsFalse(sharedInventory.Estimate(false, false, false).Bounded);
-            File.Delete(Path.Combine(optimized.FullName, "frame.dvcc"));
-            var empty = MediaInventory.Read(project, [project], runtime, default);
-            Assert.AreEqual(0L, empty.Size(MediaKind.Optimized));
-            File.Delete(Path.Combine(output.FullName, "frame.dvcc"));
-            var noRender = MediaInventory.Read(project, [project], runtime, default);
-            Assert.AreEqual(0L, noRender.Size(MediaKind.RenderCache));
-            var wrongRuntime = MediaInventory.Read(project, [project], runtime with { ProjectId = "other" }, default);
-            Assert.IsNull(wrongRuntime.Size(MediaKind.Proxy));
-            File.Delete(external);
-            var missing = MediaInventory.Read(project, [project], runtime, default);
-            Assert.IsFalse(missing.Estimate(false, false, false).Complete);
+        }
+        finally { temp.Delete(true); }
+    }
+    [TestMethod]
+    public void MissingFoldersAreZeroAndSharedRootsOnlyUseOwnedChild()
+    {
+        var temp = Directory.CreateTempSubdirectory("inventory-shared-");
+        try
+        {
+            string root = Directory.CreateDirectory(Path.Combine(temp.FullName, "Project")).FullName;
+            var project = new ProjectArchiverDataModel("Test", Guid.NewGuid().ToString(), [root], 0, 0, 0, null) { MediaPoolComplete = true };
+            var empty = MediaInventory.Read(project, [project], default);
+            Assert.AreEqual(0L, empty.Size(MediaKind.Proxy)); Assert.AreEqual(0L, empty.Size(MediaKind.RenderCache)); Assert.AreEqual(0L, empty.Size(MediaKind.Optimized));
+            string shared = Directory.CreateDirectory(Path.Combine(temp.FullName, "shared")).FullName;
+            string owned = Directory.CreateDirectory(Path.Combine(shared, project.Id)).FullName;
+            File.WriteAllBytes(Path.Combine(owned, "render"), new byte[12]);
+            File.WriteAllBytes(Path.Combine(shared, "unrelated"), new byte[99]);
+            string opt = Directory.CreateDirectory(Path.Combine(shared, "OptimizedMedia", new string('a', 32))).FullName;
+            File.WriteAllBytes(Path.Combine(opt, "unrelated"), new byte[33]);
+            string proxies = Directory.CreateDirectory(Path.Combine(temp.FullName, "proxies")).FullName;
+            File.WriteAllBytes(Path.Combine(proxies, "unrelated"), new byte[50]);
+            project = project with { OfflineCachePath = shared, OfflineProxyPath = proxies };
+            Assert.AreEqual(50L, MediaInventory.Read(project, [project], default).Size(MediaKind.Proxy));
+            string ownedProxy = Directory.CreateDirectory(Path.Combine(proxies, project.Id)).FullName;
+            File.WriteAllBytes(Path.Combine(ownedProxy, "mine"), new byte[9]);
+            var inv = MediaInventory.Read(project, [project], default);
+            Assert.AreEqual(12L, inv.Size(MediaKind.RenderCache));
+            Assert.AreEqual(9L, inv.Size(MediaKind.Proxy));
+            Assert.IsNull(inv.Size(MediaKind.Optimized));
+            Assert.AreEqual(0L, inv.Estimate(false, false, false).Bytes);
+            Assert.AreEqual(12L, inv.Estimate(false, true, false).Bytes);
         }
         finally { temp.Delete(true); }
     }

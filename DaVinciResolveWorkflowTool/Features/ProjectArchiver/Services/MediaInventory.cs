@@ -8,15 +8,12 @@ using Project = DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.Proje
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
 internal enum MediaKind { Mandatory, Proxy, RenderCache, Optimized }
-internal sealed record RuntimeMedia(string ProjectId, string Name, string? CacheRoot, string[] ProxyPaths, bool ProxyComplete);
 internal sealed class MediaInventory
 {
-    private sealed record Entry(long Bytes, MediaKind Kind, bool InRoot);
+    private sealed record Entry(long Bytes, MediaKind Kind);
     private readonly Dictionary<string, Entry> files = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private readonly bool[] known = new bool[4];
     internal bool Complete { get; private set; }
-    internal long? OptimizedUpperBound { get; private set; }
-    private long optimizedUpperExternal;
     internal bool HasBase => known[0];
     internal static string FormatSize(long bytes) => bytes is > 0 and < 10737418 ? "< 0.01 GB" : $"{bytes / 1073741824d:0.##} GB";
     internal static string FormatUpper(long bytes) => $"{Math.Ceiling(bytes * 100m / 1073741824m) / 100m:0.##} GB";
@@ -24,13 +21,8 @@ internal sealed class MediaInventory
     internal (long Bytes, bool Complete, bool Bounded) Estimate(bool proxy, bool cache, bool optimized)
     {
         bool[] include = [true, proxy, cache, optimized];
-        long bytes = 0;
-        foreach (var file in files.Values)
-            if (include[(int)file.Kind]) bytes = checked(bytes + file.Bytes);
-        bool bounded = optimized && !known[3] && OptimizedUpperBound.HasValue;
-        if (bounded) bytes = checked(bytes + optimizedUpperExternal);
-        bool certain = known[0] && Complete && Enumerable.Range(1, 3).All(i => !include[i] || known[i] || (i == 3 && bounded));
-        return (bytes, certain && !bounded, certain && bounded);
+        return (files.Values.Where(x => include[(int)x.Kind]).Sum(x => x.Bytes),
+            known[0] && Complete && Enumerable.Range(1, 3).All(i => !include[i] || known[i]), false);
     }
     private static bool Inside(string root, string path)
     {
@@ -42,13 +34,34 @@ internal sealed class MediaInventory
         ProjectSnapshot.CheckPath(path);
         for (var dir = Directory.GetParent(path); dir != null; dir = dir.Parent) ProjectSnapshot.CheckPath(dir.FullName);
     }
-    private void Add(string path, string root, MediaKind kind, bool reclassify = false)
+    private static bool Error(Exception e) => e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or OverflowException;
+    private static string Normalize(string name) => name.Replace(" ", "", StringComparison.Ordinal).ToUpperInvariant();
+    private static List<string> Named(string root, params string[] names)
     {
-        path = Path.GetFullPath(path);
-        Check(path);
-        var entry = new Entry(new FileInfo(path).Length, kind, Inside(root, path));
-        if (!files.TryGetValue(path, out var previous) || reclassify || kind == MediaKind.Mandatory || previous.Kind != MediaKind.Mandatory)
-            files[path] = entry;
+        Check(root);
+        var wanted = names.Select(Normalize).ToHashSet();
+        return Directory.EnumerateDirectories(root).Where(p => wanted.Contains(Normalize(Path.GetFileName(p)))).ToList();
+    }
+    private static bool ExistsDirectory(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.Directory) != 0; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+    private static bool SameId(string a, string b) => string.Equals(a.Replace("-", "").Trim('{', '}'), b.Replace("-", "").Trim('{', '}'), StringComparison.OrdinalIgnoreCase);
+    private static string? OwnedChild(string root, Project project)
+    {
+        foreach (var child in Directory.EnumerateDirectories(root))
+        {
+            Check(child);
+            if (SameId(Path.GetFileName(child), project.Id)) return child;
+            if (!Guid.TryParse(Path.GetFileName(child), out _)) continue;
+            var marker = Path.Combine(child, "Info.txt");
+            if (!File.Exists(marker)) continue;
+            Check(marker);
+            if (new FileInfo(marker).Length <= 4096 && File.ReadLines(marker).Any(line => line == "Project Name: " + project.Name)) return child;
+        }
+        return null;
     }
     private static IEnumerable<string> Walk(string root, CancellationToken token)
     {
@@ -64,126 +77,70 @@ internal sealed class MediaInventory
                 else yield return entry.FullName;
             }
     }
-    private static bool FileError(Exception e) => e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or OverflowException;
-
-    internal static MediaInventory Read(Project project, Project[] catalog, RuntimeMedia? runtime, CancellationToken token)
+    internal static MediaInventory Read(Project project, Project[] catalog, CancellationToken token)
     {
         var result = new MediaInventory { Complete = project.MediaPoolComplete };
         if (project.Roots.Length != 1) { result.Complete = false; return result; }
         string root = Path.GetFullPath(project.Roots[0]);
-        var required = new HashSet<string>(project.MediaPoolPaths, result.files.Comparer);
+        var required = new HashSet<string>(project.MediaPoolPaths.Select(Path.GetFullPath), result.files.Comparer);
+        var roots = new List<(string Path, MediaKind Kind)>();
+        for (int i = 1; i <= 3; i++) result.known[i] = true;
         try
         {
-            foreach (var path in Walk(root, token)) result.Add(path, root, MediaKind.Mandatory);
+            var proxy = project.OfflineProxyPath is string pp && Path.IsPathFullyQualified(pp) ? new List<string> { pp } : Named(root, "ProxyMedia", "Proxy Media");
+            var caches = project.OfflineCachePath is string cp && Path.IsPathFullyQualified(cp) ? new List<string> { cp } : Named(root, "CacheClip", "CacheClips", "Cache Clip");
+            var optim = Named(root, "OptimizedMedia", "Optimized Media");
+            foreach (var p in proxy)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!ExistsDirectory(p)) continue;
+                Check(p);
+                var owned = Directory.EnumerateDirectories(p).FirstOrDefault(child => SameId(Path.GetFileName(child), project.Id));
+                if (owned != null) Check(owned);
+                roots.Add((owned ?? p, MediaKind.Proxy));
+            }
+            foreach (var cache in caches)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!ExistsDirectory(cache)) continue;
+                Check(cache);
+                bool shared = !Inside(root, cache) || project.Shared || catalog.Any(x => !ReferenceEquals(x, project) && x.Roots.Any(r => Inside(r, cache) || Inside(cache, r)));
+                var owned = OwnedChild(cache, project);
+                if (owned != null) roots.Add((owned, MediaKind.RenderCache));
+                else if (!shared) roots.Add((cache, MediaKind.RenderCache));
+                else result.known[2] = false;
+                if (!shared) optim.AddRange(Named(cache, "OptimizedMedia", "Optimized Media"));
+                else if (Named(cache, "OptimizedMedia", "Optimized Media").Count > 0) result.known[3] = false;
+                if (owned != null) optim.AddRange(Named(owned, "OptimizedMedia", "Optimized Media"));
+            }
+            foreach (var p in optim.Distinct(result.files.Comparer)) roots.Add((p, MediaKind.Optimized));
+        }
+        catch (Exception e) when (Error(e)) { result.known[1] = result.known[2] = result.known[3] = false; }
+        MediaKind Classify(string path) => roots.Where(x => Inside(x.Path, path)).OrderByDescending(x => x.Path.Length).Select(x => x.Kind).FirstOrDefault();
+        try
+        {
+            foreach (var path in Walk(root, token)) result.files[Path.GetFullPath(path)] = new(new FileInfo(path).Length, required.Contains(Path.GetFullPath(path)) ? MediaKind.Mandatory : Classify(path));
             result.known[0] = true;
         }
-        catch (Exception e) when (FileError(e)) { result.Complete = false; }
+        catch (Exception e) when (Error(e)) { result.Complete = false; for (int i = 1; i <= 3; i++) result.known[i] = false; }
+        foreach (var item in roots.Where(x => !Inside(root, x.Path) && !roots.Any(other => other.Path != x.Path && !Inside(root, other.Path) && Inside(other.Path, x.Path))))
+        {
+            try
+            {
+                foreach (var path in Walk(item.Path, token))
+                {
+                    var full = Path.GetFullPath(path);
+                    result.files[full] = new(new FileInfo(full).Length, required.Contains(full) ? MediaKind.Mandatory : Classify(full));
+                }
+            }
+            catch (Exception e) when (Error(e)) { result.known[(int)item.Kind] = false; }
+        }
         foreach (var path in required)
         {
             token.ThrowIfCancellationRequested();
-            try { result.Add(path, root, MediaKind.Mandatory); }
-            catch (Exception e) when (FileError(e)) { result.Complete = false; }
+            try { Check(path); result.files[path] = new(new FileInfo(path).Length, MediaKind.Mandatory); }
+            catch (Exception e) when (Error(e)) { result.Complete = false; }
         }
-        if (runtime != null && (!SameId(runtime.ProjectId, project.Id) || runtime.Name != project.Name)) runtime = null;
-        {
-            result.known[1] = runtime?.ProxyComplete ?? project.OfflineProxyComplete;
-            foreach (var path in (runtime?.ProxyPaths ?? project.OfflineProxyPaths).Distinct(result.files.Comparer))
-            {
-                token.ThrowIfCancellationRequested();
-                if (required.Contains(path)) continue;
-                try
-                {
-                    // Explicit proxy evidence reclassifies the folder copy, never a required source.
-                    result.Add(path, root, MediaKind.Proxy, reclassify: true);
-                }
-                catch (Exception e) when (FileError(e)) { result.known[1] = false; }
-            }
-        }
-        var effectiveCache = runtime?.CacheRoot ?? project.OfflineCachePath;
-        var candidates = effectiveCache is string configured && Path.IsPathFullyQualified(configured)
-            ? new[] { configured } : new[] { Path.Combine(root, "CacheClip"), Path.Combine(root, "CacheClips") };
-        var matches = new List<(string Root, string Project)>();
-        bool exclusive = effectiveCache is string activeCache && Path.IsPathFullyQualified(activeCache)
-            && !project.Shared && catalog.Count(p => p.Name == project.Name) <= 1;
-        try
-        {
-            foreach (var cache in candidates.Distinct(result.files.Comparer))
-            {
-                token.ThrowIfCancellationRequested();
-                if (!Directory.Exists(cache)) continue;
-                Check(cache);
-                if (catalog.Any(p => !ReferenceEquals(p, project) && p.Roots.Any(r => Inside(r, cache) || Inside(cache, r)))) exclusive = false;
-                foreach (var child in Directory.EnumerateDirectories(cache))
-                {
-                    Check(child);
-                    if (!Guid.TryParse(Path.GetFileName(child), out _)) continue;
-                    var marker = Path.Combine(child, "Info.txt"); Check(marker);
-                    if (new FileInfo(marker).Length > 4096) { exclusive = false; continue; }
-                    var lines = File.ReadAllLines(marker, new System.Text.UTF8Encoding(false, true));
-                    if (lines.Length == 3 && lines[0].StartsWith("Database Name: ", StringComparison.Ordinal) && lines[1].StartsWith("User Name: ", StringComparison.Ordinal) && lines[2] == "Project Name: " + project.Name)
-                        matches.Add((cache, child));
-                    else exclusive = false;
-                }
-            }
-            if (!exclusive && effectiveCache is string sharedCache && Path.IsPathFullyQualified(sharedCache) && Directory.Exists(sharedCache))
-            {
-                Check(sharedCache);
-                var optimizedRoot = Path.Combine(sharedCache, "OptimizedMedia");
-                long upper = 0, additional = 0;
-                if (Directory.Exists(optimizedRoot))
-                {
-                    foreach (var file in Walk(optimizedRoot, token))
-                    {
-                        Check(file);
-                        var length = new FileInfo(file).Length;
-                        upper = checked(upper + length);
-                        if (!result.files.ContainsKey(Path.GetFullPath(file))) additional = checked(additional + length);
-                    }
-                }
-                result.OptimizedUpperBound = upper;
-                result.optimizedUpperExternal = additional;
-                if (upper == 0) result.known[3] = true;
-            }
-            if (matches.Count == 1 && exclusive)
-            {
-                var match = matches[0];
-                bool renderKnown = result.Classify(match.Project, root, MediaKind.RenderCache, required, token, path =>
-                {
-                    var parts = Path.GetRelativePath(match.Project, path).Split(Path.DirectorySeparatorChar);
-                    return parts.Length == 5 && parts[3] == "Output" && parts.Take(3).All(p => Guid.TryParse(p, out _)) && path.EndsWith(".dvcc", StringComparison.OrdinalIgnoreCase);
-                });
-                // Completeness only follows a catalog-exclusive, marker-identified cache root.
-                result.known[2] = exclusive && renderKnown;
-                if (exclusive)
-                {
-                    var optimized = Path.Combine(match.Root, "OptimizedMedia");
-                    bool optimizedKnown = true;
-                    if (Directory.Exists(optimized)) optimizedKnown = result.Classify(optimized, root, MediaKind.Optimized, required, token, path =>
-                    {
-                        var parts = Path.GetRelativePath(optimized, path).Split(Path.DirectorySeparatorChar);
-                        return parts.Length == 3 && parts.Take(2).All(p => p.Length == 32 && p.All(Uri.IsHexDigit)) && path.EndsWith(".dvcc", StringComparison.OrdinalIgnoreCase);
-                    });
-                    result.known[3] = optimizedKnown;
-                }
-            }
-        }
-        catch (Exception e) when (FileError(e)) { result.known[2] = result.known[3] = false; }
         return result;
     }
-    private bool Classify(string directory, string root, MediaKind kind, HashSet<string> required, CancellationToken token, Func<string, bool> predicate)
-    {
-        bool complete = true;
-        foreach (var path in Walk(directory, token))
-        {
-            if (!predicate(path))
-            {
-                if (path.EndsWith(".dvcc", StringComparison.OrdinalIgnoreCase)) complete = false;
-                continue;
-            }
-            if (required.Contains(path)) continue;
-            Add(path, root, kind, reclassify: true);
-        }
-        return complete;
-    }
-    internal static bool SameId(string a, string b) => string.Equals(a.Replace("-", "").Trim('{', '}'), b.Replace("-", "").Trim('{', '}'), StringComparison.OrdinalIgnoreCase);
 }

@@ -108,7 +108,6 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         }
     }
 
-    internal Func<string, string, CancellationToken, Task<RuntimeMedia?>> MediaProbe { get; set; } = ResolveMediaProbe.ReadAsync;
     internal Task InventoryTask { get; private set; } = Task.CompletedTask;
     private Project? cacheProject;
     private async Task LoadRenderCacheAsync(Project project)
@@ -123,8 +122,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         NotifySettings();
         try
         {
-            var runtime = await MediaProbe(project.Id, project.Name, request.Token);
-            var result = await Task.Run(() => MediaInventory.Read(project, Projects, runtime, request.Token), request.Token);
+            var result = await Task.Run(() => MediaInventory.Read(project, Projects, request.Token), request.Token);
             if (!request.IsCancellationRequested && ReferenceEquals(project, selected))
             {
                 mediaInventory = result;
@@ -140,9 +138,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     private string MediaDisplay(MediaKind kind) => cachePending ? "-- GB" : mediaInventory?.Size(kind) is long bytes ? MediaInventory.FormatSize(bytes) : "?? GB";
     public string RenderCacheDisplay => MediaDisplay(MediaKind.RenderCache);
     public string ProxyDisplay => MediaDisplay(MediaKind.Proxy);
-    public string OptimizedDisplay => cachePending ? "-- GB" : mediaInventory?.Size(MediaKind.Optimized) is long exact
-        ? MediaInventory.FormatSize(exact) : mediaInventory?.OptimizedUpperBound is long upper
-        ? "≤ " + MediaInventory.FormatUpper(upper) : "?? GB";
+    public string OptimizedDisplay => MediaDisplay(MediaKind.Optimized);
     private void ResetArchiveSettings()
     {
         cacheRequest?.Cancel();
