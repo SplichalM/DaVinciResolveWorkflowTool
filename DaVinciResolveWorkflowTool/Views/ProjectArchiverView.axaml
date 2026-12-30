@@ -275,7 +275,8 @@
               <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
               <TextBlock Text="{Binding TimelineLabel}"/>
               <TextBlock Text="{Binding MediaCount, StringFormat='Unique timeline paths   {0}'}"/>
-              <TextBlock Classes.external="{Binding HasExternalPaths}" Text="{Binding ExternalCount, StringFormat='External paths   {0}'}"/>
+              <TextBlock Text="{Binding UniqueMediaCount, StringFormat='Unique media paths   {0}'}"/>
+              <TextBlock Classes.external="{Binding HasExternalPaths}" Text="{Binding ExternalPathLabel}"/>
               <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
               <TextBlock Classes="muted" Text="{Binding ResolutionDetail}" TextWrapping="Wrap"/>
               <TextBlock Classes="muted" Text="{Binding FpsDetail}" TextWrapping="Wrap"/>

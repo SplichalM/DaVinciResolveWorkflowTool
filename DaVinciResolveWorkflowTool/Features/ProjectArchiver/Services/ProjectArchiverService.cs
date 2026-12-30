@@ -157,7 +157,6 @@ public sealed class ProjectArchiverService
 
         var media = new HashSet<string>(Paths);
         var roots = new HashSet<string>(Paths);
-        int external = 0;
         bool incomplete = false;
         command.CommandText = "SELECT MediaFilePath FROM Sm2TiItem WHERE typeof(MediaFilePath)='text'";
         using (var rows = command.ExecuteReader())
@@ -173,10 +172,8 @@ public sealed class ProjectArchiverService
                     if (!media.Add(path)) continue;
                     var relative = Path.GetRelativePath(work, path);
                     int split = relative.IndexOf(Path.DirectorySeparatorChar);
-                    if (Path.IsPathRooted(relative) || relative == ".." ||
-                        relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                        external++;
-                    else if (split > 0) roots.Add(Path.Combine(work, relative[..split]));
+                    if (ArchiveFileTransfer.Inside(work, path) && split > 0)
+                        roots.Add(Path.Combine(work, relative[..split]));
                 }
                 catch (Exception e) when (IsFileError(e)) { incomplete = true; }
             }
@@ -198,14 +195,26 @@ public sealed class ProjectArchiverService
         }
         catch (SqliteException) { incomplete = true; }
 
-        if (roots.Count == 0 && !includeUnmapped) return (null, incomplete);
         if (token.IsCancellationRequested) return (null, false);
         var inventory = MediaPoolPaths.Read(db, token);
+        // Prefer the timeline-derived root. For a project without an internal timeline path,
+        // Media Pool dependencies can identify its working folder even before the first edit.
+        if (roots.Count == 0)
+            foreach (var path in inventory.Paths)
+            {
+                if (!ArchiveFileTransfer.Inside(work, path)) continue;
+                var relative = Path.GetRelativePath(work, path);
+                var split = relative.IndexOf(Path.DirectorySeparatorChar);
+                if (split > 0) roots.Add(Path.Combine(work, relative[..split]));
+            }
+        if (roots.Count == 0 && !includeUnmapped) return (null, incomplete);
+        var required = media.Concat(inventory.Paths).Distinct(Paths).ToArray();
+        int external = required.Count(path => !roots.Any(root => ArchiveFileTransfer.Inside(root, path)));
         var setup = ProjectSetup.Read(db);
         var workingPaths = ProjectSetup.ReadPaths(db);
         var project = new Project(name, id, roots.Order(Paths).ToArray(),
             media.Count, external, timelines, modified)
-        { Created = setup.Created, MonitoringBits = setup.MonitoringBits, MediaPoolPaths = inventory.Paths, MediaPoolComplete = inventory.Complete, OfflineCachePath = workingPaths.Cache, OfflineProxyPath = workingPaths.Proxy, OfflineGalleryPath = workingPaths.Gallery };
+        { Created = setup.Created, MonitoringBits = setup.MonitoringBits, TimelinePaths = media.ToArray(), MediaPoolPaths = inventory.Paths, MediaPoolComplete = inventory.Complete && !incomplete, OfflineCachePath = workingPaths.Cache, OfflineProxyPath = workingPaths.Proxy, OfflineGalleryPath = workingPaths.Gallery };
         if (token.IsCancellationRequested) return (null, false);
         if (!includeUnmapped && timelines > 0)
         {

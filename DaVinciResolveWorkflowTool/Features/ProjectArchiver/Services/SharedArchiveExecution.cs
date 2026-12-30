@@ -57,7 +57,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             }
 
             var original = options.Move ? ArchiveExecution.SourceState(root, token) : null;
-            var media = items.SelectMany(i => i.Live.Media.Concat(i.Project.MediaPoolPaths)).Distinct(Paths);
+            var media = items.SelectMany(i => i.Live.Media.Concat(i.Project.AllMediaPaths)).Distinct(Paths);
             var proxies = items.SelectMany(i => i.Live.Proxies).Distinct(Paths);
             var plan = ArchiveFileTransfer.Build(chosen[0], work, archive, options, media, proxies, token, members, chosen);
             var free = ProjectVolume.Read(archive).Capacity;
@@ -229,7 +229,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
 
     private static bool UsesRoot(Project p, string root) =>
         p.Roots.Any(path => ArchiveFileTransfer.OverlappingWorkingFolder(root, path)) ||
-        p.MediaPoolPaths.Any(path => ArchiveFileTransfer.Inside(root, path)) ||
+        p.AllMediaPaths.Any(path => ArchiveFileTransfer.Inside(root, path)) ||
         ArchiveFileTransfer.OverlappingWorkingFolder(root, p.OfflineProxyPath) ||
         ArchiveFileTransfer.OverlappingWorkingFolder(root, p.OfflineCachePath) ||
         ArchiveFileTransfer.OverlappingWorkingFolder(root, p.OfflineGalleryPath);

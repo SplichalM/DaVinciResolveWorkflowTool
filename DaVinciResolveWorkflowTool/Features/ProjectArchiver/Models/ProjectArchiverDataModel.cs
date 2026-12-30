@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Linq;
 
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 
@@ -66,7 +67,12 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
     public string? OfflineCachePath { get; init; }
     public string? OfflineProxyPath { get; init; }
     public string? OfflineGalleryPath { get; init; }
+    public string[] TimelinePaths { get; init; } = [];
     public string[] MediaPoolPaths { get; init; } = [];
+    public string[] AllMediaPaths => TimelinePaths.Concat(MediaPoolPaths).Distinct(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
+    public int UniqueMediaCount => AllMediaPaths.Length;
+    public string ExternalPathLabel => $"External paths   {ExternalCount}{(MediaPoolComplete ? "" : "+")}";
     public bool MediaPoolComplete { get; init; }
     public long? ExternalBytes { get; private set; }
     public bool ExternalComplete { get; private set; }

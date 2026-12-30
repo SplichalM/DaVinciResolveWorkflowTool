@@ -551,7 +551,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                     project.SetSize(bytes);
                     if (!project.IsArchived)
                     {
-                        var external = await Task.Run(() => MediaPoolPaths.MeasureExternal(group.Key, project.MediaPoolPaths, project.MediaPoolComplete, token));
+                        var external = await Task.Run(() => MediaPoolPaths.MeasureExternal(group.Key, project.AllMediaPaths, project.MediaPoolComplete, token));
                         if (token.IsCancellationRequested) return;
                         project.SetExternalSize(external.Bytes, external.Complete);
                     }

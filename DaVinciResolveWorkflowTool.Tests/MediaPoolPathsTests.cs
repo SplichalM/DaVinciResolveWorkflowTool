@@ -8,7 +8,7 @@ namespace DaVinciResolveWorkflowTool.Tests;
 [TestClass]
 public class MediaPoolPathsTests
 {
-    private static byte[] Blob(string directory, string name)
+    internal static byte[] Blob(string directory, string name)
     {
         var d = Encoding.UTF8.GetBytes(directory);
         var n = Encoding.UTF8.GetBytes(name);

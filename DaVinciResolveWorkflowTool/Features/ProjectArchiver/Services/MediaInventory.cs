@@ -87,7 +87,7 @@ internal sealed class MediaInventory
         var files = new Dictionary<string, Entry>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         if (project.Roots.Length != 1) { result.Complete = false; return result; }
         string root = Path.GetFullPath(project.Roots[0]);
-        var required = new HashSet<string>(project.MediaPoolPaths.Select(Path.GetFullPath), files.Comparer);
+        var required = new HashSet<string>(project.AllMediaPaths.Select(Path.GetFullPath), files.Comparer);
         var roots = new List<(string Path, MediaKind Kind)>();
         var optimizedDirectories = new List<string>();
         for (int i = 1; i <= 3; i++) result.known[i] = true;

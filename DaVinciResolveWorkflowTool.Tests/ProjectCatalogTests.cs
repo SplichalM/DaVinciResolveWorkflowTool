@@ -52,6 +52,89 @@ public sealed class ProjectCatalogTests
         command.ExecuteNonQuery();
     }
 
+    private static void Pool(string db, params string[] media)
+    {
+        Execute(db, """
+            CREATE TABLE Sm2MpMedia(Sm2MpMedia_id INTEGER, Video INTEGER);
+            CREATE TABLE BtVideoInfo(BtVideoInfo_id INTEGER, EmbeddedAudio INTEGER, Clip BLOB);
+            CREATE TABLE BtAudioInfo(BtAudioInfo_id INTEGER, Sm2MpMedia_id INTEGER, Clip BLOB);
+            """);
+        for (int i = 0; i < media.Length; i++)
+        {
+            var blob = MediaPoolPathsTests.Blob(Path.GetDirectoryName(media[i])!, Path.GetFileName(media[i]));
+            Execute(db, $"INSERT INTO Sm2MpMedia VALUES ({i+1},{i+1}); INSERT INTO BtVideoInfo VALUES ({i+1},NULL,X'{Convert.ToHexString(blob)}')");
+        }
+    }
+
+    [TestMethod]
+    public void CountsUnusedPoolMediaAndKeepsTimelineCountSeparate()
+    {
+        var unused = Path.Combine(temp.FullName, "unused.mov");
+        var otherRoot = Path.Combine(Work, "Other", "interview.mov");
+        var db = Fixture("Edit", Clip, unused);
+        Pool(db, Clip, unused, otherRoot, otherRoot);
+        var p = new ProjectArchiverService().Scan(Library, Work).Projects.Single();
+        Assert.AreEqual(2, p.MediaCount);
+        Assert.AreEqual(3, p.UniqueMediaCount);
+        Assert.AreEqual(2, p.ExternalCount);
+        Assert.AreEqual(Root, p.Roots.Single());
+        Assert.IsTrue(p.MediaPoolComplete);
+        CollectionAssert.AreEquivalent(new[] { Clip, unused, otherRoot }, p.AllMediaPaths);
+    }
+
+    [TestMethod]
+    public void CommonExternalMediaDoesNotMakeDifferentProjectFoldersShared()
+    {
+        var common = Path.Combine(temp.FullName, "Downloads", "logo.png");
+        var first = Fixture("First", Clip, common);
+        Pool(first, Clip, common);
+        var other = Path.Combine(Work, "Other", "b.mov");
+        var second = Fixture("Second", other, common);
+        Execute(second, "UPDATE SM_Project SET SM_Project_id='p2'");
+        Pool(second, other, common);
+        var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
+        Assert.HasCount(2, projects);
+        Assert.IsTrue(projects.All(p => !p.Shared && p.ExternalCount == 1));
+        foreach (var project in projects)
+            ArchiveExecution.CheckShared(project, Work, Library, default);
+    }
+
+    [TestMethod]
+    public void PoolOnlyProjectIsSharedAndBlocksSingleMove()
+    {
+        var db = Fixture("Edit", Clip);
+        Pool(db, Clip);
+        var service = new ProjectArchiverService();
+        var original = service.Scan(Library, Work).Projects.Single();
+        ArchiveExecution.CheckShared(original, Work, Library, default);
+        var second = Fixture("New Project");
+        Execute(second, "DELETE FROM Sm2Timeline; UPDATE SM_Project SET SM_Project_id='p2'");
+        Pool(second, Clip);
+        var projects = service.Scan(Library, Work).Projects;
+        Assert.HasCount(2, projects);
+        Assert.IsTrue(projects.All(p => p.Shared));
+        var emptyTimeline = projects.Single(p => p.Id == "p2");
+        Assert.AreEqual(0L, emptyTimeline.Timelines);
+        Assert.AreEqual(0, emptyTimeline.MediaCount);
+        Assert.AreEqual(1, emptyTimeline.UniqueMediaCount);
+        Assert.AreEqual(Root, emptyTimeline.Roots.Single());
+        Assert.ThrowsExactly<IOException>(() => ArchiveExecution.CheckShared(original, Work, Library, default));
+    }
+
+    [TestMethod]
+    public void UnmappedIncompletePoolBlocksMove()
+    {
+        var db = Fixture("Edit", Clip);
+        Pool(db, Clip);
+        var service = new ProjectArchiverService();
+        var original = service.Scan(Library, Work).Projects.Single();
+        var hidden = Fixture("Hidden", Path.Combine(temp.FullName, "outside.mov"));
+        Execute(hidden, "UPDATE SM_Project SET SM_Project_id='p2'");
+        Assert.HasCount(1, service.Scan(Library, Work).Projects);
+        Assert.HasCount(2, service.Scan(Library, Work, includeUnmapped: true).Projects);
+        Assert.ThrowsExactly<IOException>(() => ArchiveExecution.CheckShared(original, Work, Library, default));
+    }
+
     [TestMethod]
     public void FiltersBySegmentNormalizesAndKeepsSharedProjects()
     {

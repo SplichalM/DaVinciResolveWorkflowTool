@@ -78,6 +78,22 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public async Task CopyIncludesUnusedExternalPoolAndTimelineFiles()
+    {
+        using var f = new Fixture();
+        var poolOnly = Path.Combine(Path.GetDirectoryName(f.External)!, "unused.mov");
+        var timelineOnly = Path.Combine(Path.GetDirectoryName(f.External)!, "timeline.mov");
+        Fixture.Put(poolOnly, "unused"); Fixture.Put(timelineOnly, "timeline");
+        var project = f.Project with { MediaPoolPaths = [f.Media, f.External, poolOnly], TimelinePaths = [f.Media, timelineOnly] };
+        var result = await new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(project, f.Work, f.Archive, "",
+            new("New folder", "Renamed project", false, false, false, false), null, default, false);
+        var files = Directory.GetFiles(result.Folder, "*", SearchOption.AllDirectories);
+        Assert.IsTrue(files.Any(p => Path.GetFileName(p) == "unused.mov" && File.ReadAllText(p) == "unused"));
+        Assert.IsTrue(files.Any(p => Path.GetFileName(p) == "timeline.mov" && File.ReadAllText(p) == "timeline"));
+        Assert.IsTrue(File.Exists(poolOnly) && File.Exists(timelineOnly));
+    }
+
+    [TestMethod]
     [DataRow(false, false, false)]
     [DataRow(true, false, false)]
     [DataRow(false, true, false)]

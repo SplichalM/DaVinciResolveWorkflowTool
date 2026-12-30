@@ -48,7 +48,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             string? database = checkLibrary ? Path.Combine(project.ProjectFileFolder, "Project.db") : null;
             var dbHash = options.Move && database != null ? ArchiveFileTransfer.Hash(database, token) : null;
             // Resolve's live Media Pool is authoritative; also retain the independently discovered source dependencies.
-            var mandatory = live.Media.Concat(project.MediaPoolPaths).Distinct(Paths).ToArray();
+            var mandatory = live.Media.Concat(project.AllMediaPaths).Distinct(Paths).ToArray();
             progress?.Invoke("Building file list");
             var plan = ArchiveFileTransfer.Build(project, work, archive, options, mandatory, live.Proxies, token);
             var free = ProjectVolume.Read(archiveRoot).Capacity;
@@ -247,16 +247,19 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         before.All(x => after.ContainsKey(x.Key) ||
             allowedMissing.Any(p => ArchiveFileTransfer.Inside(p, Path.Combine(root, x.Key))));
 
-    private static void CheckShared(Project original, string work, string library, CancellationToken token)
+    internal static void CheckShared(Project original, string work, string library, CancellationToken token)
     {
-        var scan = new ProjectArchiverService().Scan(library, work, token);
+        var scan = new ProjectArchiverService().Scan(library, work, token, includeUnmapped: true);
         try
         {
+            token.ThrowIfCancellationRequested();
             var current = scan.Projects.SingleOrDefault(p => p.Id == original.Id);
-            if (scan.Warnings != 0 || current == null || current.Roots.Length != 1 ||
+            if (scan.Warnings != 0 || current == null || !current.MediaPoolComplete ||
+                current.Name != original.Name || !Paths.Equals(current.ProjectFileFolder, original.ProjectFileFolder) ||
+                current.Roots.Length != 1 ||
                 !Paths.Equals(current.Roots[0], original.Roots[0]) || current.Shared ||
                 scan.Projects.Any(p => p.Id != original.Id && (!p.MediaPoolComplete ||
-                    p.MediaPoolPaths.Any(path => ArchiveFileTransfer.Inside(original.Roots[0], path)) ||
+                    p.AllMediaPaths.Any(path => ArchiveFileTransfer.Inside(original.Roots[0], path)) ||
                     p.Roots.Any(path => ArchiveFileTransfer.Inside(original.Roots[0], path) || ArchiveFileTransfer.Inside(path, original.Roots[0])) ||
                     ArchiveFileTransfer.OverlappingWorkingFolder(original.Roots[0], p.OfflineProxyPath) ||
                     ArchiveFileTransfer.OverlappingWorkingFolder(original.Roots[0], p.OfflineCachePath) ||
