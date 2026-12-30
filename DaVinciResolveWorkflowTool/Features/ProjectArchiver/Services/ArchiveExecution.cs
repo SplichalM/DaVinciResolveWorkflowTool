@@ -79,7 +79,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             progress?.Invoke("Relinking and reopening archived Resolve project");
             var cleanupWarning = await resolve.RelinkAsync(project.Name, project.Id, options.ResolveName, snapshot, drp,
                 plan.CacheFolder, plan.ProxyFolder, plan.WorkingFolders[project.Id].Optimized,
-                Path.Combine(plan.Destination, "Gallery"), liveMedia, liveProxies, options.Proxy, live.ProxyLinks, token);
+                Path.Combine(plan.Destination, "Gallery"), liveMedia, liveProxies, options.Proxy, live.ClipBindings, token);
             ValidateDrp(drp);
             progress?.Invoke("Verifying final archive");
             ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, false, token);

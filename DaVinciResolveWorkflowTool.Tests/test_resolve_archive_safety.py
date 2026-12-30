@@ -230,6 +230,67 @@ class CleanupSafetyTests(unittest.TestCase):
             self.clean()
         self.assertFalse(self.pm.deleted)
 
+class ClipBindingTests(unittest.TestCase):
+    def binding(self, id, proxy, name="same.mov", bin_name="Camera", source="same.mov"):
+        return {"Id": id, "Bin": [bin_name], "Name": name, "Source": source, "Proxy": proxy,
+                "Attributes": ["Video", "0", "100"]}
+    def rows(self, *bindings):
+        return [(object(), b) for b in bindings]
+    def test_snapshot_keeps_each_occurrence_but_deduplicates_transfer_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            first, second = FakeProject(), FakeProject()
+            first.ident, second.ident = "clip-one", "clip-two"
+            first.name = second.name = "same.mov"
+            source = str(root / "same.mov")
+            p1, p2 = str(root / "proxy1.mov"), str(root / "proxy2.mov")
+            first.GetClipProperty = lambda *_: {"File Path": source, "Proxy Media Path": p1}
+            second.GetClipProperty = lambda *_: {"File Path": source, "Proxy Media Path": p2}
+            project = FakeProject()
+            project.GetClipList = lambda: [first, second]
+            media, proxies, bindings = module.snapshot_inventory(project)
+            self.assertEqual(len(media), 1)
+            self.assertEqual(len(proxies), 2)
+            self.assertEqual(len(bindings), 2)
+            self.assertEqual({b["Id"] for b in bindings}, {"clip-one", "clip-two"})
+
+    def test_duplicates_with_stable_identity_keep_different_proxies(self):
+        first = self.binding("one", "proxy1.mov")
+        second = self.binding("two", "proxy2.mov")
+        matches = module.match_clip_bindings([first, second], self.rows(second, first), verify_proxy=True)
+        self.assertEqual(len(matches), 2)
+        self.assertTrue(all(original["Id"] == actual["Id"] for original, _, actual in matches))
+    def test_swapped_proxies_with_same_total_path_set_rejected(self):
+        first = self.binding("one", "proxy1.mov")
+        second = self.binding("two", "proxy2.mov")
+        with self.assertRaises(RuntimeError):
+            module.match_clip_bindings([first, second], self.rows(dict(first, Proxy=second["Proxy"]), dict(second, Proxy=first["Proxy"])), True)
+    def test_missing_duplicate_rejected(self):
+        first = self.binding("one", "")
+        second = self.binding("two", "")
+        with self.assertRaises(RuntimeError):
+            module.match_clip_bindings([first, second], self.rows(first), True)
+    def test_distinct_bins_match_even_if_import_regenerates_ids(self):
+        first = self.binding("one", "proxy1.mov", bin_name="A")
+        second = self.binding("two", "proxy2.mov", bin_name="B")
+        self.assertEqual(len(module.match_clip_bindings([first, second],
+            self.rows(dict(second, Id="new2"), dict(first, Id="new1")), True)), 2)
+    def test_preserved_clip_ids_cannot_swap_bins(self):
+        first = self.binding("one", "proxy1.mov", bin_name="A")
+        second = self.binding("two", "proxy2.mov", bin_name="B")
+        with self.assertRaises(RuntimeError):
+            module.match_clip_bindings([first, second], self.rows(dict(first, Id="two"), dict(second, Id="one")), True)
+
+    def test_ambiguous_regenerated_ids_with_differing_proxies_rejected(self):
+        first = self.binding("one", "proxy1.mov")
+        second = self.binding("two", "proxy2.mov")
+        with self.assertRaises(RuntimeError):
+            module.match_clip_bindings([first, second], self.rows(dict(first, Id="new1"), dict(second, Id="new2")), True)
+    def test_identical_duplicate_with_same_proxy_remains_valid(self):
+        first = self.binding("one", "proxy.mov")
+        second = self.binding("two", "proxy.mov")
+        self.assertEqual(len(module.match_clip_bindings([first, second], self.rows(dict(first, Id="new1"), dict(second, Id="new2")), True)), 2)
+
 class WorkingPathTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -262,7 +323,7 @@ class WorkingPathTests(unittest.TestCase):
 class MediaInventorySafetyTests(unittest.TestCase):
     def test_explicit_empty_media_pool_is_valid(self):
         project = FakeProject()
-        self.assertEqual(module.snapshot_inventory(project), ([], [], {}))
+        self.assertEqual(module.snapshot_inventory(project), ([], [], []))
 
     def test_none_or_false_folder_list_is_not_empty(self):
         for value in (None, False, {}):

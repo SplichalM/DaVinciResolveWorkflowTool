@@ -49,12 +49,15 @@ def verified_list(value, message):
     require(isinstance(value, (list, tuple)) and all(item is not None and item is not False for item in value), message)
     return value
 
-def clips(project):
+def clip_rows(project):
     pool = require(project.GetMediaPool(), "Media Pool unavailable")
-    pending = [require(pool.GetRootFolder(), "Media Pool root unavailable")]
+    pending = [(require(pool.GetRootFolder(), "Media Pool root unavailable"), [])]
     while pending:
-        folder = pending.pop()
-        pending.extend(verified_list(folder.GetSubFolderList(), "Could not read all Media Pool subfolders"))
+        folder, route = pending.pop()
+        for child in verified_list(folder.GetSubFolderList(), "Could not read all Media Pool subfolders"):
+            name = child.GetName()
+            require(isinstance(name, str) and name, "Could not read Media Pool bin name")
+            pending.append((child, route + [name]))
         for clip in verified_list(folder.GetClipList(), "Could not read all Media Pool clips"):
             props = clip.GetClipProperty()
             require(isinstance(props, dict) and props, "Could not read Media Pool clip properties")
@@ -63,11 +66,74 @@ def clips(project):
                 require(isinstance(path, str), "Invalid Media Pool clip path")
                 proxy = props.get("Proxy Media Path", "")
                 require(isinstance(proxy, str), "Could not read the Media Pool proxy path")
-                yield clip, path, proxy
+                name = clip.GetName()
+                require(isinstance(name, str) and name, "Could not read Media Pool clip name")
+                get_id = getattr(clip, "GetUniqueId", None)
+                raw_id = get_id() if callable(get_id) else None
+                clip_id = raw_id if isinstance(raw_id, str) and raw_id.strip() and raw_id.lower() != "none" else None
+                attrs = [str(props.get(k, "")) for k in ("Type", "Start", "End", "Frames", "Duration", "Start TC", "End TC", "Reel Name")]
+                yield clip, {"Id": clip_id, "Bin": route, "Name": name, "Source": norm(path),
+                             "Proxy": norm(proxy) if proxy else "", "Attributes": attrs}
             else:
                 kind = str(props.get("Type", "")).lower()
                 if not any(t in kind for t in ("timeline", "compound", "multicam", "fusion", "generator", "title", "adjustment", "nested")):
                     raise RuntimeError("Cannot verify source for Media Pool item: " + str(clip.GetName()))
+
+def clips(project):
+    # Existing isolation callers only need the underlying object and media paths.
+    for clip, binding in clip_rows(project):
+        yield clip, binding["Source"], binding["Proxy"]
+
+def binding_key(binding):
+    return (tuple(binding["Bin"]), binding["Name"], norm(binding["Source"]), tuple(binding["Attributes"]))
+
+def binding_proxy(binding):
+    return norm(binding["Proxy"]) if binding["Proxy"] else ""
+
+def match_clip_bindings(expected, rows, verify_proxy=False):
+    """Match each occurrence; use stable item IDs first, then unambiguous bin/clip metadata."""
+    old, new = defaultdict(list), defaultdict(list)
+    old_ids = {b["Id"]: binding_key(b) for b in expected if b["Id"]}
+    new_ids = {b["Id"]: binding_key(b) for _, b in rows if b["Id"]}
+    require(len(old_ids) == sum(bool(b["Id"]) for b in expected) and
+            len(new_ids) == sum(bool(b["Id"]) for _, b in rows), "Duplicate Media Pool item identity")
+    require(all(old_ids[item] == new_ids[item] for item in old_ids.keys() & new_ids.keys()),
+            "A preserved Media Pool item ID changed bin, clip name or path")
+    for binding in expected:
+        old[binding_key(binding)].append(binding)
+    for clip, binding in rows:
+        new[binding_key(binding)].append((clip, binding))
+    require(old.keys() == new.keys(), "Media Pool bin, clip name or source inventory changed")
+    result = []
+    for key, originals in old.items():
+        current = new[key]
+        require(len(originals) == len(current), "Media Pool clip occurrence count changed")
+        ids = [b["Id"] for b in originals if b["Id"]]
+        actual_ids = [b["Id"] for _, b in current if b["Id"]]
+        require(len(ids) == len(set(ids)) and len(actual_ids) == len(set(actual_ids)),
+                "Duplicate Media Pool item identity")
+        remaining = list(current)
+        unmatched = []
+        def pair(binding, row):
+            if verify_proxy:
+                require(binding_proxy(binding) == binding_proxy(row[1]),
+                        "Proxy binding changed for clip: " + binding["Name"])
+            result.append((binding, row[0], row[1]))
+        for binding in originals:
+            hit = next((r for r in remaining if binding["Id"] and r[1]["Id"] == binding["Id"]), None)
+            if hit is None:
+                unmatched.append(binding)
+            else:
+                remaining.remove(hit)
+                pair(binding, hit)
+        # Import can regenerate clip IDs. The structural descriptor is safe if there
+        # is a single occurrence, or all remaining occurrences are semantically identical
+        # including their expected proxy. Never guess which differing proxy belongs to which item.
+        require(len(unmatched) <= 1 or len({binding_proxy(b) for b in unmatched}) == 1,
+                "Ambiguous duplicated clip has different proxy bindings")
+        for binding, row in zip(unmatched, remaining):
+            pair(binding, row)
+    return result
 
 def database_identity(database):
     require(isinstance(database, dict) and isinstance(database.get("DbName"), str) and
@@ -226,15 +292,16 @@ def read_working_paths(project):
     return {"Cache": cache, "Gallery": gallery, "Proxy": proxy, "Optimized": optimized, "ProxyKnown": known}
 
 def snapshot_inventory(project):
-    media, proxies, links = set(), set(), {}
-    for _, path, proxy in clips(project):
-        media.update(frames(path))
-        if proxy:
-            proxies.update(frames(proxy))
-            key = norm(path)
-            require(key not in links or norm(links[key]) == norm(proxy), "Conflicting proxies for one source clip")
-            links[key] = proxy
-    return sorted(media), sorted(proxies), links
+    media, proxies, bindings = set(), set(), []
+    for _, binding in clip_rows(project):
+        media.update(frames(binding["Source"]))
+        if binding["Proxy"]:
+            proxies.update(frames(binding["Proxy"]))
+        bindings.append(binding)
+    ids = [b["Id"] for b in bindings if b["Id"]]
+    require(len(ids) == len(set(ids)), "Duplicate Media Pool item identity")
+    bindings.sort(key=lambda b: (binding_key(b), b["Id"] or "", binding_proxy(b)))
+    return sorted(media), sorted(proxies), bindings
 
 def project_files(project):
     media, proxies, _ = snapshot_inventory(project)
@@ -405,27 +472,29 @@ def relink(pm, request):
         media, proxy = path_map(request, "Media"), path_map(request, "Proxies")
         groups = defaultdict(list)
         expected = []
-        original_proxy_links = {norm(k): v for k, v in request.get("ProxyLinks", {}).items()}
-        for clip, source, source_proxy in clips(project):
-            target = mapped_path(source, media)
+        source_bindings = request.get("ClipBindings")
+        require(isinstance(source_bindings, list), "Original per-clip bindings unavailable")
+        for original, clip, imported in match_clip_bindings(source_bindings, list(clip_rows(project))):
+            target = mapped_path(original["Source"], media)
             groups[os.path.dirname(target)].append(clip)
-            source_proxy = original_proxy_links.get(norm(source), source_proxy)
-            expected.append((clip, target, mapped_path(source_proxy, proxy) if source_proxy and request["IncludeProxy"] else None))
+            target_proxy = mapped_path(original["Proxy"], proxy) if original["Proxy"] and request["IncludeProxy"] else ""
+            expected.append((clip, dict(imported, Source=target, Proxy=target_proxy)))
         for folder, items in groups.items():
             verify_work()
             require(project.GetMediaPool().RelinkClips(items, folder), "Resolve could not relink all clips in " + folder)
             guard(pm)
-        for clip, target, target_proxy in expected:
-            require(norm(clip.GetClipProperty("File Path") or "") == target, "Relink verification failed for " + str(clip.GetName()))
-            if target_proxy:
+        for clip, binding in expected:
+            require(norm(clip.GetClipProperty("File Path") or "") == binding["Source"], "Relink verification failed for " + binding["Name"])
+            if binding["Proxy"]:
                 verify_work()
-                require(clip.LinkProxyMedia(target_proxy), "Failed to link copied proxy")
+                require(clip.LinkProxyMedia(binding["Proxy"]), "Failed to link copied proxy")
                 guard(pm)
-                require(norm(clip.GetClipProperty("Proxy Media Path") or "") == target_proxy, "Proxy link verification failed")
             elif clip.GetClipProperty("Proxy Media Path"):
                 verify_work()
                 require(clip.UnlinkProxyMedia(), "Failed to unlink excluded proxy")
                 guard(pm)
+        expected_bindings = [binding for _, binding in expected]
+        match_clip_bindings(expected_bindings, list(clip_rows(project)), verify_proxy=True)
         verify_work()
         update_settings(project, request, pm)
         verify_work()
@@ -442,6 +511,7 @@ def relink(pm, request):
         # Resolve may reset cache/gallery working locations when importing a DRP.
         # The exported copy was configured before export; authoritative media and proxy links
         # must nevertheless survive the reopen. Generated data remains in the archive.
+        match_clip_bindings(expected_bindings, list(clip_rows(verification)), verify_proxy=True)
         actual, actual_proxies = project_files(verification)
         expected_media = {norm(v) for v in media.values()}
         expected_proxy = {norm(v) for v in proxy.values()}
@@ -628,13 +698,13 @@ def run_action(pm, request):
         before = snapshot_inventory(project)
         working_paths = read_working_paths(project)
         require(pm.SaveProject(), "Could not save original project")
-        media, proxies, proxy_links = snapshot_inventory(project)
-        require((media, proxies, proxy_links) == before, "Media Pool changed while preparing the source project")
+        media, proxies, clip_bindings = snapshot_inventory(project)
+        require((media, proxies, clip_bindings) == before, "Media Pool changed while preparing the source project")
         require(read_working_paths(project) == working_paths, "Working folder settings changed while preparing the source project")
         require(pm.ExportProject(project.GetName(), request["Snapshot"], True), "Could not export original DRP")
         require(os.path.isfile(request["Snapshot"]), "Source DRP is missing")
         require(pm.CloseProject(project), "Could not close original project")
-        return {"Success": True, "Media": media, "Proxies": proxies, "ProxyLinks": proxy_links, "WorkingPaths": working_paths}
+        return {"Success": True, "Media": media, "Proxies": proxies, "ClipBindings": clip_bindings, "WorkingPaths": working_paths}
     if action == "relink":
         return relink(pm, request)
     if action == "remove_isolated":

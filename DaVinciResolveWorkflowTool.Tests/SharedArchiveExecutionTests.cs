@@ -43,7 +43,7 @@ public sealed class SharedArchiveExecutionTests
         { Snapshots.Add(id); Drp(snapshot, name); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy])); }
         public Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
             string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
-            bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token)
+            bool includeProxy, ResolveClipBinding[]? clipBindings, CancellationToken token)
         {
             Assert.IsTrue(media.Values.All(File.Exists));
             Assert.HasCount(includeProxy ? 1 : 0, proxies);

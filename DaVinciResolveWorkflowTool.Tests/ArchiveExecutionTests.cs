@@ -46,7 +46,7 @@ public sealed class ArchiveExecutionTests
         { Drp(snapshot); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy], WorkingPaths: WorkingPaths)); }
         public Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
             string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
-            bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token)
+            bool includeProxy, ResolveClipBinding[]? clipBindings, CancellationToken token)
         {
             if (FailRelink) throw new IOException("Relink failed");
             Assert.IsTrue(media.Values.All(File.Exists));

@@ -102,7 +102,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 var gallery = Path.Combine(staging, "Gallery", stem);
                 progress?.Invoke($"Relinking and verifying project {i + 1}/{items.Count}");
                 var warning = await resolve.RelinkAsync(item.Project.Name, item.Project.Id, item.Name, item.Snapshot, drp,
-                    cache, proxy, optimized, gallery, liveMedia, liveProxy, options.Proxy, item.Live.ProxyLinks, token);
+                    cache, proxy, optimized, gallery, liveMedia, liveProxy, options.Proxy, item.Live.ClipBindings, token);
                 if (warning != null) { cleanupWarnings.Add(warning); cleanupUncertain = true; }
                 ArchiveExecution.ValidateDrp(drp);
                 exports.Add(new(item.Project.Id, item.Name, Path.GetFileName(drp), ArchiveFileTransfer.Hash(drp, token)));
