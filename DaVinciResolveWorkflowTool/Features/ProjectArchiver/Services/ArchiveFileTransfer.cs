@@ -102,7 +102,8 @@ internal static class ArchiveFileTransfer
         bool External(string? path) => !string.IsNullOrWhiteSpace(path) &&
             (!Path.IsPathFullyQualified(path) || !Inside(root, path));
         if (External(project.OfflineProxyPath)) retained.Add("Proxy Media");
-        if (External(project.OfflineCachePath)) retained.Add("Optimized Media");
+        if (External(project.OfflineCachePath)) { retained.Add("Render Cache"); retained.Add("Optimized Media"); }
+        if (External(project.OfflineGalleryPath)) retained.Add("Gallery");
         return retained.ToArray();
     }
 

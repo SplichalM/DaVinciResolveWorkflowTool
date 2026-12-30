@@ -52,8 +52,7 @@ public sealed class SharedArchiveExecutionTests
             Drp(output, resolveName);
             return Task.FromResult<string?>(WarnSecond && Exports.Count == 2 ? "Cleanup could not be verified" : null);
         }
-        public Task RemoveAsync(string name, string id, CancellationToken token) => throw new AssertFailedException("Shared move must use the isolated removal path.");
-        public Task RemoveSharedAsync(string name, string id, string scratch, CancellationToken token)
+        public Task RemoveIsolatedAsync(string name, string id, string scratch, CancellationToken token)
         {
             Assert.HasCount(Snapshots.Count, Exports);
             Assert.IsTrue(File.Exists(Path.Combine(f.Archive, "Group", ArchiveExecution.Manifest)));

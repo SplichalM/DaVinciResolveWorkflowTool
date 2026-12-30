@@ -135,7 +135,7 @@ public partial class ProjectArchiverView : UserControl
             var scope = retainSharedFolder
                 ? "The entire shared working folder will be retained because other projects still use it."
                 : "The working folder may be removed only after all dependencies and archive files are verified.";
-            var message = new TextBlock { Text = $"Move {model.PlannedArchiveName}?\n\nProjects: {string.Join(", ", projects.Select(p => p.Name))}\nSource: {selected?.Roots[0]}\n\n{scope} External source files, proxy media and optimized media are retained." + warning,
+            var message = new TextBlock { Text = $"Move {model.PlannedArchiveName}?\n\nProjects: {string.Join(", ", projects.Select(p => p.Name))}\nSource: {selected?.Roots[0]}\n\n{scope} External source files, proxy media, render cache, optimized media and gallery are retained." + warning,
                 TextWrapping = Avalonia.Media.TextWrapping.Wrap };
             dialog.Content = new StackPanel
             {

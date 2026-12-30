@@ -365,13 +365,13 @@ def relink(pm, request):
                 retained.append(temp_name)
     return {"Success": True, "Warning": "Temporary Resolve projects retained for safety: " + ", ".join(retained) if retained else None}
 
-def remove_shared(pm, request):
+def remove_isolated(pm, request):
     """Remove only a verified project from the library, isolating working paths first."""
     check_current(pm, request)
     project = locate(pm, request)
     project_id = identity(project)
     require(project_id and project_id == wanted(request) and project.GetName() == request["SourceName"],
-            "Wrong shared project")
+            "Wrong source project")
     database = require(pm.GetCurrentDatabase(), "Resolve project library unavailable")
     folder = pm.GetCurrentFolder()
     settings = project.GetSetting() or {}
@@ -381,78 +381,93 @@ def remove_shared(pm, request):
     for aliases, leaf, mandatory in [
         (("perfCacheClipsLocation", "cacheClipPath", "cacheFilesLocation", "cacheFileLocation"), "CacheClip", True),
         (("colorGalleryStillsLocation", "galleryStillsPath", "galleryStillLocation", "galleryStillsLocation"), "Gallery", True),
-        (("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder"), "ProxyMedia", False)
+        (("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder"), "ProxyMedia", False),
+        (("optimizedMediaPath", "optimizedMediaLocation", "optimizedMediaFolder"), "OptimizedMedia", False)
     ]:
-        key = next((k for k in settings if k.lower() in {a.lower() for a in aliases}), None)
-        require(key or not mandatory, "Cannot isolate shared working folder: " + leaf)
-        if key:
+        keys = [k for k in settings if k.lower() in {a.lower() for a in aliases}]
+        require(keys or not mandatory, "Cannot isolate original working folder: " + leaf)
+        for key in keys:
             original[key] = project.GetSetting(key)
+            require(isinstance(original[key], str), "Cannot preserve original working folder setting")
+            # Aliases of the same setting may address one native property.
+            # Give them the same private target so all readbacks must agree.
             isolated[key] = leaf
     for clip, _, proxy in clips(project):
         if proxy:
             clip_id = clip.GetUniqueId()
             require(clip_id and clip_id not in links, "Cannot safely identify original proxy metadata")
             links[clip_id] = proxy
-    scratch = tempfile.mkdtemp(prefix="shared-removal-", dir=request["Scratch"])
+    scratch = tempfile.mkdtemp(prefix="isolated-removal-", dir=request["Scratch"])
     deletion_started = False
+
+    def verify_current():
+        current = require(pm.GetCurrentProject(), "Source project is not open")
+        require(identity(current) == project_id and current.GetName() == request["SourceName"] and
+                pm.GetCurrentFolder() == folder, "Source project changed")
+        guard(pm)
 
     def reopen():
         require(pm.GetCurrentDatabase() == database, "Resolve project library changed")
         p = locate(pm, request)
         require(identity(p) == project_id and p.GetName() == request["SourceName"] and
-                pm.GetCurrentFolder() == folder, "Shared project identity or folder changed")
+                pm.GetCurrentFolder() == folder, "Source project identity or folder changed")
         return p
 
     try:
         # Only native settings and proxy metadata are touched; never remove source media.
         for key, leaf in isolated.items():
             target = os.path.join(scratch, leaf)
-            os.makedirs(target, exist_ok=False)
-            guard(pm)
-            require(project.SetSetting(key, target), "Could not isolate shared working folder")
+            os.makedirs(target, exist_ok=True)
+            verify_current()
+            require(project.SetSetting(key, target), "Could not isolate original working folder")
             guard(pm)
             isolated[key] = norm(target)
         for clip, _, proxy in clips(project):
             if proxy:
-                guard(pm)
+                verify_current()
                 require(clip.UnlinkProxyMedia(), "Could not isolate original proxy metadata")
                 guard(pm)
-        require(pm.SaveProject(), "Could not save isolated shared project settings")
-        require(pm.CloseProject(project), "Could not close shared project")
+        verify_current()
+        require(pm.SaveProject(), "Could not save isolated source project settings")
+        require(pm.CloseProject(project), "Could not close source project")
         project = None
         project = reopen()
         require(all(norm(project.GetSetting(k) or "") == v for k, v in isolated.items()),
                 "Resolve did not retain isolated working folders")
-        require(not any(proxy for _, _, proxy in clips(project)), "Shared proxy link remained")
-        require(pm.CloseProject(project), "Could not close shared project before deletion")
+        require(not any(proxy for _, _, proxy in clips(project)), "Original proxy link remained")
+        verify_current()
+        require(pm.CloseProject(project), "Could not close source project before deletion")
         project = None
         require(pm.GetCurrentDatabase() == database and pm.GetCurrentFolder() == folder,
-                "Resolve context changed before shared project removal")
+                "Resolve context changed before source project removal")
+        check_current(pm, request)
         deletion_started = True
-        require(pm.DeleteProject(request["SourceName"]), "Resolve did not remove the shared project")
+        require(pm.DeleteProject(request["SourceName"]), "Resolve did not remove the source project")
         require(request["SourceName"] not in (pm.GetProjectListInCurrentFolder() or []),
-                "Shared project remains in Resolve")
+                "Source project remains in Resolve")
     except Exception as exc:
         # Restore the original metadata only when deletion was definitely not attempted.
         if not deletion_started:
             try:
                 require(pm.GetCurrentDatabase() == database, "Resolve library changed during rollback")
                 project = project if project and identity(project) == project_id else reopen()
+                verify_current()
                 for key, value in original.items():
-                    guard(pm)
+                    verify_current()
                     require(project.SetSetting(key, value), "Could not restore a project setting")
                     guard(pm)
                 restored = set()
                 for clip, _, _ in clips(project):
                     clip_id = clip.GetUniqueId() if links else None
                     if clip_id in links:
-                        guard(pm)
+                        verify_current()
                         require(clip.LinkProxyMedia(links[clip_id]), "Could not restore proxy metadata")
                         guard(pm)
                         require(norm(clip.GetClipProperty("Proxy Media Path") or "") == norm(links[clip_id]),
                                 "Proxy restoration could not be verified")
                         restored.add(clip_id)
                 require(restored == set(links), "Could not restore all proxy links")
+                verify_current()
                 require(pm.SaveProject(), "Could not save restored project settings")
                 require(pm.CloseProject(project), "Could not close restored project")
                 project = None
@@ -461,7 +476,10 @@ def remove_shared(pm, request):
         raise
     finally:
         if project and identity(project) == project_id:
-            pm.CloseProject(project)
+            # Do not close a different edit if the currently open project changed.
+            current = pm.GetCurrentProject()
+            if current and identity(current) == project_id and current.GetName() == request["SourceName"]:
+                pm.CloseProject(project)
 
 def run(request):
     import DaVinciResolveScript as dvr
@@ -501,19 +519,8 @@ def run_action(pm, request):
         return {"Success": True, "Media": media, "Proxies": proxies, "ProxyLinks": proxy_links}
     if action == "relink":
         return relink(pm, request)
-    if action == "remove_shared":
-        remove_shared(pm, request)
-        return {"Success": True}
-    if action == "remove":
-        check_current(pm, request)
-        project = locate(pm, request)
-        require(identity(project) == wanted(request) and project.GetName() == request["SourceName"], "Wrong Resolve project")
-        database = require(pm.GetCurrentDatabase(), "Resolve project library unavailable")
-        folder = pm.GetCurrentFolder()
-        require(pm.CloseProject(project), "Could not close original project")
-        require(pm.GetCurrentDatabase() == database and pm.GetCurrentFolder() == folder,
-                "Resolve library or folder changed before original deletion")
-        require(pm.DeleteProject(request["SourceName"]), "Resolve did not remove the original project")
+    if action == "remove_isolated":
+        remove_isolated(pm, request)
         return {"Success": True}
     raise RuntimeError("Unknown request")
 

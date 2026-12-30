@@ -162,7 +162,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                     throw new IOException("Shared source changed; remaining projects retained.");
                 // Isolate generated-media locations in Resolve before deleting the individual
                 // project, so that native cleanup does not intentionally target the shared tree.
-                await resolve.RemoveSharedAsync(item.Project.Name, item.Project.Id, scratch.FullName, CancellationToken.None);
+                await resolve.RemoveIsolatedAsync(item.Project.Name, item.Project.Id, scratch.FullName, CancellationToken.None);
                 removed++;
             }
             if (!ArchiveExecution.SameState(original!, ArchiveExecution.SourceState(root, CancellationToken.None)))

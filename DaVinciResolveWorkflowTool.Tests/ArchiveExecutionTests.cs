@@ -57,7 +57,7 @@ public sealed class ArchiveExecutionTests
             Drp(output);
             return Task.FromResult(CleanupWarning);
         }
-        public Task RemoveAsync(string name, string id, CancellationToken token)
+        public Task RemoveIsolatedAsync(string name, string id, string scratch, CancellationToken token)
         {
             Assert.IsTrue(Directory.Exists(f.Root));
             Assert.IsTrue(File.Exists(Path.Combine(f.Archive, "Moved", "project.drp")));
@@ -67,8 +67,6 @@ public sealed class ArchiveExecutionTests
             NativeCleanup?.Invoke();
             return Task.CompletedTask;
         }
-        public Task RemoveSharedAsync(string name, string id, string scratch, CancellationToken token) =>
-            RemoveAsync(name, id, token);
         private static void Drp(string path)
         {
             using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
@@ -232,7 +230,7 @@ public sealed class ArchiveExecutionTests
         Fixture.Put(proxy, "keep proxy");
         Fixture.Put(optimized, "keep optimized");
         var project = f.Project with { OfflineProxyPath = externalProxy, OfflineCachePath = externalCache };
-        CollectionAssert.AreEquivalent(new[] { "Proxy Media", "Optimized Media" }, ArchiveFileTransfer.RetainedWorkingMedia(project));
+        CollectionAssert.AreEquivalent(new[] { "Proxy Media", "Render Cache", "Optimized Media" }, ArchiveFileTransfer.RetainedWorkingMedia(project));
         var result = await new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(project, f.Work, f.Archive, "",
             new("Moved", "Original project", false, false, false, true), null, default, false);
         Assert.IsTrue(result.SourceRemoved, result.Warning);
@@ -241,7 +239,7 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
-    public async Task MoveAllowsNativeRemovalOfOnlyOwnRenderCache()
+    public async Task MoveRetainsWorkingFolderIfNativeRemovalTouchesOriginalCache()
     {
         using var f = new Fixture();
         var id = Guid.NewGuid().ToString();
@@ -251,7 +249,8 @@ public sealed class ArchiveExecutionTests
         var project = f.Project with { Id = id, OfflineCachePath = Path.GetDirectoryName(f.Cache) };
         var result = await new ArchiveExecution(resolve).ExecuteAsync(project, f.Work, f.Archive, "",
             new("Moved", "Original project", false, true, false, true), null, default, false);
-        Assert.IsTrue(result.SourceRemoved, result.Warning);
+        Assert.IsFalse(result.SourceRemoved, result.Warning);
+        Assert.IsTrue(Directory.Exists(f.Root));
         Assert.IsTrue(File.Exists(Path.Combine(result.Folder, "CacheClip", id, "render.dvcc")));
     }
 

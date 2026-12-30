@@ -158,7 +158,7 @@ class CleanupSafetyTests(unittest.TestCase):
         self.pm.folder = "transfer"
         request = {"Id": "source-id", "SourceName": "temporary", "Scratch": self.scratch.name}
         with patch.object(module, "locate", side_effect=lambda pm, req: pm.LoadProject(req["SourceName"])):
-            module.remove_shared(self.pm, request)
+            module.remove_isolated(self.pm, request)
 
     def test_shared_move_isolates_cache_before_deleting_project(self):
         self.remove_shared()
@@ -167,6 +167,31 @@ class CleanupSafetyTests(unittest.TestCase):
         self.assertEqual(self.pm.project.proxy, "")
         for path in self.pm.project.settings.values():
             self.assertTrue(pathlib.Path(path).is_relative_to(self.scratch.name))
+
+    def test_source_move_without_cache_setting_never_deletes_project(self):
+        del self.pm.project.settings["perfCacheClipsLocation"]
+        with self.assertRaises(RuntimeError):
+            self.remove_shared()
+        self.assertEqual(self.pm.deleted, [])
+
+    def test_isolated_move_redirects_all_aliases_and_preserves_outside_files(self):
+        outer = pathlib.Path(self.scratch.name) / "external"
+        outer.mkdir()
+        marker = outer / "other-project-cache"
+        marker.write_text("unchanged", encoding="utf-8")
+        self.pm.project.settings.update({"perfCacheClipsLocation": str(outer),
+                                         "cacheClipPath": str(outer),
+                                         "proxyMediaPath": str(outer),
+                                         "optimizedMediaPath": str(outer)})
+        original_delete = self.pm.DeleteProject
+        def delete(name):
+            self.assertTrue(all(pathlib.Path(p).is_relative_to(self.scratch.name) and not
+                                pathlib.Path(p).is_relative_to(outer) for p in self.pm.project.settings.values()))
+            return original_delete(name)
+        self.pm.DeleteProject = delete
+        self.remove_shared()
+        self.assertEqual(self.pm.deleted, ["temporary"])
+        self.assertEqual(marker.read_text(encoding="utf-8"), "unchanged")
 
     def test_shared_move_setting_reset_does_not_delete_project(self):
         self.pm.reset = True

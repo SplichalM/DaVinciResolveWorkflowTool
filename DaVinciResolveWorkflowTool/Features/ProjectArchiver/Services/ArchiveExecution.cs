@@ -37,6 +37,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         string snapshot = Path.Combine(scratch.FullName, "source.drp");
         string? staging = null;
         bool published = false;
+        bool preserveScratch = false;
         string? quarantine = null;
         try
         {
@@ -102,7 +103,10 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             File.Delete(Path.Combine(plan.Destination, IncompleteMarker));
             published = true;
             if (cleanupWarning != null)
+            {
+                preserveScratch = true;
                 return new(plan.Destination, false, "Archive verified; original retained. " + cleanupWarning);
+            }
             if (!options.Move) return new(plan.Destination, false);
 
             // Never remove anything outside the original working folder, and never remove a shared folder.
@@ -120,7 +124,9 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             // Remove only the precisely identified Resolve entry after all verification. This releases Resolve's
             // open source handles on Windows; if it fails, do not touch the working folder.
             token.ThrowIfCancellationRequested();
-            await resolve.RemoveAsync(project.Name, project.Id, CancellationToken.None);
+            preserveScratch = true; // An uncertain native outcome may still reference the isolated scratch directory.
+            await resolve.RemoveIsolatedAsync(project.Name, project.Id, scratch.FullName, CancellationToken.None);
+            preserveScratch = false;
             // Once the live entry is removed, complete cleanup or retain the source files with a warning.
             // Rename when possible; some Windows filesystem/Resolve handles prevent renaming the directory.
             var renamed = Path.Combine(Path.GetDirectoryName(root)!, ".archive-moved-" + Guid.NewGuid().ToString("N"));
@@ -129,12 +135,9 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             {
                 ArchiveFileTransfer.Check(root);
                 var remaining = SourceState(root, CancellationToken.None);
-                // Resolve may remove its own render-cache and gallery entries when deleting
-                // the precisely selected project. No other disappearance is accepted.
-                var nativeRoots = NativeCleanupRoots(project, root);
-                if (!RemainingState(originalState!, remaining, root, nativeRoots))
-                    throw new IOException("Original changed during Move.");
-                originalState = remaining;
+                // Resolve's isolated project deletion must leave ALL original working files unchanged.
+                if (!SameState(originalState!, remaining))
+                    throw new IOException("Original changed during isolated project removal.");
                 for (int attempt = 0; attempt < 3; attempt++)
                 {
                     try { Directory.Move(root, renamed); quarantine = renamed; break; }
@@ -148,7 +151,6 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 foreach (var file in plan.Files.Where(f => ArchiveFileTransfer.Inside(root, f.Source)))
                 {
                     var relative = Path.GetRelativePath(root, file.Source);
-                    if (!originalState!.ContainsKey(relative)) continue; // Only verified native removals above.
                     var moved = Path.Combine(quarantine, relative);
                     if (ArchiveFileTransfer.Hash(moved, CancellationToken.None) != hashes[file.Source])
                         throw new IOException("Original checksum changed.");
@@ -184,27 +186,17 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         }
         finally
         {
-            // Incomplete results remain hidden from the normal archive catalog. They are never presented as successful.
-            // Do not recursively delete a folder that might contain user-created files.
-            try
-            {
-                var entries = SourceState(scratch.FullName, CancellationToken.None);
-                foreach (var entry in entries.Where(x => !x.Value.Directory))
+            // Scratch may contain isolated native working folders. Retain them on uncertainty,
+            // and never enumerate/delete unexpected contents managed by Resolve.
+            if (!preserveScratch)
+                try
                 {
-                    var path = Path.Combine(scratch.FullName, entry.Key);
-                    ArchiveFileTransfer.Check(path);
-                    File.Delete(path);
+                    ArchiveFileTransfer.Check(snapshot);
+                    File.Delete(snapshot);
+                    scratch.Delete(false);
                 }
-                foreach (var entry in entries.Where(x => x.Value.Directory).OrderByDescending(x => x.Key.Length))
-                {
-                    var path = Path.Combine(scratch.FullName, entry.Key);
-                    ArchiveFileTransfer.Check(path);
-                    Directory.Delete(path, false);
-                }
-                scratch.Delete(false);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
         }
     }
 
@@ -228,26 +220,6 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
     }
     internal static bool SameState(Dictionary<string, SourceEntry> first, Dictionary<string, SourceEntry> second) =>
         first.Count == second.Count && first.All(x => second.TryGetValue(x.Key, out var value) && x.Value == value);
-
-    private static string[] NativeCleanupRoots(Project project, string root)
-    {
-        if (!Guid.TryParse(project.Id, out var id)) return [];
-        var bases = new[] { project.OfflineCachePath, project.OfflineGalleryPath }
-            .Where(p => p != null && Path.IsPathFullyQualified(p) && ArchiveFileTransfer.Inside(root, p))
-            .Select(p => p!)
-            .Concat(Directory.EnumerateDirectories(root).Where(p =>
-                Path.GetFileName(p).Replace(" ", "").Equals("CacheClip", StringComparison.OrdinalIgnoreCase) ||
-                Path.GetFileName(p).Equals(".gallery", StringComparison.OrdinalIgnoreCase)));
-        // Compare UUIDs rather than guessing ownership based on a folder name substring.
-        return bases.SelectMany(p => new[] { id.ToString("D"), id.ToString("N"), id.ToString("B") }
-            .Select(name => Path.Combine(p, name))).Distinct(Paths).ToArray();
-    }
-
-    private static bool RemainingState(Dictionary<string, SourceEntry> before, Dictionary<string, SourceEntry> after,
-        string root, string[] allowedMissing) =>
-        after.All(x => before.TryGetValue(x.Key, out var entry) && entry == x.Value) &&
-        before.All(x => after.ContainsKey(x.Key) ||
-            allowedMissing.Any(p => ArchiveFileTransfer.Inside(p, Path.Combine(root, x.Key))));
 
     internal static void CheckShared(Project original, string work, string library, CancellationToken token)
     {
