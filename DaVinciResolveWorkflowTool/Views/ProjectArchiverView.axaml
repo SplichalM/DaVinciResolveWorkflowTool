@@ -38,7 +38,12 @@
         <ColumnDefinition Width="2*"/>
         <ColumnDefinition Width="*" MinWidth="300" MaxWidth="324"/>
       </Grid.ColumnDefinitions>
-      <Border Classes="panel" Padding="6">
+      <Grid RowDefinitions="Auto,*" RowSpacing="6">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <Button Classes="open" Classes.active="{Binding ActiveMode}" Content="Active Projects" Click="ActiveClicked"/>
+          <Button Classes="open" Classes.active="{Binding Archived}" Content="Archived Projects" Click="ArchivedClicked"/>
+        </StackPanel>
+      <Border Grid.Row="1" Classes="panel" Padding="6">
         <Grid>
         <ListBox Name="Cards" SelectedItem="{Binding SelectedProject, Mode=TwoWay}" ItemsSource="{Binding Projects}" Background="Transparent"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -75,6 +80,7 @@
                    VerticalAlignment="Center" TextWrapping="Wrap" IsHitTestVisible="False"/>
         </Grid>
       </Border>
+      </Grid>
       <Border Grid.Column="1" Classes="panel">
         <Grid RowDefinitions="Auto,*,Auto">
           <Grid Grid.RowSpan="3" IsVisible="{Binding !HasSelection}" RowDefinitions="14,*,Auto">
@@ -108,7 +114,13 @@
                       Data="M0,2 L2,0 8,6 14,0 16,2 10,8 16,14 14,16 8,10 2,16 0,14 6,8 Z"/>
           </Button>
           <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
-            <StackPanel DataContext="{Binding SelectedProject}" Spacing="4" Margin="0,0,8,0">
+            <Grid DataContext="{Binding SelectedProject}">
+            <StackPanel IsVisible="{Binding IsArchived}" Spacing="8" Margin="0,0,8,0">
+              <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="Archive folder"/>
+              <ItemsControl ItemsSource="{Binding Roots}"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+            </StackPanel>
+            <StackPanel IsVisible="{Binding IsActive}" Spacing="4" Margin="0,0,8,0">
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
               <TextBlock Classes="muted" Text="{Binding Id}" TextWrapping="Wrap"/>
               <TextBlock Text="{Binding CreatedLabel}" TextWrapping="Wrap"/>
@@ -134,6 +146,7 @@
                 </StackPanel>
               </Border>
             </StackPanel>
+            </Grid>
           </ScrollViewer>
           <TextBlock Grid.Row="2" IsVisible="{Binding ShowDetails}" Text="{Binding SelectedProject.Size}"
                      HorizontalAlignment="Right" Margin="0,6,0,0" Foreground="{DynamicResource TextPrimaryBrush}"

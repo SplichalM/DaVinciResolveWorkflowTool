@@ -541,4 +541,38 @@ public sealed class ProjectCatalogTests
         project.RestoreThumbnail(-1);
         Assert.AreEqual(0, project.SelectedThumbnailIndex);
     }
+    [TestMethod]
+    public async Task ArchiveModeReadsFoldersAndSwitchesVolumesWithoutInventedMetadata()
+    {
+        Fixture("Active", Clip);
+        var archive = Directory.CreateDirectory(Path.Combine(temp.FullName, "Archive"));
+        var empty = ArchivedProjects.Scan(archive.FullName);
+        Assert.IsEmpty(empty.Projects);
+        Assert.AreEqual(0, empty.Warnings);
+        var one = Directory.CreateDirectory(Path.Combine(archive.FullName, "One.dra"));
+        Directory.CreateDirectory(Path.Combine(archive.FullName, "Two"));
+        File.WriteAllBytes(Path.Combine(one.FullName, "file"), new byte[123]);
+        if (!OperatingSystem.IsWindows()) Directory.CreateSymbolicLink(Path.Combine(archive.FullName, "alias"), one.FullName);
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        { ProjectFolder = Work, ResolveProjectFilesFolder = Library, ArchiveFolder = archive.FullName };
+        var model = new ProjectArchiverViewModel(settings);
+        await model.RefreshAsync();
+        model.SelectCard(model.Projects[0]);
+        await model.SetModeAsync(true);
+        Assert.IsFalse(model.HasSelection);
+        Assert.IsTrue(model.Archived);
+        Assert.HasCount(2, model.Projects);
+        Assert.IsTrue(model.Projects.All(p => p.IsArchived && p.Id == "" && p.Timelines == null));
+        Assert.AreEqual(123L, model.Capacity.Projects);
+        Assert.AreEqual(ProjectVolume.Read(archive.FullName).Capacity.Heading, model.Capacity.Heading);
+        settings.ArchiveFolder = Path.Combine(temp.FullName, "missing");
+        await model.RefreshAsync();
+        Assert.IsEmpty(model.Projects);
+        Assert.IsTrue(model.Capacity.Incomplete);
+        Assert.IsFalse(model.ProjectFolderMissing);
+        await model.SetModeAsync(false);
+        Assert.HasCount(1, model.Projects);
+        Assert.AreEqual(ProjectVolume.Read(Work).Capacity.Heading, model.Capacity.Heading);
+    }
 }

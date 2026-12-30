@@ -13,6 +13,16 @@ namespace DaVinciResolveWorkflowTool.ViewModels;
 public sealed class ProjectArchiverViewModel(SettingsService? settings = null) : INotifyPropertyChanged
 {
     private CancellationTokenSource? active;
+    public bool Archived { get; private set; }
+    public bool ActiveMode => !Archived;
+    public async Task SetModeAsync(bool archived)
+    {
+        if (Archived == archived) return;
+        Archived = archived;
+        PropertyChanged?.Invoke(this, new(nameof(Archived)));
+        PropertyChanged?.Invoke(this, new(nameof(ActiveMode)));
+        await RefreshAsync();
+    }
     private readonly System.Collections.Generic.Dictionary<(string Folder, string Id), int> thumbnailSelections = new();
     private static (string Folder, string Id) ThumbnailKey(Project project) =>
         (OperatingSystem.IsWindows() ? project.ProjectFileFolder.ToUpperInvariant() : project.ProjectFileFolder, project.Id);
@@ -118,22 +128,23 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         PropertyChanged?.Invoke(this, new(null));
         try
         {
-            var work = await Task.Run(() => settings?.ProjectFolder ?? "", token);
+            var archiveMode = Archived;
+            var work = await Task.Run(() => archiveMode ? settings?.ArchiveFolder ?? "" : settings?.ProjectFolder ?? "", token);
             var volume = await Task.Run(() => ProjectVolume.Read(work), token);
             var folderExists = await Task.Run(() => System.IO.Path.IsPathFullyQualified(work) &&
                 System.IO.Directory.Exists(work), token);
             token.ThrowIfCancellationRequested();
             Capacity = volume.Capacity;
-            ProjectFolderMissing = !folderExists;
+            ProjectFolderMissing = !archiveMode && !folderExists;
             PropertyChanged?.Invoke(this, new(nameof(ProjectFolderMissing)));
-            var result = await Task.Run(() => new ProjectArchiverService().Scan(
+            var result = await Task.Run(() => archiveMode ? ArchivedProjects.Scan(work, token) : new ProjectArchiverService().Scan(
                 settings?.ResolveProjectFilesFolder ?? "", work, token), token);
             if (token.IsCancellationRequested)
             {
                 foreach (var project in result.Projects) project.DisposeThumbnails();
                 token.ThrowIfCancellationRequested();
             }
-            ProjectFolderMissing = !System.IO.Directory.Exists(work);
+            ProjectFolderMissing = !archiveMode && !System.IO.Directory.Exists(work);
             foreach (var project in result.Projects)
                 if (!string.IsNullOrEmpty(project.ProjectFileFolder) &&
                     thumbnailSelections.TryGetValue(ThumbnailKey(project), out var index))
@@ -141,9 +152,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
             Projects = Sort(result.Projects, SortIndex);
             Status = Projects.Length switch
             {
-                0 => "No matching projects.",
-                1 => "1 Project Available to Archive",
-                _ => $"{Projects.Length} Projects Available to Archive"
+                0 => archiveMode ? "No archived projects found." : "No matching projects.",
+                1 => archiveMode ? "1 Archived Project" : "1 Project Available to Archive",
+                _ => archiveMode ? $"{Projects.Length} Archived Projects" : $"{Projects.Length} Projects Available to Archive"
             };
             if (result.Warnings > 0) Status += $" · Skipped or incomplete entries: {result.Warnings}";
             PropertyChanged?.Invoke(this, new(null));
@@ -168,7 +179,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         {
             if (token.IsCancellationRequested) return;
             Capacity = Capacity with { Pending = false, Incomplete = true };
-            Status = "Cannot load projects. Check Project Folder and Resolve Projects in Settings.";
+            Status = Archived ? "Cannot load archives. Check Archive Folder in Settings." : "Cannot load projects. Check Project Folder and Resolve Projects in Settings.";
             PropertyChanged?.Invoke(this, new(nameof(Status)));
         }
         finally

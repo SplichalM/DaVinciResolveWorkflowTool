@@ -27,6 +27,8 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
         DateOnly.TryParseExact(Name[..10], "yyyy_MM_dd", CultureInfo.InvariantCulture,
             DateTimeStyles.None, out var date) ? date : null;
 
+    public bool IsArchived { get; init; }
+    public bool IsActive => !IsArchived;
     public bool Shared { get; init; }
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
     private long? bytes;
