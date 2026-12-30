@@ -17,6 +17,7 @@ public partial class App : Application
         {
             var settings = new SettingsService(DatabaseAdapter.OpenLocal());
             using var iconStream = AssetLoader.Open(new Uri("avares://DaVinciResolveWorkflowTool/Assets/Icons/WorkflowTool.ico"));
+            var shell = new ViewModels.ShellViewModel(settings);
             desktop.MainWindow = new Window
             {
                 Title = "DaVinci Resolve Workflow Tool",
@@ -26,8 +27,9 @@ public partial class App : Application
                 MinHeight = 550,
                 Width = 1112,
                 Height = 690,
-                Content = new Views.MainView { DataContext = new ViewModels.ShellViewModel(settings) }
+                Content = new Views.MainView { DataContext = shell }
             };
+            desktop.MainWindow.Closed += (_, _) => shell.ProjectArchiver.Dispose();
         }
         base.OnFrameworkInitializationCompleted();
     }

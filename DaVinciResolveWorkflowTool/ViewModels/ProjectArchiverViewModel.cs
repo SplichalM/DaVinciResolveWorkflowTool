@@ -10,9 +10,33 @@ using Project = DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.Proje
 
 namespace DaVinciResolveWorkflowTool.ViewModels;
 
-public sealed class ProjectArchiverViewModel(SettingsService? settings = null) : INotifyPropertyChanged
+public sealed class ProjectArchiverViewModel(SettingsService? settings = null, Func<string, CancellationToken, long?>? measure = null) : INotifyPropertyChanged
 {
     private CancellationTokenSource? active;
+    private sealed record CatalogCache(string Work, string Library, Project[] Projects, string Status);
+    private CatalogCache? activeCache;
+    private CatalogCache? archiveCache;
+    private static void DisposeCatalog(Project[] projects)
+    { foreach (var project in projects) project.DisposeThumbnails(); }
+    private void ClearCache(bool archived)
+    {
+        var cache = archived ? archiveCache : activeCache;
+        if (cache != null) DisposeCatalog(cache.Projects);
+        if (archived) archiveCache = null; else activeCache = null;
+    }
+    public bool Archived { get; private set; }
+    public bool ActiveMode => !Archived;
+    public async Task SetModeAsync(bool archived)
+    {
+        if (Archived == archived) return;
+        Archived = archived;
+        PropertyChanged?.Invoke(this, new(nameof(Archived)));
+        PropertyChanged?.Invoke(this, new(nameof(ActiveMode)));
+        await RefreshAsync();
+    }
+    private readonly System.Collections.Generic.Dictionary<(string Folder, string Id), int> thumbnailSelections = new();
+    private static (string Folder, string Id) ThumbnailKey(Project project) =>
+        (OperatingSystem.IsWindows() ? project.ProjectFileFolder.ToUpperInvariant() : project.ProjectFileFolder, project.Id);
     public event PropertyChangedEventHandler? PropertyChanged;
     public DiskCapacity Capacity
     {
@@ -95,6 +119,26 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
 
     public void Cancel() => active?.Cancel();
 
+    public void Dispose()
+    {
+        Cancel();
+        ClosePanel();
+        DisposeUncachedVisible();
+        Projects = [];
+        ClearCache(false);
+        ClearCache(true);
+    }
+
+    private void DisposeUncachedVisible()
+    {
+        foreach (var item in Projects)
+        {
+            if ((activeCache?.Projects.Any(p => ReferenceEquals(p, item)) ?? false) ||
+                (archiveCache?.Projects.Any(p => ReferenceEquals(p, item)) ?? false)) continue;
+            item.DisposeThumbnails();
+        }
+    }
+
     public async Task RefreshAsync()
     {
         Cancel();
@@ -102,6 +146,10 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         active = request;
         var token = request.Token;
         ClosePanel();
+        foreach (var project in Projects)
+            if (!string.IsNullOrEmpty(project.ProjectFileFolder))
+                thumbnailSelections[ThumbnailKey(project)] = project.SelectedThumbnailIndex;
+        DisposeUncachedVisible();
         Projects = [];
         ProjectFolderMissing = false;
         Capacity = DiskCapacity.Loading;
@@ -109,26 +157,85 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
         PropertyChanged?.Invoke(this, new(null));
         try
         {
-            var work = await Task.Run(() => settings?.ProjectFolder ?? "", token);
-            var volume = await Task.Run(() => ProjectVolume.Read(work), token);
+            var archiveMode = Archived;
+            var paths = await Task.Run(() => (Work: archiveMode ? settings?.ArchiveFolder ?? "" : settings?.ProjectFolder ?? "",
+                Library: archiveMode ? "" : settings?.ResolveProjectFilesFolder ?? ""));
+            var work = paths.Work;
+            if (token.IsCancellationRequested) return;
+            var cache = archiveMode ? archiveCache : activeCache;
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (cache != null && (!string.Equals(cache.Work, work, comparison) ||
+                                  !string.Equals(cache.Library, paths.Library, comparison)))
+            {
+                ClearCache(archiveMode);
+                cache = null;
+            }
+            if (cache != null)
+            {
+                Projects = Sort(cache.Projects, SortIndex);
+                Status = cache.Status + " · Updating…";
+                PropertyChanged?.Invoke(this, new(null));
+            }
+            var volume = await Task.Run(() => ProjectVolume.Read(work));
+            if (token.IsCancellationRequested) return;
             var folderExists = await Task.Run(() => System.IO.Path.IsPathFullyQualified(work) &&
-                System.IO.Directory.Exists(work), token);
-            token.ThrowIfCancellationRequested();
+                System.IO.Directory.Exists(work));
+            if (token.IsCancellationRequested) return;
             Capacity = volume.Capacity;
-            ProjectFolderMissing = !folderExists;
+            ProjectFolderMissing = !archiveMode && !folderExists;
             PropertyChanged?.Invoke(this, new(nameof(ProjectFolderMissing)));
-            var result = await Task.Run(() => new ProjectArchiverService().Scan(
-                settings?.ResolveProjectFilesFolder ?? "", work, token), token);
-            token.ThrowIfCancellationRequested();
-            ProjectFolderMissing = !System.IO.Directory.Exists(work);
+            var result = await Task.Run(() => archiveMode ? ArchivedProjects.Scan(work, token) : new ProjectArchiverService().Scan(
+                paths.Library, work, token));
+            if (token.IsCancellationRequested)
+            {
+                foreach (var project in result.Projects) project.DisposeThumbnails();
+                return;
+            }
+            var currentPaths = await Task.Run(() => (Work: archiveMode ? settings?.ArchiveFolder ?? "" : settings?.ProjectFolder ?? "",
+                Library: archiveMode ? "" : settings?.ResolveProjectFilesFolder ?? ""));
+            if (token.IsCancellationRequested || !string.Equals(paths.Work, currentPaths.Work, comparison) ||
+                !string.Equals(paths.Library, currentPaths.Library, comparison))
+            {
+                DisposeCatalog(result.Projects);
+                if (!token.IsCancellationRequested)
+                {
+                    Projects = [];
+                    ClearCache(archiveMode);
+                    Status = "Settings changed. Refresh the catalog.";
+                    Capacity = DiskCapacity.Unavailable;
+                    PropertyChanged?.Invoke(this, new(null));
+                }
+                return;
+            }
+            var previousSelection = SelectedProject;
+            var wasDetails = ShowDetails;
+            var replacement = previousSelection == null ? null : result.Projects.FirstOrDefault(p =>
+                p.IsArchived == previousSelection.IsArchived &&
+                (p.IsArchived ? string.Equals(p.Roots.FirstOrDefault(), previousSelection.Roots.FirstOrDefault(), comparison)
+                    : ThumbnailKey(p) == ThumbnailKey(previousSelection)));
+            ClosePanel();
+            DisposeUncachedVisible();
+            Projects = [];
+            ClearCache(archiveMode);
+            ProjectFolderMissing = !archiveMode && !System.IO.Directory.Exists(work);
+            foreach (var project in result.Projects)
+                if (!string.IsNullOrEmpty(project.ProjectFileFolder) &&
+                    thumbnailSelections.TryGetValue(ThumbnailKey(project), out var index))
+                    project.RestoreThumbnail(index);
             Projects = Sort(result.Projects, SortIndex);
+            if (replacement != null) ShowPanel(replacement, wasDetails);
             Status = Projects.Length switch
             {
-                0 => "No matching projects.",
-                1 => "1 Project Available to Archive",
-                _ => $"{Projects.Length} Projects Available to Archive"
+                0 => archiveMode ? "No archived projects found." : "No matching projects.",
+                1 => archiveMode ? "1 Archived Project" : "1 Project Available to Archive",
+                _ => archiveMode ? $"{Projects.Length} Archived Projects" : $"{Projects.Length} Projects Available to Archive"
             };
             if (result.Warnings > 0) Status += $" · Skipped or incomplete entries: {result.Warnings}";
+            if (result.Warnings == 0)
+            {
+                var fresh = new CatalogCache(work, paths.Library, Projects, Status);
+                if (archiveMode) archiveCache = fresh; else activeCache = fresh;
+            }
             PropertyChanged?.Invoke(this, new(null));
 
             bool incomplete = result.Warnings > 0 || Projects.Any(p => p.Roots.Length != 1);
@@ -136,23 +243,27 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null) :
             foreach (var group in ProjectArchiverService.SizeGroups(result.Projects))
             {
                 var bytes = await Task.Run(() => volume.HasNestedMount(group.Key)
-                    ? null : ProjectArchiverService.Measure(group.Key, token), token);
-                token.ThrowIfCancellationRequested();
+                    ? null : (measure ?? ProjectArchiverService.Measure)(group.Key, token));
+                if (token.IsCancellationRequested) return;
                 foreach (var project in group) project.SetSize(bytes);
                 if (bytes is long size && size <= long.MaxValue - sum) sum += size;
                 else incomplete = true;
                 Capacity = volume.Capacity with { Projects = sum, Incomplete = incomplete };
             }
-            token.ThrowIfCancellationRequested();
+            if (token.IsCancellationRequested) return;
             Capacity = Capacity with { Pending = false, Incomplete = incomplete };
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception)
         {
             if (token.IsCancellationRequested) return;
+            ClosePanel();
+            DisposeUncachedVisible();
+            Projects = [];
+            ClearCache(Archived);
             Capacity = Capacity with { Pending = false, Incomplete = true };
-            Status = "Cannot load projects. Check Project Folder and Resolve Projects in Settings.";
-            PropertyChanged?.Invoke(this, new(nameof(Status)));
+            Status = Archived ? "Cannot load archives. Check Archive Folder in Settings." : "Cannot load projects. Check Project Folder and Resolve Projects in Settings.";
+            PropertyChanged?.Invoke(this, new(null));
         }
         finally
         {

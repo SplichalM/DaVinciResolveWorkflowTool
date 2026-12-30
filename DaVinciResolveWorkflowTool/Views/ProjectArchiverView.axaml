@@ -18,6 +18,36 @@
     <Style Selector="ListBoxItem:selected /template/ Border.project">
       <Setter Property="BorderBrush" Value="{DynamicResource ProjectAccentBrush}"/>
     </Style>
+    <Style Selector="Button.catalogTab">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Padding" Value="14,5"/>
+      <Setter Property="MinHeight" Value="28"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="TabSurface" Background="{TemplateBinding Background}" CornerRadius="7,7,0,0"
+                  BorderBrush="{DynamicResource ButtonBorderBrush}" BorderThickness="1,1,1,0">
+            <Grid>
+              <Border Name="TabTopEdge" Height="2" Margin="10,2,10,0" VerticalAlignment="Top"
+                      Background="{DynamicResource ButtonTopHighlightBrush}" IsHitTestVisible="False"/>
+              <ContentPresenter Content="{TemplateBinding Content}" Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Grid>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Button.catalogTab:pointerover /template/ Border#TabSurface">
+      <Setter Property="Background" Value="{DynamicResource ProjectHoverBrush}"/>
+    </Style>
+    <Style Selector="Button.catalogTab.active /template/ Border#TabSurface">
+      <Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/>
+    </Style>
+    <Style Selector="Button.catalogTab.active /template/ Border#TabTopEdge">
+      <Setter Property="Background" Value="{DynamicResource PanelDividerBrush}"/>
+    </Style>
+    <Style Selector="Button.catalogTab.active">
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryButtonTextBrush}"/>
+    </Style>
     <Style Selector="TextBlock.external">
       <Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/>
     </Style>
@@ -38,7 +68,12 @@
         <ColumnDefinition Width="2*"/>
         <ColumnDefinition Width="*" MinWidth="300" MaxWidth="324"/>
       </Grid.ColumnDefinitions>
-      <Border Classes="panel" Padding="6">
+      <Grid RowDefinitions="Auto,*">
+        <StackPanel Orientation="Horizontal" Margin="8,0,0,-1" ZIndex="1">
+          <Button Classes="catalogTab" Classes.active="{Binding ActiveMode}" Content="Active Projects" Click="ActiveClicked"/>
+          <Button Classes="catalogTab" Classes.active="{Binding Archived}" Content="Archived Projects" Click="ArchivedClicked"/>
+        </StackPanel>
+      <Border Grid.Row="1" Classes="panel" Padding="6">
         <Grid>
         <ListBox Name="Cards" SelectedItem="{Binding SelectedProject, Mode=TwoWay}" ItemsSource="{Binding Projects}" Background="Transparent"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -48,7 +83,7 @@
           <ListBox.ItemTemplate>
             <DataTemplate>
               <Grid Width="216" Background="Transparent" PointerPressed="CardPressed" RowDefinitions="Auto,Auto,*,Auto">
-                <Border Background="Black" Height="121.5"/>
+                <Border Background="Black" Height="121.5" PointerMoved="ThumbnailMoved"><Image Source="{Binding Thumbnail}" Stretch="Uniform"/></Border>
                 <TextBlock Grid.Row="1" Margin="0,4" Text="{Binding Name}" FontWeight="SemiBold"
                            FontSize="15" TextWrapping="Wrap"/>
                 <StackPanel Grid.Row="3" Spacing="4">
@@ -75,6 +110,7 @@
                    VerticalAlignment="Center" TextWrapping="Wrap" IsHitTestVisible="False"/>
         </Grid>
       </Border>
+      </Grid>
       <Border Grid.Column="1" Classes="panel">
         <Grid RowDefinitions="Auto,*,Auto">
           <Grid Grid.RowSpan="3" IsVisible="{Binding !HasSelection}" RowDefinitions="14,*,Auto">
@@ -108,7 +144,13 @@
                       Data="M0,2 L2,0 8,6 14,0 16,2 10,8 16,14 14,16 8,10 2,16 0,14 6,8 Z"/>
           </Button>
           <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
-            <StackPanel DataContext="{Binding SelectedProject}" Spacing="4" Margin="0,0,8,0">
+            <Grid DataContext="{Binding SelectedProject}">
+            <StackPanel IsVisible="{Binding IsArchived}" Spacing="8" Margin="0,0,8,0">
+              <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="Archive folder"/>
+              <ItemsControl ItemsSource="{Binding Roots}"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+            </StackPanel>
+            <StackPanel IsVisible="{Binding IsActive}" Spacing="4" Margin="0,0,8,0">
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
               <TextBlock Classes="muted" Text="{Binding Id}" TextWrapping="Wrap"/>
               <TextBlock Text="{Binding CreatedLabel}" TextWrapping="Wrap"/>
@@ -134,6 +176,7 @@
                 </StackPanel>
               </Border>
             </StackPanel>
+            </Grid>
           </ScrollViewer>
           <TextBlock Grid.Row="2" IsVisible="{Binding ShowDetails}" Text="{Binding SelectedProject.Size}"
                      HorizontalAlignment="Right" Margin="0,6,0,0" Foreground="{DynamicResource TextPrimaryBrush}"

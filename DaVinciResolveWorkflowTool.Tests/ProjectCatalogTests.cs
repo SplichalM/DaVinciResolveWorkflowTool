@@ -519,4 +519,185 @@ public sealed class ProjectCatalogTests
             if (unavailable != null) Assert.IsFalse(ProjectVolume.Read(Path.Combine(unavailable, "missing")).Capacity.Ready);
         }
     }
+    [TestMethod]
+    public void ThumbnailPointerPositionsAreClampedToEqualSegments()
+    {
+        Assert.AreEqual(0, ProjectArchiverDataModel.ThumbnailIndex(-1, 100, 4));
+        Assert.AreEqual(0, ProjectArchiverDataModel.ThumbnailIndex(24.99, 100, 4));
+        Assert.AreEqual(1, ProjectArchiverDataModel.ThumbnailIndex(25, 100, 4));
+        Assert.AreEqual(3, ProjectArchiverDataModel.ThumbnailIndex(100, 100, 4));
+        Assert.AreEqual(0, ProjectArchiverDataModel.ThumbnailIndex(50, 0, 4));
+        Assert.AreEqual(0, ProjectArchiverDataModel.ThumbnailIndex(50, 100, 0));
+    }
+    [TestMethod]
+    public void RestoredThumbnailIndexMustRemainValid()
+    {
+        var project = new ProjectArchiverDataModel("Edit", "id", [], 0, 0, null, null)
+        { Thumbnails = [null!, null!] };
+        project.RestoreThumbnail(1);
+        Assert.AreEqual(1, project.SelectedThumbnailIndex);
+        project.RestoreThumbnail(2);
+        Assert.AreEqual(0, project.SelectedThumbnailIndex);
+        project.RestoreThumbnail(-1);
+        Assert.AreEqual(0, project.SelectedThumbnailIndex);
+    }
+    [TestMethod]
+    public async Task ArchiveModeReadsFoldersAndSwitchesVolumesWithoutInventedMetadata()
+    {
+        Fixture("Active", Clip);
+        var archive = Directory.CreateDirectory(Path.Combine(temp.FullName, "Archive"));
+        var empty = ArchivedProjects.Scan(archive.FullName);
+        Assert.IsEmpty(empty.Projects);
+        Assert.AreEqual(0, empty.Warnings);
+        var one = Directory.CreateDirectory(Path.Combine(archive.FullName, "One.dra"));
+        Directory.CreateDirectory(Path.Combine(archive.FullName, "Two"));
+        File.WriteAllBytes(Path.Combine(one.FullName, "file"), new byte[123]);
+        if (!OperatingSystem.IsWindows()) Directory.CreateSymbolicLink(Path.Combine(archive.FullName, "alias"), one.FullName);
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        { ProjectFolder = Work, ResolveProjectFilesFolder = Library, ArchiveFolder = archive.FullName };
+        var model = new ProjectArchiverViewModel(settings);
+        await model.RefreshAsync();
+        model.SelectCard(model.Projects[0]);
+        await model.SetModeAsync(true);
+        Assert.IsFalse(model.HasSelection);
+        Assert.IsTrue(model.Archived);
+        Assert.HasCount(2, model.Projects);
+        Assert.IsTrue(model.Projects.All(p => p.IsArchived && p.Id == "" && p.Timelines == null));
+        Assert.AreEqual(123L, model.Capacity.Projects);
+        Assert.AreEqual(ProjectVolume.Read(archive.FullName).Capacity.Heading, model.Capacity.Heading);
+        settings.ArchiveFolder = Path.Combine(temp.FullName, "missing");
+        await model.RefreshAsync();
+        Assert.IsEmpty(model.Projects);
+        Assert.IsTrue(model.Capacity.Incomplete);
+        Assert.IsFalse(model.ProjectFolderMissing);
+        await model.SetModeAsync(false);
+        Assert.HasCount(1, model.Projects);
+        Assert.AreEqual(ProjectVolume.Read(Work).Capacity.Heading, model.Capacity.Heading);
+    }
+    [TestMethod]
+    public async Task RapidModeChangesDiscardCancelledMeasurement()
+    {
+        Fixture("Active", Clip);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.IsNull(ProjectArchiverService.Measure(Root, cancelled.Token));
+        var archive = Directory.CreateDirectory(Path.Combine(temp.FullName, "Archive"));
+        Directory.CreateDirectory(Path.Combine(archive.FullName, "Old.dra"));
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        { ProjectFolder = Work, ResolveProjectFilesFolder = Library, ArchiveFolder = archive.FullName };
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var model = new ProjectArchiverViewModel(settings, (path, token) =>
+        {
+            if (path.StartsWith(archive.FullName, StringComparison.Ordinal))
+            {
+                entered.Set();
+                release.Wait();
+                return token.IsCancellationRequested ? null : 999;
+            }
+            return 123;
+        });
+        await model.RefreshAsync();
+        var archived = model.SetModeAsync(true);
+        Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
+        var current = model.SetModeAsync(false);
+        await current;
+        model.SelectCard(model.Projects.Single());
+        release.Set();
+        await archived;
+        Assert.IsFalse(model.Archived);
+        Assert.AreEqual("Active", model.Projects.Single().Name);
+        Assert.IsTrue(model.HasSelection);
+        Assert.AreEqual(123L, model.Capacity.Projects);
+        Assert.AreEqual(ProjectVolume.Read(Work).Capacity.Heading, model.Capacity.Heading);
+    }
+    [TestMethod]
+    public void SnapshotCopyAndScanCancelWithoutExceptionsOrTemporaryFiles()
+    {
+        var source = Fixture("Edit", Clip);
+        var before = Directory.GetDirectories(Path.GetTempPath(), "catalog-*").ToHashSet();
+        using var cancel = new CancellationTokenSource();
+        bool queried = false;
+        var result = ProjectSnapshot.Read(source, cancel.Token, db => { queried = true; return 1; },
+            () => cancel.Cancel());
+        Assert.AreEqual(0, result);
+        Assert.IsFalse(queried);
+        CollectionAssert.AreEquivalent(before.ToArray(), Directory.GetDirectories(Path.GetTempPath(), "catalog-*"));
+        using var scanCancel = new CancellationTokenSource();
+        var scan = new ProjectArchiverService().Scan(Library, Work, scanCancel.Token, () => scanCancel.Cancel());
+        Assert.IsTrue(scanCancel.IsCancellationRequested);
+        Assert.IsEmpty(scan.Projects);
+        CollectionAssert.AreEquivalent(before.ToArray(), Directory.GetDirectories(Path.GetTempPath(), "catalog-*"));
+    }
+    [TestMethod]
+    public async Task SwitchingFromActiveMeasurementToArchiveDiscardsOldResults()
+    {
+        Fixture("Active", Clip);
+        var archive = Directory.CreateDirectory(Path.Combine(temp.FullName, "Archive"));
+        Directory.CreateDirectory(Path.Combine(archive.FullName, "Old.dra"));
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        { ProjectFolder = Work, ResolveProjectFilesFolder = Library, ArchiveFolder = archive.FullName };
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var model = new ProjectArchiverViewModel(settings, (path, token) =>
+        {
+            if (path == Root) { entered.Set(); release.Wait(); return token.IsCancellationRequested ? null : 999; }
+            return 222;
+        });
+        var active = model.RefreshAsync();
+        Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
+        await model.SetModeAsync(true);
+        model.SelectCard(model.Projects.Single());
+        release.Set();
+        await active;
+        Assert.IsTrue(model.Archived);
+        Assert.AreEqual("Old.dra", model.Projects.Single().Name);
+        Assert.IsTrue(model.HasSelection);
+        Assert.AreEqual(222L, model.Capacity.Projects);
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        Assert.IsEmpty(ArchivedProjects.Scan(archive.FullName, cancel.Token).Projects);
+    }
+    [TestMethod]
+    public async Task CachedCatalogRevalidatesAndInvalidatesWhenRootsChange()
+    {
+        var database = Fixture("Original", Clip);
+        var archive = Directory.CreateDirectory(Path.Combine(temp.FullName, "Archive"));
+        Directory.CreateDirectory(Path.Combine(archive.FullName, "Old.dra"));
+        var settings = new Features.Settings.Services.SettingsService(
+            new Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+        { ProjectFolder = Work, ResolveProjectFilesFolder = Library, ArchiveFolder = archive.FullName };
+        var model = new ProjectArchiverViewModel(settings);
+        await model.RefreshAsync();
+        var first = model.Projects.Single();
+        await model.SetModeAsync(true);
+        Execute(database, "UPDATE SM_Project SET ProjectName='Changed'");
+        bool sawCached = false;
+        model.PropertyChanged += (_, _) =>
+        {
+            if (model.ActiveMode && model.Status.Contains("Updating") &&
+                model.Projects.Length == 1 && ReferenceEquals(first, model.Projects[0])) sawCached = true;
+        };
+        await model.SetModeAsync(false);
+        Assert.IsTrue(sawCached);
+        Assert.AreEqual("Changed", model.Projects.Single().Name);
+        File.WriteAllText(database + "-wal", "busy");
+        await model.RefreshAsync();
+        Assert.IsEmpty(model.Projects);
+        StringAssert.Contains(model.Status, "Skipped or incomplete");
+        File.Delete(database + "-wal");
+        await model.RefreshAsync();
+        Assert.AreEqual("Changed", model.Projects.Single().Name);
+        await model.SetModeAsync(true);
+        settings.ProjectFolder = Path.Combine(temp.FullName, "missing");
+        sawCached = false;
+        await model.SetModeAsync(false);
+        Assert.IsFalse(sawCached);
+        Assert.IsEmpty(model.Projects);
+        Assert.IsTrue(model.ProjectFolderMissing);
+        model.Dispose();
+    }
 }

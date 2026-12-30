@@ -26,8 +26,9 @@ internal static class ProjectSnapshot
         return (file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc);
     }
 
-    public static T Read<T>(string source, CancellationToken token, Func<SqliteConnection, T> query)
+    public static T Read<T>(string source, CancellationToken token, Func<SqliteConnection, T> query, Action? copiedChunk = null)
     {
+        if (token.IsCancellationRequested) return default!;
         var before = Inspect(source);
         var directory = Directory.CreateTempSubdirectory("catalog-");
         try
@@ -41,13 +42,16 @@ internal static class ProjectSnapshot
                 int read;
                 while ((read = input.Read(buffer)) != 0)
                 {
-                    token.ThrowIfCancellationRequested();
+                    if (token.IsCancellationRequested) return default!;
                     output.Write(buffer, 0, read);
+                    copiedChunk?.Invoke();
                     if (output.Length > before.Length) throw new IOException();
                 }
+                if (token.IsCancellationRequested) return default!;
                 if (output.Length != before.Length || before != Inspect(source)) throw new IOException();
             }
 
+            if (token.IsCancellationRequested) return default!;
             using var db = new SqliteConnection(new SqliteConnectionStringBuilder
             {
                 DataSource = copy, Mode = SqliteOpenMode.ReadOnly, Pooling = false
