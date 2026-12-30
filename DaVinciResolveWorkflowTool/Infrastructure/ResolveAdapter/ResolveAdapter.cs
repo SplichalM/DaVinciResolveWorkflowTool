@@ -14,7 +14,7 @@ internal sealed record ResolveSnapshot(string[] Media, string[] Proxies, Diction
 internal interface IArchiveResolve
 {
     Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token);
-    Task RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
+    Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
         string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
         bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token);
     Task RemoveAsync(string name, string id, CancellationToken token);
@@ -22,19 +22,20 @@ internal interface IArchiveResolve
 
 public sealed class ResolveAdapter : IArchiveResolve
 {
-    private sealed record Response(bool Success, string? Error, string[]? Media, string[]? Proxies, Dictionary<string, string>? ProxyLinks);
+    private sealed record Response(bool Success, string? Error, string[]? Media, string[]? Proxies, Dictionary<string, string>? ProxyLinks, string? Warning);
     async Task<ResolveSnapshot> IArchiveResolve.SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
     {
         var result = await RunAsync(new { Action = "snapshot", SourceName = name, Id = id, Snapshot = snapshot }, token);
         return new(result.Media ?? throw new IOException("Resolve did not list media."), result.Proxies ?? [], result.ProxyLinks);
     }
-    async Task IArchiveResolve.RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
+    async Task<string?> IArchiveResolve.RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
         string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
         bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token)
     {
-        await RunAsync(new { Action = "relink", SourceName = name, Id = id, ResolveName = resolveName, Snapshot = snapshot,
+        var result = await RunAsync(new { Action = "relink", SourceName = name, Id = id, ResolveName = resolveName, Snapshot = snapshot,
             Output = output, CacheFolder = cache, ProxyFolder = proxy, GalleryFolder = gallery, Media = media,
             Proxies = proxies, IncludeProxy = includeProxy, ProxyLinks = proxyLinks ?? new Dictionary<string, string>() }, token);
+        return result.Warning;
     }
     async Task IArchiveResolve.RemoveAsync(string name, string id, CancellationToken token) =>
         await RunAsync(new { Action = "remove", SourceName = name, Id = id }, token);

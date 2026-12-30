@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import uuid
+import tempfile
 from collections import defaultdict
 
 def require(value, message):
@@ -117,21 +118,86 @@ def update_settings(project, request):
             require(norm(project.GetSetting(key)) == norm(target), "Resolve did not retain the working folder: " + key)
             # Resolve may reset these settings when a DRP is imported.
 
+def open_transfer_folder(pm, database, folder):
+    require(pm.GetCurrentDatabase() == database, "Resolve project library changed")
+    require(pm.GotoRootFolder(), "Could not open Resolve library root")
+    require(pm.OpenFolder(folder), "Could not open transfer folder")
+    require(pm.GetCurrentFolder() == folder, "Resolve transfer folder changed")
+
+def clean_import(pm, database, folder, name, project_id, request):
+    """Delete an identified temporary project only after isolating its effective cache paths."""
+    require(project_id and project_id != wanted(request), "Unsafe temporary project identity")
+    check_current(pm, request)
+    open_transfer_folder(pm, database, folder)
+    require(name in (pm.GetProjectListInCurrentFolder() or []), "Temporary project is missing")
+    project = require(pm.LoadProject(name), "Could not load temporary project for cleanup")
+    require(identity(project) == project_id and project.GetName() == name, "Temporary project identity changed")
+    scratch = tempfile.mkdtemp(prefix="cleanup-", dir=os.path.dirname(request["Snapshot"]))
+    try:
+        # Never let a temporary import point at shared or archived cache/gallery during deletion.
+        settings = project.GetSetting() or {}
+        paths = {}
+        for aliases, leaf, mandatory in [
+            (("perfCacheClipsLocation", "cacheClipPath", "cacheFilesLocation", "cacheFileLocation"), "CacheClip", True),
+            (("colorGalleryStillsLocation", "galleryStillsPath", "galleryStillLocation", "galleryStillsLocation"), "Gallery", True),
+            (("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder"), "ProxyMedia", False)
+        ]:
+            key = next((k for k in settings if k.lower() in {a.lower() for a in aliases}), None)
+            require(key or not mandatory, "Cannot isolate temporary working folder: " + leaf)
+            if key:
+                target = os.path.join(scratch, leaf)
+                os.makedirs(target, exist_ok=False)
+                require(project.SetSetting(key, target), "Could not isolate temporary working folder")
+                paths[key] = norm(target)
+        # Proxy unlink affects only this disposable project's metadata, not media files.
+        for clip, _, proxy in clips(project):
+            if proxy:
+                require(clip.UnlinkProxyMedia(), "Could not unlink temporary proxy")
+        require(pm.SaveProject(), "Could not save temporary cleanup settings")
+        require(pm.CloseProject(project), "Could not close temporary project")
+        project = None
+        open_transfer_folder(pm, database, folder)
+        project = require(pm.LoadProject(name), "Could not verify temporary cleanup settings")
+        require(identity(project) == project_id and project.GetName() == name, "Temporary project identity changed")
+        require(all(norm(project.GetSetting(k) or "") == v for k, v in paths.items()),
+                "Resolve did not retain isolated working folders")
+        require(not any(proxy for _, _, proxy in clips(project)), "Temporary proxy link remained")
+        require(pm.CloseProject(project), "Could not close temporary project for deletion")
+        project = None
+        require(pm.GetCurrentDatabase() == database and pm.GetCurrentFolder() == folder,
+                "Resolve library or folder changed before cleanup")
+        require(pm.DeleteProject(name), "Resolve did not remove temporary project")
+        require(name not in (pm.GetProjectListInCurrentFolder() or []), "Temporary project remains")
+    finally:
+        if project and identity(project) == project_id:
+            pm.CloseProject(project)
+
 def relink(pm, request):
     check_current(pm, request)
     require(pm.GotoRootFolder(), "Could not open Resolve library root")
-    temp = "__ArchiveTransfer_" + uuid.uuid4().hex
-    require(pm.CreateFolder(temp), "Could not create temporary Resolve folder")
-    require(pm.OpenFolder(temp), "Could not open temporary Resolve folder")
+    database = require(pm.GetCurrentDatabase(), "Resolve project library unavailable")
+    # Keep one empty transfer container instead of deleting Resolve folders.
+    temp = "__WorkflowTool_ArchiveTransfer"
+    if temp not in (pm.GetFolderListInCurrentFolder() or []):
+        require(pm.CreateFolder(temp), "Could not create temporary Resolve folder")
+    open_transfer_folder(pm, database, temp)
+    if request["ResolveName"] in (pm.GetProjectListInCurrentFolder() or []):
+        require(pm.GotoRootFolder(), "Could not open Resolve library root")
+        temp += "_" + uuid.uuid4().hex
+        require(pm.CreateFolder(temp), "Could not create temporary Resolve folder")
+        open_transfer_folder(pm, database, temp)
     project = None
     verification = None
+    imports = []
+    retained = []
     try:
         # Import using the requested name only inside our private temporary folder.
         name = request["ResolveName"]
         require(pm.ImportProject(request["Snapshot"], name), "Could not import archive working copy")
         project = require(pm.LoadProject(name), "Could not load archive working copy")
         require(project.GetName() == name, "Resolve did not retain the requested project name")
-        require(identity(project) != wanted(request), "Resolve did not create an independent project")
+        require(identity(project) and identity(project) != wanted(request), "Resolve did not create an independent project")
+        imports.append((name, identity(project)))
         media, proxy = path_map(request, "Media"), path_map(request, "Proxies")
         groups = defaultdict(list)
         expected = []
@@ -159,6 +225,9 @@ def relink(pm, request):
         check_name = "__Verified_" + uuid.uuid4().hex
         require(pm.ImportProject(request["Output"], check_name), "Could not reopen archived DRP")
         verification = require(pm.LoadProject(check_name), "Could not load verification project")
+        require(verification.GetName() == check_name and identity(verification) and
+                identity(verification) not in {wanted(request), imports[0][1]}, "Verification project is not independent")
+        imports.append((check_name, identity(verification)))
         # Resolve may reset cache/gallery working locations when importing a DRP.
         # The exported copy was configured before export; authoritative media and proxy links
         # must nevertheless survive the reopen. Generated data remains in the archive.
@@ -169,15 +238,19 @@ def relink(pm, request):
         require(set(actual_proxies) == expected_proxy, "Reopened archive proxy paths do not match copied proxies")
         require(pm.CloseProject(verification), "Could not close verification project")
         verification = None
-        return {"Success": True}
     finally:
-        if verification:
+        # Never close a different project if Resolve failed to return the expected copy.
+        if verification and any(identity(verification) == i for _, i in imports):
             pm.CloseProject(verification)
-        if project:
+        if project and any(identity(project) == i for _, i in imports):
             pm.CloseProject(project)
-        # Keep imported copies: bulk project-folder deletion can erase shared cache roots.
-        # Their effective Working Folders may have been reset on import.
-        pm.GotoRootFolder()
+        for temp_name, temp_id in reversed(imports):
+            try:
+                clean_import(pm, database, temp, temp_name, temp_id, request)
+            except Exception:
+                # A failed identity/path check must not fall back to folder deletion.
+                retained.append(temp_name)
+    return {"Success": True, "Warning": "Temporary Resolve projects retained for safety: " + ", ".join(retained) if retained else None}
 
 def run(request):
     import DaVinciResolveScript as dvr
@@ -206,8 +279,12 @@ def run(request):
     if action == "remove":
         check_current(pm, request)
         project = locate(pm, request)
-        require(identity(project) == wanted(request), "Wrong Resolve project")
+        require(identity(project) == wanted(request) and project.GetName() == request["SourceName"], "Wrong Resolve project")
+        database = require(pm.GetCurrentDatabase(), "Resolve project library unavailable")
+        folder = pm.GetCurrentFolder()
         require(pm.CloseProject(project), "Could not close original project")
+        require(pm.GetCurrentDatabase() == database and pm.GetCurrentFolder() == folder,
+                "Resolve library or folder changed before original deletion")
         require(pm.DeleteProject(request["SourceName"]), "Resolve did not remove the original project")
         return {"Success": True}
     raise RuntimeError("Unknown request")

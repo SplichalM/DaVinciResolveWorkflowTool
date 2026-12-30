@@ -39,10 +39,11 @@ public sealed class ArchiveExecutionTests
         public bool Removed;
         public Action? NativeCleanup;
         public string? ExportedName;
+        public string? CleanupWarning;
         public Dictionary<string, string>? Linked;
         public Task<ResolveSnapshot> SnapshotAsync(string name, string id, string snapshot, CancellationToken token)
         { Drp(snapshot); return Task.FromResult(new ResolveSnapshot([f.Media, f.External], [f.Proxy])); }
-        public Task RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
+        public Task<string?> RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
             string cache, string proxy, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
             bool includeProxy, Dictionary<string, string>? proxyLinks, CancellationToken token)
         {
@@ -54,7 +55,7 @@ public sealed class ArchiveExecutionTests
             if (AlterTarget) File.WriteAllText(media[f.Media], "altered");
             if (AlterSource) Fixture.Put(Path.Combine(f.Root, "Documents", "new.txt"), "new file");
             Drp(output);
-            return Task.CompletedTask;
+            return Task.FromResult(CleanupWarning);
         }
         public Task RemoveAsync(string name, string id, CancellationToken token)
         {
@@ -163,6 +164,19 @@ public sealed class ArchiveExecutionTests
             new("Moved", "Original project", false, true, false, true), null, default, false);
         Assert.IsTrue(result.SourceRemoved, result.Warning);
         Assert.IsTrue(File.Exists(Path.Combine(result.Folder, "CacheClip", id, "render.dvcc")));
+    }
+
+    [TestMethod]
+    public async Task MoveRetainsOriginalWhenTemporaryCleanupIsNotSafe()
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f) { CleanupWarning = "Cleanup could not be verified" };
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, true), null, default, false);
+        Assert.IsFalse(result.SourceRemoved);
+        Assert.IsFalse(resolve.Removed);
+        Assert.IsTrue(File.Exists(f.Media));
+        StringAssert.Contains(result.Warning!, "Cleanup could not be verified");
     }
 
     [TestMethod]

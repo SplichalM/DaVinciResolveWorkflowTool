@@ -72,7 +72,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
                 ? live.Proxies.Select(Path.GetFullPath).Distinct(Paths).ToDictionary(p => p, p => plan.Proxies[p], Paths)
                 : new Dictionary<string, string>(Paths);
             progress?.Invoke("Relinking and reopening archived Resolve project");
-            await resolve.RelinkAsync(project.Name, project.Id, options.ResolveName, snapshot, drp,
+            var cleanupWarning = await resolve.RelinkAsync(project.Name, project.Id, options.ResolveName, snapshot, drp,
                 plan.CacheFolder, plan.ProxyFolder,
                 Path.Combine(plan.Destination, "Gallery"), liveMedia, liveProxies, options.Proxy, live.ProxyLinks, token);
             ValidateDrp(drp);
@@ -101,6 +101,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             if (ArchiveFileTransfer.Hash(drp, token) != drpHash) throw new IOException("DRP checksum mismatch.");
             File.Delete(Path.Combine(plan.Destination, IncompleteMarker));
             published = true;
+            if (cleanupWarning != null)
+                return new(plan.Destination, false, "Archive verified; original retained. " + cleanupWarning);
             if (!options.Move) return new(plan.Destination, false);
 
             // Never remove anything outside the original working folder, and never remove a shared folder.
@@ -182,7 +184,25 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         {
             // Incomplete results remain hidden from the normal archive catalog. They are never presented as successful.
             // Do not recursively delete a folder that might contain user-created files.
-            try { scratch.Delete(true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            try
+            {
+                var entries = SourceState(scratch.FullName, CancellationToken.None);
+                foreach (var entry in entries.Where(x => !x.Value.Directory))
+                {
+                    var path = Path.Combine(scratch.FullName, entry.Key);
+                    ArchiveFileTransfer.Check(path);
+                    File.Delete(path);
+                }
+                foreach (var entry in entries.Where(x => x.Value.Directory).OrderByDescending(x => x.Key.Length))
+                {
+                    var path = Path.Combine(scratch.FullName, entry.Key);
+                    ArchiveFileTransfer.Check(path);
+                    Directory.Delete(path, false);
+                }
+                scratch.Delete(false);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 
