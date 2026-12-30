@@ -46,18 +46,34 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
     }
 
     public bool CanOpen => bytes.HasValue;
+    public long? MeasuredBytes => bytes;
+    public bool SizeMeasured => measured;
 
     public void SetSize(long? result)
     {
         bytes = result;
         measured = true;
         PropertyChanged?.Invoke(this, new(nameof(Size)));
+        PropertyChanged?.Invoke(this, new(nameof(MeasuredBytes)));
         PropertyChanged?.Invoke(this, new(nameof(CanOpen)));
     }
 
     public string CardFolderLabel => Shared ? "Shared" : string.Empty;
 
     public string ProjectFileFolder { get; init; } = string.Empty;
+    public string? OfflineCachePath { get; init; }
+    public string? OfflineProxyPath { get; init; }
+    public string? OfflineGalleryPath { get; init; }
+    public string[] MediaPoolPaths { get; init; } = [];
+    public bool MediaPoolComplete { get; init; }
+    public long? ExternalBytes { get; private set; }
+    public bool ExternalComplete { get; private set; }
+    public void SetExternalSize(long bytes, bool complete)
+    {
+        ExternalBytes = bytes;
+        ExternalComplete = complete;
+        PropertyChanged?.Invoke(this, new(nameof(ExternalBytes)));
+    }
     public bool HasExternalPaths => ExternalCount > 0;
     public string FolderLabel => (Roots.Length > 1 ? "Project Folder · Ambiguous" : "Project Folder")
         + (Shared ? " · Shared" : "");

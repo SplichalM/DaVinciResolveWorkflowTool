@@ -48,6 +48,58 @@ internal static class ProjectSetup
         }
     }
 
+    internal static (string? Gallery, string? Cache, string? Proxy) ReadPaths(SqliteConnection db)
+    {
+        try
+        {
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT CASE WHEN typeof(FieldsBlob)='blob' AND length(FieldsBlob)<=1048576 THEN FieldsBlob END FROM SM_Config LIMIT 2";
+            using var rows = command.ExecuteReader();
+            if (!rows.Read() || rows[0] is not byte[] blob || rows.Read() || !QtByteArrayMap.TryFind(blob, "SetupBA", out var envelope)) return default;
+            if (envelope.Length < 13 || BinaryPrimitives.ReadUInt32BigEndian(envelope) != 1) return default;
+            int length = BinaryPrimitives.ReadInt32BigEndian(envelope.AsSpan(4));
+            if (length < 5 || length != envelope.Length - 8 || envelope[8] != 0x81) return default;
+            using var decoder = new Decompressor();
+            var buffer = new byte[Limit];
+            int count = decoder.Unwrap(envelope.AsSpan(9), buffer);
+            var field = FindField(buffer.AsSpan(0, count), 36);
+            if (field.Length < 8 || BinaryPrimitives.ReadUInt32BigEndian(field) != 2 || BinaryPrimitives.ReadUInt32BigEndian(field[4..]) != field.Length - 8) return default;
+            var inner = field[8..];
+            return (ReadPath(inner, 37), ReadPath(inner, 39), ReadPath(inner, 40));
+        }
+        catch (Exception e) when (e is SqliteException or ZstdException or InvalidDataException or ArgumentException or OverflowException or DecoderFallbackException)
+        { return default; }
+    }
+
+    private static string? ReadPath(ReadOnlySpan<byte> message, uint field)
+    {
+        var bytes = FindField(message, field);
+        if (bytes.IsEmpty) return null;
+        var value = new UTF8Encoding(false, true).GetString(bytes);
+        return value.Contains('\0') ? null : value;
+    }
+
+    private static ReadOnlySpan<byte> FindField(ReadOnlySpan<byte> data, uint wanted)
+    {
+        ReadOnlySpan<byte> found = default;
+        bool seen = false;
+        while (!data.IsEmpty)
+        {
+            uint tag = checked((uint)Varint(ref data));
+            if ((tag >> 3) == 0) throw new InvalidDataException();
+            int size = (tag & 7) switch { 0 => 0, 1 => 8, 2 => checked((int)Varint(ref data)), 5 => 4, _ => throw new InvalidDataException() };
+            if ((tag & 7) == 0) { Varint(ref data); continue; }
+            if (size > data.Length) throw new InvalidDataException();
+            if ((tag >> 3) == wanted)
+            {
+                if (seen || (tag & 7) != 2) throw new InvalidDataException();
+                seen = true; found = data[..size];
+            }
+            data = data[size..];
+        }
+        return found;
+    }
+
     private static (DateTime?, int?) Parse(ReadOnlySpan<byte> data)
     {
         DateTime? created = null;
