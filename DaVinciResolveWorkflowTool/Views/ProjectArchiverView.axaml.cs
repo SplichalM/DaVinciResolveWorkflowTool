@@ -159,7 +159,7 @@ public partial class ProjectArchiverView : UserControl
             if (model.ArchiveCapacityBlocked) { await FlashCapacityGaugeAsync(); return; }
             if (!ReferenceEquals(initialSelection, model.SelectedProject) || (await model.GetArchiveConfirmationAsync())?.Signature != confirmation.Signature)
             {
-                await ShowArchiveDetailsAsync("Archive settings changed", "Review the updated settings and try again. No archive was started.", "The selected projects, destinations or options changed after confirmation.");
+                await ShowArchiveDetailsAsync("Archive settings changed", "Review the updated settings and try again. No archive was started.", "The selected projects, destinations or options changed after confirmation.", severe: false);
                 return;
             }
             await model.ArchiveProjectAsync(ConfirmLibrarySwitchAsync, ShowArchiveErrorAsync, ChooseRecoveryAsync, confirmedRequest: confirmation.Signature);
@@ -255,15 +255,19 @@ public partial class ProjectArchiverView : UserControl
     }
 
     private System.Threading.Tasks.Task ShowArchiveErrorAsync(string details) =>
-        ShowArchiveDetailsAsync("Archive verification failed",
-            "The archive could not be completed or verified. Review the details below; any incomplete copy is kept for inspection.", details);
+        ShowArchiveDetailsAsync("Archive failed", "Archive stopped. Review the details below.", details);
 
-    private async System.Threading.Tasks.Task ShowArchiveDetailsAsync(string title, string summary, string details)
+    private async System.Threading.Tasks.Task ShowArchiveDetailsAsync(string title, string summary, string details, bool severe = true)
     {
         if (TopLevel.GetTopLevel(this) is not Window parent) return;
+        await CreateArchiveDetailsDialog(title, summary, details, severe).ShowDialog(parent);
+    }
+
+    internal static Window CreateArchiveDetailsDialog(string title, string summary, string details, bool severe = true)
+    {
         var dialog = new Window
         {
-            Title = title, Width = 780, Height = 470, MinWidth = 420, MinHeight = 250,
+            Title = title, Width = 560, Height = details.Length > 350 ? 420 : 235, MinWidth = 420, MinHeight = 210,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var close = new Button { Content = "Close", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
@@ -277,13 +281,15 @@ public partial class ProjectArchiverView : UserControl
         layout.Children.Add(new TextBlock
         {
             Text = summary,
-            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            FontWeight = Avalonia.Media.FontWeight.SemiBold,
+            Foreground = Avalonia.Media.Brush.Parse(severe ? "#DF5140" : "#DEDEE0")
         });
         Grid.SetRow(text, 1); layout.Children.Add(text);
         Grid.SetRow(close, 2); layout.Children.Add(close);
         dialog.Content = layout;
         close.Click += (_, _) => dialog.Close();
-        await dialog.ShowDialog(parent);
+        return dialog;
     }
 
     private async System.Threading.Tasks.Task<bool> ConfirmLibrarySwitchAsync(

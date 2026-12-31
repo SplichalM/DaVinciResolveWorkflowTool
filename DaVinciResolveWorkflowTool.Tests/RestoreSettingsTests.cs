@@ -189,6 +189,40 @@ public class RestoreSettingsTests
     }
 
     [TestMethod]
+    public async Task IncompleteMediaInventoryUsesDialogAndNeverStartsArchive()
+    {
+        var temp = Directory.CreateTempSubdirectory("archive-error-dialog-");
+        try
+        {
+            var work = Directory.CreateDirectory(Path.Combine(temp.FullName, "Work")).FullName;
+            var archive = Directory.CreateDirectory(Path.Combine(temp.FullName, "Archive")).FullName;
+            var library = Directory.CreateDirectory(Path.Combine(temp.FullName, "Library")).FullName;
+            var root = Directory.CreateDirectory(Path.Combine(work, "Demo")).FullName;
+            var file = Path.Combine(root, "material.txt"); File.WriteAllText(file, "untouched");
+            var settings = new SettingsService(new DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+                { ProjectFolder = work, ArchiveFolder = archive, ResolveProjectFilesFolder = library };
+            var project = new ProjectArchiverDataModel("Demo", "id", [root], 0, 0, 0, null) { MediaPoolComplete = false };
+            project.SetSize(1024); project.SetExternalSize(0, true);
+            var model = new ProjectArchiverViewModel(settings) { JournalFactory = () => throw new AssertFailedException("Archive started") };
+            model.DestinationReader = _ => new DiskCapacity(1000000000, 900000000, 0, false, false);
+            model.SelectCard(project);
+            await model.DestinationTask; await model.InventoryTask;
+            var confirmation = (await model.GetArchiveConfirmationAsync())!;
+            var messages = new List<string>();
+            await model.ArchiveProjectAsync(showArchiveError: message => { messages.Add(message); return Task.CompletedTask; }, confirmedRequest: confirmation.Signature);
+            Assert.HasCount(1, messages);
+            StringAssert.Contains(messages[0], "Media Pool inventory is incomplete");
+            Assert.AreEqual("", model.ArchiveProgress);
+            Assert.IsFalse(model.ShowArchiveProgress);
+            Assert.IsFalse(model.ShowArchiveScreen);
+            Assert.HasCount(0, Directory.GetFileSystemEntries(archive));
+            Assert.AreEqual("untouched", File.ReadAllText(file));
+            model.Dispose();
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [TestMethod]
     public async Task UnavailableSettingsCannotStartArchiveAndCanBeRetried()
     {
         var temp = Directory.CreateTempSubdirectory("settings-unavailable-");

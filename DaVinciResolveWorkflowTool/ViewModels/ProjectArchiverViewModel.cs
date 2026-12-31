@@ -147,6 +147,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         catch (Exception ex) { SetArchiveExportError("Recovery record retained. " + ex.Message); }
         resultProgress = null;
         storedResult = null;
+        SetArchiveProgress("");
         StoredArchiveNotice = "";
         endInterruptedResult = false;
         startupCheck = null;
@@ -437,7 +438,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         (!ShowSharedProjectSettings || (SelectedSharedProjects.Length > 0 && SharedProjectChoices.Length > 1 &&
             SharedProjectChoices.All(c => c.Project.Roots.Length == 1)));
     public string ArchiveProgress { get; private set; } = "";
-    public bool ShowArchiveProgress => ArchiveProgress.Length != 0;
+    public bool ShowArchiveProgress => ArchiveRunning && ArchiveProgress.Length != 0;
     private void SetArchiveProgress(string message)
     {
         ArchiveProgress = message;
@@ -521,8 +522,8 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         try { folders = await ReadArchiveFoldersAsync(); }
         catch (Exception ex)
         {
+            SetArchiveProgress("");
             if (showArchiveError != null) await showArchiveError(ex.Message);
-            else SetArchiveProgress(ex.Message);
             return;
         }
         if (!ReferenceEquals(project, selected) || ShowArchiveScreen || (!resumeRequested && !CanArchive)) return;
@@ -530,7 +531,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         var chosen = ShowSharedProjectSettings ? SelectedSharedProjects : [project];
         if (chosen.Any(p => !p.MediaPoolComplete))
         {
-            SetArchiveProgress("Archive failed: Media Pool inventory is incomplete. Refresh the catalog and retry.");
+            SetArchiveProgress("");
+            if (showArchiveError != null)
+                await showArchiveError("Media Pool inventory is incomplete. Refresh the catalog and retry.");
             return;
         }
         var options = CaptureArchiveOptions(chosen);
@@ -711,7 +714,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             ArchiveStopping = false;
             archiveFinished = false;
             NotifyRunControls();
-            SetArchiveProgress(outcomeMessage ?? "Archive stopped.");
+            SetArchiveProgress(hadRun ? outcomeMessage ?? "Archive stopped." : "");
         }
         if (fromStartup && !hadRun)
         {
