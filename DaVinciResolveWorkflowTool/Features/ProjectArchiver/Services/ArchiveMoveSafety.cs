@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
@@ -148,6 +149,65 @@ internal static class ArchiveMoveSafety
         if (!ArchiveExecution.SameState(original, ArchiveExecution.SourceState(root, token, allowLinks: original.Values.Any(x => x.LinkTarget != null))))
             throw new IOException("Original working folder changed; source retained.");
     }
+    // Resolve may exit before Windows releases every source-folder lock. Retry only the
+    // actual same-directory rename for transient access/sharing errors, never deletion.
+    // Re-establish the complete verified inventory and root identity before every attempt.
+    internal static async Task IsolateSourceAsync(string root, string quarantine,
+        Dictionary<string, ArchiveExecution.SourceEntry> original, PhysicalIdentity? rootIdentity,
+        CancellationToken token, Action<string>? progress = null, Action<string>? recordRetry = null,
+        Action<string, string>? move = null, Func<CancellationToken, Task>? wait = null)
+    {
+        const int maxRetries = 30;
+        var retryLimit = TimeSpan.FromSeconds(30);
+        System.Diagnostics.Stopwatch? retryClock = null;
+        Exception? lastFailure = null;
+        IOException Locked() => new("Original folder is still locked or its access is denied after waiting for Windows. Original retained. Close applications using the folder, then Continue. " + lastFailure?.Message, lastFailure);
+        if (!Path.IsPathFullyQualified(root) || !Path.IsPathFullyQualified(quarantine) ||
+            Paths.Equals(root, quarantine) || !Paths.Equals(Path.GetDirectoryName(root), Path.GetDirectoryName(quarantine)))
+            throw new IOException("Invalid source isolation path. Original retained.");
+        if (OperatingSystem.IsWindows() && rootIdentity is not { Directory: true })
+            throw new IOException("Original folder identity unavailable. Original retained.");
+        move ??= Directory.Move;
+        wait ??= ct => Task.Delay(TimeSpan.FromSeconds(1), ct);
+        for (int attempt = 0; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            ArchiveFileTransfer.Check(root);
+            PhysicalPathSafety.Require(root, rootIdentity);
+            RequireState(root, original, token);
+            PhysicalPathSafety.Require(root, rootIdentity);
+            // File.Exists and Directory.Exists suppress access errors. Require proven absence,
+            // not an inaccessible destination or an ambiguous previous rename.
+            try
+            {
+                _ = File.GetAttributes(quarantine);
+                throw new IOException("Isolation destination already exists. Original retained.");
+            }
+            catch (FileNotFoundException) { }
+            token.ThrowIfCancellationRequested();
+            if (retryClock != null && retryClock.Elapsed >= retryLimit) throw Locked();
+            try { move(root, quarantine); }
+            catch (Exception ex) when (IsRetryableIsolationFailure(ex))
+            {
+                lastFailure = ex;
+                retryClock ??= System.Diagnostics.Stopwatch.StartNew();
+                if (attempt == maxRetries || retryClock.Elapsed >= retryLimit) throw Locked();
+                var detail = $"Waiting for Windows to release the original folder ({attempt + 1}/{maxRetries}): {ex.Message}";
+                progress?.Invoke(detail);
+                recordRetry?.Invoke(detail);
+                await wait(token);
+                continue;
+            }
+            // Never retry after a successful rename or a failed post-rename safety check.
+            PhysicalPathSafety.Require(quarantine, rootIdentity);
+            return;
+        }
+    }
+
+    private static bool IsRetryableIsolationFailure(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException &&
+        (uint)ex.HResult is 0x80070005 or 0x80070020 or 0x80070021;
+
     internal static Dictionary<string, ArchiveExecution.SourceEntry> PublishedState(string root, Dictionary<string, string> expectedHashes,
         IEnumerable<string> expectedDirectories, CancellationToken token)
     {

@@ -338,7 +338,8 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<strin
             run?.Start("Quarantine");
             journal.Record("before-quarantine");
             PhysicalPathSafety.Require(root, originalRootIdentity);
-            Directory.Move(root, renamed);
+            await ArchiveMoveSafety.IsolateSourceAsync(root, renamed, original!, originalRootIdentity, token, progress,
+                detail => run?.RecordQuarantineRetry(detail));
             quarantine = renamed;
             PhysicalPathSafety.Require(quarantine, originalRootIdentity);
             journal.Record("quarantined");

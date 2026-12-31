@@ -293,7 +293,8 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
                 run?.Start("Quarantine");
                 journal.Record("before-quarantine");
                 PhysicalPathSafety.Require(root, originalRootIdentity);
-                Directory.Move(root, renamed); // Never fall back to deletion in the active source folder.
+                await ArchiveMoveSafety.IsolateSourceAsync(root, renamed, originalState!, originalRootIdentity, token, progress,
+                    detail => run?.RecordQuarantineRetry(detail)); // Never fall back to deletion in the active source folder.
                 quarantine = renamed;
                 PhysicalPathSafety.Require(quarantine, originalRootIdentity);
                 journal.Record("quarantined");
