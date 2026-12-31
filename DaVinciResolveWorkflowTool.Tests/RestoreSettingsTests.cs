@@ -38,14 +38,14 @@ public class RestoreSettingsTests
             StringAssert.Contains(copy.Summary, library);
             StringAssert.Contains(copy.Summary, "Proxy Media: Included");
             StringAssert.Contains(copy.Summary, "Render Cache: Not included");
-            StringAssert.Contains(copy.Warning, "Original projects and files: Retained");
+            StringAssert.Contains(copy.Warning, "Copy keeps all original projects and files.");
             await model.ArchiveProjectAsync();
             Assert.IsFalse(model.ShowArchiveScreen);
             model.ToggleArchiveMode();
             var move = model.GetArchiveConfirmation()!;
             Assert.IsTrue(move.Move);
             Assert.AreNotEqual(copy.Signature, move.Signature);
-            StringAssert.Contains(move.Warning, "Removed only after verification");
+            StringAssert.Contains(move.Warning, "only after verification");
             await model.ArchiveProjectAsync(confirmedRequest: copy.Signature);
             Assert.IsFalse(model.ShowArchiveScreen);
             model.IncludeCache = true;

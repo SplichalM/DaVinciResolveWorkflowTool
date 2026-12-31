@@ -164,7 +164,7 @@ public partial class ProjectArchiverView : UserControl
     {
         var dialog = new Window
         {
-            Title = "Confirm Archive", Width = 690, Height = 590, MinWidth = 480, MinHeight = 420,
+            Title = "Confirm Archive", Width = 760, Height = 645, MinWidth = 480, MinHeight = 420,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var cancel = new Button { Content = "Cancel", IsCancel = true };
@@ -180,10 +180,14 @@ public partial class ProjectArchiverView : UserControl
             else divider.Background = Avalonia.Media.Brush.Parse("#333438");
             return divider;
         }
-        foreach (var section in confirmation.Sections)
+        string[] titles = ["Project Selection", "Folders", "Archive Options"];
+        for (int i = 0; i < confirmation.Sections.Length; i++)
         {
+            var section = confirmation.Sections[i];
             if (content.Children.Count > 0) content.Children.Add(Divider());
             var rows = new StackPanel { Spacing = 5 };
+            rows.Children.Add(new TextBlock { Text = titles[i], FontWeight = Avalonia.Media.FontWeight.SemiBold,
+                Foreground = Avalonia.Media.Brush.Parse("#DF5140"), Margin = new Thickness(0, 0, 0, 3) });
             foreach (var (label, value) in section)
             {
                 var row = new Grid { ColumnDefinitions = new ColumnDefinitions("135,*"), ColumnSpacing = 10 };
@@ -196,7 +200,8 @@ public partial class ProjectArchiverView : UserControl
         content.Children.Add(Divider());
         var warning = new TextBlock { Text = confirmation.Warning, TextWrapping = Avalonia.Media.TextWrapping.Wrap,
             Foreground = confirmation.Move ? Avalonia.Media.Brush.Parse("#DF5140") : Avalonia.Media.Brush.Parse("#DEDEE0") };
-        Grid.SetRow(warning, 2); layout.Children.Add(warning);
+        var warningPanel = new Border { Classes = { "panel" }, Padding = new Thickness(12, 9), Child = warning };
+        Grid.SetRow(warningPanel, 2); layout.Children.Add(warningPanel);
         var scroll = new ScrollViewer { Content = content, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
         Grid.SetRow(scroll, 1); layout.Children.Add(scroll);

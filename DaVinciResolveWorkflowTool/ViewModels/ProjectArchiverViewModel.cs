@@ -279,9 +279,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
              ("Proxy Media", YesNo(options.Proxy)), ("Render Cache", YesNo(options.Cache)), ("Optimized Media", YesNo(options.Optimized)),
              ("External media", "Included where supported"), ("Filename collisions", "Original names retained; paths recorded")]];
         var retained = options.Move ? chosen.SelectMany(ArchiveFileTransfer.RetainedWorkingMedia).Distinct().ToArray() : [];
-        var warning = !options.Move ? "Original projects and files: Retained" :
-            "Original projects: Removed only after verification\n" +
-            (ShowSharedRetentionWarning ? "Shared project folder: Retained" : "Project folder: Eligible for removal after verification") +
+        var warning = !options.Move ? "Copy keeps all original projects and files." :
+            "Move removes original projects only after verification.\n" +
+            (ShowSharedRetentionWarning ? "Shared project folder: Retained" : "Project folder: Removed only if safely verified") +
             "\nExternal sources: Retained" +
             (retained.Length == 0 ? "" : " (" + string.Join(", ", retained) + ")");
         return new(ArchiveRequestSignature(settings.ProjectFolder, settings.ArchiveFolder, settings.ResolveProjectFilesFolder, options, chosen, group),
