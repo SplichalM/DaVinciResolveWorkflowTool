@@ -675,10 +675,138 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
-    [DataRow(false, false)]
-    [DataRow(true, false)]
-    [DataRow(false, true)]
-    public async Task MoveCleanupRecoveryDoesNotReopenRemovedProject(bool legacy, bool partialQuarantine)
+    [DataRow(5)]
+    [DataRow(32)]
+    [DataRow(33)]
+    public async Task IsolationRetriesTransientWindowsRenameErrors(int code)
+    {
+        using var f = new Fixture();
+        var target = Path.Combine(f.Work, ".archive-moved-" + Guid.NewGuid().ToString("N"));
+        var state = ArchiveExecution.SourceState(f.Root, default);
+        var identity = PhysicalPathSafety.Identity(f.Root);
+        int attempts = 0, waits = 0;
+        var updates = new List<string>();
+        var events = new List<string>();
+        await ArchiveMoveSafety.IsolateSourceAsync(f.Root, target, state, identity, default,
+            updates.Add, events.Add, move: (source, destination) =>
+            {
+                if (++attempts <= 2)
+                {
+                    if (code == 5) throw new UnauthorizedAccessException("Source is still locked.");
+                    throw new IOException("Source is still locked.", unchecked((int)(0x80070000u | (uint)code)));
+                }
+                Directory.Move(source, destination);
+            },
+            wait: _ => { waits++; return Task.CompletedTask; });
+        Assert.AreEqual(3, attempts);
+        Assert.AreEqual(2, waits);
+        Assert.HasCount(2, updates);
+        CollectionAssert.AreEqual(updates, events);
+        Assert.IsFalse(Directory.Exists(f.Root));
+        Assert.AreEqual("main", File.ReadAllText(Path.Combine(target, "Materials", "main.mov")));
+        PhysicalPathSafety.Require(target, identity);
+    }
+
+    [TestMethod]
+    [DataRow("changed")]
+    [DataRow("occupied")]
+    [DataRow("ambiguous")]
+    [DataRow("replaced")]
+    public async Task IsolationDoesNotRetryAfterSourceOrDestinationChanges(string scenario)
+    {
+        if (scenario == "replaced" && !OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var target = Path.Combine(f.Work, ".archive-moved-" + Guid.NewGuid().ToString("N"));
+        var state = ArchiveExecution.SourceState(f.Root, default);
+        var identity = PhysicalPathSafety.Identity(f.Root);
+        int attempts = 0;
+        try
+        {
+            await ArchiveMoveSafety.IsolateSourceAsync(f.Root, target, state, identity, default,
+                move: (source, destination) =>
+                {
+                    attempts++;
+                    if (scenario == "ambiguous") Directory.Move(source, destination);
+                    throw new UnauthorizedAccessException("Source is still locked.");
+                },
+                wait: _ =>
+                {
+                    if (scenario == "changed") Fixture.Put(Path.Combine(f.Root, "Documents", "added.txt"), "new");
+                    if (scenario == "occupied") Fixture.Put(Path.Combine(target, "unrelated.txt"), "keep");
+                    if (scenario == "replaced")
+                    {
+                        Directory.Move(f.Root, Path.Combine(f.Work, "original"));
+                        Directory.CreateDirectory(f.Root);
+                    }
+                    return Task.CompletedTask;
+                });
+            Assert.Fail("Isolation should have stopped without another rename.");
+        }
+        catch (IOException) { }
+        Assert.AreEqual(1, attempts);
+        if (scenario == "occupied")
+            Assert.AreEqual("keep", File.ReadAllText(Path.Combine(target, "unrelated.txt")));
+        if (scenario == "changed")
+            Assert.AreEqual("new", File.ReadAllText(Path.Combine(f.Root, "Documents", "added.txt")));
+        if (scenario == "ambiguous")
+            Assert.AreEqual("main", File.ReadAllText(Path.Combine(target, "Materials", "main.mov")));
+        else if (scenario == "replaced")
+            Assert.AreEqual("main", File.ReadAllText(Path.Combine(f.Work, "original", "Materials", "main.mov")));
+        else
+            Assert.AreEqual("main", File.ReadAllText(f.Media));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task IsolationStopsAfterBoundOrNonTransientError(bool transient)
+    {
+        using var f = new Fixture();
+        var target = Path.Combine(f.Work, ".archive-moved-" + Guid.NewGuid().ToString("N"));
+        var state = ArchiveExecution.SourceState(f.Root, default);
+        int attempts = 0, waits = 0;
+        await Assert.ThrowsExactlyAsync<IOException>(() =>
+            ArchiveMoveSafety.IsolateSourceAsync(f.Root, target, state, PhysicalPathSafety.Identity(f.Root), default,
+                move: (_, _) =>
+                {
+                    attempts++;
+                    if (transient) throw new UnauthorizedAccessException("Persistent access denial.");
+                    throw new IOException("Non-transient error.");
+                },
+                wait: _ => { waits++; return Task.CompletedTask; }));
+        Assert.AreEqual(transient ? 31 : 1, attempts);
+        Assert.AreEqual(transient ? 30 : 0, waits);
+        Assert.AreEqual("main", File.ReadAllText(f.Media));
+        Assert.IsFalse(Directory.Exists(target));
+    }
+
+    [TestMethod]
+    public async Task IsolationCancellationStopsWaitingAndRetainsSource()
+    {
+        using var f = new Fixture();
+        using var cancellation = new CancellationTokenSource();
+        var target = Path.Combine(f.Work, ".archive-moved-" + Guid.NewGuid().ToString("N"));
+        var state = ArchiveExecution.SourceState(f.Root, default);
+        int attempts = 0;
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
+            ArchiveMoveSafety.IsolateSourceAsync(f.Root, target, state, PhysicalPathSafety.Identity(f.Root), cancellation.Token,
+                move: (_, _) => { attempts++; throw new UnauthorizedAccessException(); },
+                wait: token => { cancellation.Cancel(); token.ThrowIfCancellationRequested(); return Task.CompletedTask; }));
+        Assert.AreEqual(1, attempts);
+        Assert.AreEqual("main", File.ReadAllText(f.Media));
+        Assert.IsFalse(Directory.Exists(target));
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string path, uint access, uint share,
+        IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [TestMethod]
+    [DataRow(false, false, false)]
+    [DataRow(true, false, false)]
+    [DataRow(false, true, false)]
+    [DataRow(false, false, true)]
+    public async Task MoveCleanupRecoveryDoesNotReopenRemovedProject(bool legacy, bool partialQuarantine, bool unlockAfterClose)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var f = new Fixture();
@@ -730,10 +858,34 @@ public sealed class ArchiveExecutionTests
         Assert.IsTrue(prior.FinalCleanup, prior.Details);
         Assert.IsFalse(prior.Unsafe);
         resumed.OpenInterruptedResult(prior.Id);
-        int closeCalls = 0;
-        await resumed.ResumeFinalCleanupAsync(prior, default, closeResolve: _ => { closeCalls++; return Task.CompletedTask; },
-            verifyLibrary: (_, _, _, _, _) => { });
+        int closeCalls = 0, lockWaits = 0;
+        Microsoft.Win32.SafeHandles.SafeFileHandle? lingeringLock = null;
+        FileStream? lingeringFile = null;
+        try
+        {
+            await resumed.ResumeFinalCleanupAsync(prior, default, progress: message =>
+            {
+                if (!message.StartsWith("Waiting for Windows to release the original folder", StringComparison.Ordinal)) return;
+                lockWaits++;
+                lingeringFile?.Dispose();
+                lingeringLock?.Dispose(); // Release the actual non-delete-sharing handles after the first rename fails.
+            }, closeResolve: _ =>
+            {
+                closeCalls++;
+                if (unlockAfterClose)
+                {
+                    // An attributes-only handle does not participate in sharing checks. Open
+                    // the directory for actual generic read and a media file without delete sharing.
+                    lingeringLock = CreateFileW(f.Root, 0x80000000, 3, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+                    Assert.IsFalse(lingeringLock.IsInvalid, "Could not hold the Windows source-directory handle.");
+                    lingeringFile = File.Open(f.Media, FileMode.Open, FileAccess.Read, FileShare.Read);
+                }
+                return Task.CompletedTask;
+            }, verifyLibrary: (_, _, _, _, _) => { });
+        }
+        finally { lingeringFile?.Dispose(); lingeringLock?.Dispose(); }
         Assert.AreEqual(1, closeCalls);
+        Assert.AreEqual(unlockAfterClose ? 1 : 0, lockWaits);
         Assert.IsFalse(Directory.Exists(f.Root));
         if (prior.Quarantine != null) Assert.IsFalse(Directory.Exists(prior.Quarantine));
         Assert.IsTrue(File.Exists(Path.Combine(final, "Materials", "main.mov")));

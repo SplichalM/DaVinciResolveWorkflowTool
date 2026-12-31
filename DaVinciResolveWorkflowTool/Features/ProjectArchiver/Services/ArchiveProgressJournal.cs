@@ -247,6 +247,9 @@ internal sealed class ArchiveProgressJournal : IDisposable
         Execute("INSERT INTO events(runId,timeUtc,step,state,detail) VALUES($id,$time,$step,$state,$detail)",
             ("$id", Run), ("$time", Now), ("$step", step), ("$state", state), ("$detail", detail));
 
+    internal void RecordQuarantineRetry(string detail)
+    { Event("Quarantine", "WaitingForUnlock", detail); Flush(); }
+
     internal bool CanResumeCurrent()
     {
         var prior = Recover(prepare: false);
@@ -1242,7 +1245,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             Start("Quarantine");
             journal.Record("before-quarantine");
             token.ThrowIfCancellationRequested();
-            Directory.Move(root, renamed);
+            await ArchiveMoveSafety.IsolateSourceAsync(root, renamed, originalState, rootId, token, progress, RecordQuarantineRetry);
             PhysicalPathSafety.Require(renamed, rootId);
             journal.Record("quarantined"); Done("Quarantine");
         }
