@@ -352,6 +352,51 @@ class CleanupSafetyTests(unittest.TestCase):
             self.remove_shared()
         self.assertEqual(self.pm.deleted, [])
 
+    def test_saved_isolation_accepts_optimized_only_with_exact_reopened_api_proof(self):
+        root = pathlib.Path(self.scratch.name)
+        cache, gallery, optimized = (str(root / name) for name in ("cache", "gallery", "optimized"))
+        paths = {"perfCacheClipsLocation": module.norm(cache), "colorGalleryStillsLocation": module.norm(gallery),
+                 "optimizedMediaLocation": module.norm(optimized)}
+        self.pm.project.settings["optimizedMediaLocation"] = optimized
+        with patch.object(module, "saved_working_paths", return_value={"Cache": cache, "Gallery": gallery, "Proxy": None}):
+            with self.assertRaisesRegex(RuntimeError, "optimized folder"):
+                module.verify_saved_isolation(self.request, TRANSFER, "temporary", TEMP_ID, paths)
+            proof = module.optimized_isolation_proof(self.pm.project, paths)
+            module.verify_saved_isolation(self.request, TRANSFER, "temporary", TEMP_ID, paths, optimized_proof=proof)
+            self.pm.project.settings["optimizedMediaLocation"] = str(root / "different")
+            with self.assertRaisesRegex(RuntimeError, "optimized working folder"):
+                module.optimized_isolation_proof(self.pm.project, paths)
+
+    def test_guarded_rollback_restores_durable_absolute_cache_not_relative_getter(self):
+        root = pathlib.Path(self.scratch.name)
+        cache, gallery = str(root / "original-cache"), str(root / "original-gallery")
+        self.pm.project.ident = SOURCE_ID
+        self.pm.project.settings = {"perfCacheClipsLocation": "CacheClip", "colorGalleryStillsLocation": "Gallery"}
+        self.pm.project.proxy = "shared-proxy.mov"
+        self.pm.project.has_clip = True
+        self.pm.folder = "transfer"
+        guarded = object.__new__(module.GuardedManager)
+        guarded.raw, guarded.database, guarded.library = self.pm, self.pm.database, str(root)
+        guarded.guard = lambda: None
+        self.pm.DeleteProject = lambda name: False
+        original_saved = {"Cache": cache, "Gallery": gallery, "Proxy": None}
+        def saved(*args, **kwargs):
+            if kwargs.get("expected_digest"): return original_saved
+            return {"Cache": self.pm.project.settings["perfCacheClipsLocation"], "Gallery": self.pm.project.settings["colorGalleryStillsLocation"], "Proxy": None}
+        request = {"Id": SOURCE_ID, "SourceName": "temporary", "Scratch": self.scratch.name,
+                   "SourceFolder": str(root), "LibraryPath": str(root), "ExpectedDatabaseHash": "a" * 64,
+                   "ExpectedWorkingPaths": {"Cache": "CacheClip"}}
+        with patch.object(module, "locate", side_effect=lambda pm, req: pm.LoadProject(req["SourceName"])), \
+             patch.object(module, "verify_source_database"), patch.object(module, "read_working_paths", return_value={"Cache": "CacheClip"}), \
+             patch.object(module, "saved_working_paths", side_effect=saved):
+            with self.assertRaisesRegex(RuntimeError, "restored and verified"):
+                module.remove_isolated(guarded, request)
+        self.assertEqual(self.pm.project.settings["perfCacheClipsLocation"], cache)
+        self.assertEqual(self.pm.project.settings["colorGalleryStillsLocation"], gallery)
+        self.assertEqual(self.pm.project.proxy, "shared-proxy.mov")
+        self.assertEqual(self.recovery()["OriginalSavedWorkingFolders"], original_saved)
+        self.assertEqual(self.recovery()["State"], "Restored")
+
     def test_isolated_move_redirects_all_aliases_and_preserves_outside_files(self):
         outer = pathlib.Path(self.scratch.name) / "external"
         outer.mkdir()
@@ -610,6 +655,14 @@ class ClipBindingTests(unittest.TestCase):
         first = self.binding("one", "proxy.mov")
         second = self.binding("two", "proxy.mov")
         self.assertEqual(len(module.match_clip_bindings([first, second], self.rows(dict(first, Id="new1"), dict(second, Id="new2")), True)), 2)
+
+class ColorDependencyTests(unittest.TestCase):
+    def test_native_resolve_effects_are_not_external_dependencies(self):
+        for name in ("Color Space Transform", "Film Look Creator", "Light Rays", "Film Grain", "Glow"):
+            self.assertIsNone(module.color_plugin_warning("OFX: " + name, "Timeline/clip"))
+    def test_unknown_or_file_backed_effect_remains_a_dependency(self):
+        for name in ("OFX: Third Party", "OFX: DCTL", "OFX: OCIO File Transform", "OFX: Light Rays Pro", "Custom Fuse"):
+            self.assertIn("requires target installation", module.color_plugin_warning(name, "Timeline/clip"))
 
 class WorkingPathTests(unittest.TestCase):
     def setUp(self):

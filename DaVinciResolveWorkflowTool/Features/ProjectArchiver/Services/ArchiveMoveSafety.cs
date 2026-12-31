@@ -16,17 +16,17 @@ internal sealed class MoveReadLease : IDisposable
 {
     private readonly Dictionary<string, (FileStream Stream, string Hash, long Length, DateTime Write, PhysicalIdentity? Identity)> files = new(ArchiveFileTransfer.Paths);
     private MoveReadLease() { }
-    private static string Digest(Stream stream, CancellationToken token)
+    private static string Digest(Stream stream, CancellationToken token, Action<int>? bytesRead = null)
     {
         stream.Position = 0;
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = new byte[1024 * 1024];
         int count;
-        while ((count = stream.Read(buffer)) != 0) { token.ThrowIfCancellationRequested(); sha.AppendData(buffer, 0, count); }
+        while ((count = stream.Read(buffer)) != 0) { token.ThrowIfCancellationRequested(); sha.AppendData(buffer, 0, count); bytesRead?.Invoke(count); }
         return Convert.ToHexString(sha.GetHashAndReset());
     }
     internal static MoveReadLease Acquire(IEnumerable<KeyValuePair<string, string>> expected, CancellationToken token,
-        IReadOnlyDictionary<string, long>? expectedLengths = null, IReadOnlyDictionary<string, PhysicalIdentity?>? expectedIdentities = null, Action<ArchiveChecksumReceipt>? receipt = null)
+        IReadOnlyDictionary<string, long>? expectedLengths = null, IReadOnlyDictionary<string, PhysicalIdentity?>? expectedIdentities = null, Action<ArchiveChecksumReceipt>? receipt = null, Action<int>? bytesRead = null)
     {
         var result = new MoveReadLease();
         var issues = new List<string>();
@@ -51,7 +51,7 @@ internal sealed class MoveReadLease : IDisposable
                             throw new IOException("Physical file changed while opening: " + file.Key);
                         var before = File.GetLastWriteTimeUtc(file.Key);
                         var length = stream.Length;
-                        var actual = Digest(stream, token);
+                        var actual = Digest(stream, token, bytesRead);
                         actualLength = length; actualHash = actual;
                         if (actual != file.Value || stream.Length != length ||
                             File.GetLastWriteTimeUtc(file.Key) != before ||
@@ -113,6 +113,18 @@ internal sealed class MoveReadLease : IDisposable
 internal static class ArchiveMoveSafety
 {
     private static readonly StringComparer Paths = ArchiveFileTransfer.Paths;
+    internal static Action<int>? HashProgress(Action<string>? progress, string phase, long total)
+    {
+        if (progress == null) return null;
+        long done = 0;
+        int last = -1;
+        return count =>
+        {
+            done += count;
+            int percent = total == 0 ? 100 : (int)Math.Min(100, 100d * done / total);
+            if (percent != last) { last = percent; progress($"{phase} - {percent}%"); }
+        };
+    }
     internal static Dictionary<string, string> HashExcluded(ArchivePlan plan, Dictionary<string, ArchiveExecution.SourceEntry> initial, CancellationToken token)
     {
         var copied = plan.Files.Select(f => f.Source).ToHashSet(Paths);
@@ -157,7 +169,7 @@ internal static class ArchiveMoveSafety
     // Both Copy and Move pass through this publication gate. Keep the read lease until the caller finishes.
     internal static MoveReadLease Publish(string root, Dictionary<string, string> hashes,
         Dictionary<string, long> lengths, IEnumerable<string> directories, CancellationToken token,
-        out Dictionary<string, ArchiveExecution.SourceEntry> finalState, Action<ArchiveChecksumReceipt>? receipt = null)
+        out Dictionary<string, ArchiveExecution.SourceEntry> finalState, Action<ArchiveChecksumReceipt>? receipt = null, Action<string>? progress = null)
     {
         var expectedDirectories = directories.ToArray();
         // Compare file sets and hashes even when an inventory mismatch already exists, so one dialog
@@ -168,7 +180,7 @@ internal static class ArchiveMoveSafety
         MoveReadLease? lease = null;
         try
         {
-            try { lease = MoveReadLease.Acquire(hashes, token, lengths, receipt: receipt); }
+            try { lease = MoveReadLease.Acquire(hashes, token, lengths, receipt: receipt, bytesRead: HashProgress(progress, "Checking final archive manifest", lengths.Values.Sum())); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { errors.Add(ex.Message); }
             if (errors.Count != 0) throw new IOException(string.Join("\n\n", errors));
             if (lease == null) throw new IOException("Archive verification lease unavailable.");

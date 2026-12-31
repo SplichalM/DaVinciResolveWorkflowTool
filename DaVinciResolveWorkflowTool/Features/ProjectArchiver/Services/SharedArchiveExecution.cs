@@ -116,6 +116,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<strin
                 Directory.CreateDirectory(staging);
                 using (new FileStream(Path.Combine(staging, ArchiveExecution.IncompleteMarker), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
             }
+            if (resumed != null) run?.PreparePublishedResumeMarker(staging);
             run?.Paths(stagingIdentity: PhysicalPathSafety.Identity(staging));
             run?.Done("Staging");
             token.ThrowIfCancellationRequested();
@@ -242,7 +243,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<strin
             PhysicalPathSafety.Require(plan.Destination, stagingIdentity);
             PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
             using var archiveLease = ArchiveMoveSafety.Publish(plan.Destination, archiveHashes, archiveLengths,
-                manifest.Directories, token, out var finalState, receipt => run?.RecordChecksum("Publish", receipt));
+                manifest.Directories, token, out var finalState, receipt => run?.RecordChecksum("Publish", receipt), progress);
             publishedFolder = plan.Destination;
             run?.Done("Publish");
             if (manifest.DependencyWarnings.Length != 0)
@@ -258,7 +259,9 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<strin
             var sourceIdentities = plan.Files.ToDictionary(f => f.Source, f => f.Identity, Paths);
             foreach (var e in original!.Where(x => !x.Value.Directory && x.Value.LinkTarget == null))
                 sourceIdentities[Path.Combine(root, e.Key)] = e.Value.Identity;
-            using var sourceLease = MoveReadLease.Acquire(sourceHashes, token, expectedIdentities: sourceIdentities, receipt: receipt => run?.RecordChecksum("MovePreflight", receipt));
+            using var sourceLease = MoveReadLease.Acquire(sourceHashes, token, expectedIdentities: sourceIdentities,
+                receipt: receipt => run?.RecordChecksum("MovePreflight", receipt),
+                bytesRead: ArchiveMoveSafety.HashProgress(progress, "Rechecking original files before Move", sourceHashes.Keys.Sum(p => new FileInfo(p).Length)));
             void VerifyArchive(CancellationToken ct)
             {
                 try

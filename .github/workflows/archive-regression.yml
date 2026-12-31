@@ -1,0 +1,30 @@
+name: Archive regression tests
+
+on:
+  push:
+    branches:
+      - 'feature/**'
+      - develop
+      - main
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-tests:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Run .NET regression tests
+        run: dotnet test DaVinciResolveWorkflowTool.sln --configuration Release --nologo --logger 'console;verbosity=normal'
+      - name: Run offline Resolve bridge tests
+        run: python -B DaVinciResolveWorkflowTool.Tests/test_resolve_archive_safety.py

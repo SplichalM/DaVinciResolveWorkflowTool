@@ -93,6 +93,8 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public bool ArchiveExporting { get; private set; }
     public string ArchiveExportError { get; private set; } = "";
     public bool HasArchiveExportError => ArchiveExportError.Length > 0;
+    public string ArchiveResultSummary => resultOutcome ?? "";
+    public bool HasArchiveResultSummary => ArchiveResultVisible && !string.IsNullOrWhiteSpace(resultOutcome);
     public bool CanExportArchiveResult => ArchiveResultVisible && !ArchiveExporting && (resultJournal != null || storedResult?.Bytes != null) && resultProgress != null;
     public bool CanCloseArchiveResult => ArchiveResultVisible && !ArchiveRunning && !ArchiveExporting;
     public bool ShowResumeArchive => ArchiveResultVisible && !resultSuccess && !endInterruptedResult && storedResult == null;
@@ -431,7 +433,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     }
 
     private void NotifyRunControls() => NotifyValues(nameof(ArchiveRunName), nameof(ArchiveProjectFolderLabel), nameof(ArchiveDestinationFolderLabel), nameof(ArchiveStopping), nameof(CanCancelArchive), nameof(ArchiveCancelLabel),
-        nameof(ArchiveResultVisible), nameof(ShowArchiveScreen), nameof(ShowArchiveActivity), nameof(ArchiveCompletedPercent), nameof(ArchiveCompletedLabel), nameof(ArchiveIncompleteLabel),
+        nameof(ArchiveResultVisible), nameof(ArchiveResultSummary), nameof(HasArchiveResultSummary), nameof(ShowArchiveScreen), nameof(ShowArchiveActivity), nameof(ArchiveCompletedPercent), nameof(ArchiveCompletedLabel), nameof(ArchiveIncompleteLabel),
         nameof(ArchiveExporting), nameof(CanExportArchiveResult), nameof(CanContinueAfterArchive),
         nameof(CanCloseArchiveResult), nameof(ShowResumeArchive), nameof(ArchiveResumeHint), nameof(StoredArchiveNotice), nameof(HasStoredArchiveNotice));
     public bool CanArchive => startupDatabaseError == null && ShowArchiveSettings && !ArchiveCapacityBlocked && !ShowArchiveScreen && settings != null && selected?.Roots.Length == 1 &&
@@ -646,6 +648,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             {
                 if (!run.PersistArchiveResult(finalProgress, outcomeMessage, verifiedResult, allowStaging: false, expectedFolder: result.Folder))
                     throw new System.IO.IOException("Archive result folder is unavailable.");
+                resultCanResume = !verifiedResult && run.CanResumeCurrent();
             }
             catch (Exception ex)
             {
