@@ -20,24 +20,31 @@ public partial class ProjectArchiverView : UserControl
     {
         InitializeComponent();
         LayoutUpdated += PreserveSharedSettingsPosition;
-        LayoutUpdated += CheckCapacityWarning;
         Unloaded += (_, _) => scrollAnchorProject = null;
     }
 
-    private string? warnedCapacityProject;
-    private bool showingCapacityWarning;
-    private async void CheckCapacityWarning(object? sender, EventArgs e)
+    private bool flashingCapacity;
+    private async void BlockedArchivePressed(object? sender, PointerPressedEventArgs e)
     {
-        if (DataContext is not ViewModels.ProjectArchiverViewModel model || !model.ArchiveCapacityBlocked || model.ShowArchiveScreen)
-        { if (!showingCapacityWarning) warnedCapacityProject = null; return; }
-        if (!IsEffectivelyVisible || TopLevel.GetTopLevel(this) is not Window || showingCapacityWarning) return;
-        string key = model.SelectedProject?.Id + "|" + model.ArchiveUsage.Heading;
-        if (warnedCapacityProject == key) return;
-        warnedCapacityProject = key;
-        showingCapacityWarning = true;
-        await System.Threading.Tasks.Task.Yield();
-        try { await ShowArchiveDetailsAsync("Insufficient disk space", "Free up space before starting the archive.", model.ArchiveCapacityWarning); }
-        finally { showingCapacityWarning = false; }
+        if (DataContext is not ViewModels.ProjectArchiverViewModel model || !model.ArchiveCapacityBlocked ||
+            !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+        await FlashCapacityGaugeAsync();
+    }
+
+    internal async System.Threading.Tasks.Task FlashCapacityGaugeAsync()
+    {
+        // The actual Archive Project button remains disabled. The transparent overlay
+        // only provides brief feedback; it cannot start an archive or change selection.
+        if (flashingCapacity || this.FindControl<Viewbox>("ArchiveCapacityGauge") is not { } gauge) return;
+        flashingCapacity = true;
+        try
+        {
+            gauge.Opacity = 0.28;
+            await System.Threading.Tasks.Task.Delay(220);
+            gauge.Opacity = 1;
+        }
+        finally { gauge.Opacity = 1; flashingCapacity = false; }
     }
 
     private async void RecheckSpaceClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
@@ -134,7 +141,9 @@ public partial class ProjectArchiverView : UserControl
         if (DataContext is not ViewModels.ProjectArchiverViewModel model || !model.CanArchive) return;
         var initialSelection = model.SelectedProject;
         await model.RecheckArchiveCapacityAsync();
-        if (!ReferenceEquals(initialSelection, model.SelectedProject) || !model.CanArchive) return;
+        if (!ReferenceEquals(initialSelection, model.SelectedProject)) return;
+        if (model.ArchiveCapacityBlocked) { await FlashCapacityGaugeAsync(); return; }
+        if (!model.CanArchive) return;
         if (model.MoveArchive)
         {
             if (TopLevel.GetTopLevel(this) is not Window parent) return;

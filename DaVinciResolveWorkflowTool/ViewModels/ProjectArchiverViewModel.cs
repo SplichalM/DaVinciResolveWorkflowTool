@@ -243,11 +243,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         Func<ArchiveRecovery, bool, Task<ArchiveRecoveryChoice>>? chooseRecovery = null, bool resumeRequested = false)
     {
         if (selected == null || settings == null) return;
-        if (!resumeRequested && ArchiveCapacityBlocked)
-        {
-            if (showArchiveError != null) await showArchiveError(ArchiveCapacityWarning);
-            return;
-        }
+        if (!resumeRequested && ArchiveCapacityBlocked) return;
         if (!resumeRequested && !CanArchive) return;
         if (resumeRequested && (!ShowArchiveSettings || ShowArchiveScreen || selected.Roots.Length != 1)) return;
         var project = selected;
