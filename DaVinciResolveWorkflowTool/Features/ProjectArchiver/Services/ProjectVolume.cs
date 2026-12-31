@@ -32,7 +32,7 @@ public sealed record ProjectVolume(DiskCapacity Capacity, string[] NestedMounts)
             if (drive == null || !drive.IsReady) throw new IOException();
             var nested = drives.Where(d => d != drive && Contains(folder, d.Name))
                 .Select(d => d.Name).ToArray();
-            return new(new DiskCapacity(drive.TotalSize, drive.TotalFreeSpace, 0, true, false)
+            return new(new DiskCapacity(drive.TotalSize, drive.AvailableFreeSpace, 0, true, false)
             {
                 VolumeName = OperatingSystem.IsWindows() ? drive.Name.TrimEnd(Path.DirectorySeparatorChar) : drive.Name
             }, nested);

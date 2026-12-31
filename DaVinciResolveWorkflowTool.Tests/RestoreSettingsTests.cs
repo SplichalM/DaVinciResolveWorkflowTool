@@ -11,6 +11,39 @@ namespace DaVinciResolveWorkflowTool.Tests;
 public class RestoreSettingsTests
 {
     [TestMethod]
+    public async Task KnownEstimateBlocksArchiveAndRecheckRestoresAvailability()
+    {
+        var temp = Directory.CreateTempSubdirectory("space-ui-test-");
+        try
+        {
+            var work = Directory.CreateDirectory(Path.Combine(temp.FullName, "Work")).FullName;
+            var archive = Directory.CreateDirectory(Path.Combine(temp.FullName, "Archive")).FullName;
+            var root = Directory.CreateDirectory(Path.Combine(work, "Demo")).FullName;
+            var settings = new SettingsService(new DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+                { ProjectFolder = work, ArchiveFolder = archive };
+            const long gb = 1073741824;
+            var active = new ProjectArchiverDataModel("Demo", "id", [root], 0, 0, 0, null) { MediaPoolComplete = true };
+            active.SetSize(20 * gb); active.SetExternalSize(0, true);
+            var model = new ProjectArchiverViewModel(settings);
+            long free = 10 * gb;
+            model.DestinationReader = _ => new DiskCapacity(100 * gb, free, 0, false, false) { VolumeName = "F:" };
+            model.SelectCard(active);
+            await model.DestinationTask; await model.InventoryTask;
+            Assert.IsTrue(model.ArchiveCapacityBlocked);
+            Assert.IsFalse(model.CanArchive);
+            Assert.AreEqual(10 * gb, model.ArchiveUsage.MissingBytes);
+            StringAssert.Contains(model.ArchiveCapacityWarning, "F:");
+            StringAssert.Contains(model.ArchiveCapacityWarning, "10 GB");
+            free = 25 * gb;
+            await model.RecheckArchiveCapacityAsync();
+            Assert.IsFalse(model.ArchiveCapacityBlocked);
+            Assert.IsTrue(model.CanArchive);
+            model.Dispose();
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [TestMethod]
     public async Task ArchivedCardUsesMeasuredSizeAndConfiguredWorkingDestination()
     {
         var temp = Directory.CreateTempSubdirectory();

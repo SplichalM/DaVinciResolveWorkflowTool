@@ -85,6 +85,7 @@
     <Style Selector="TextBlock.archiveDiskPercent.over"><Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/></Style>
     <Style Selector="TextBlock.optionalSize"><Setter Property="Opacity" Value="0.35"/></Style>
     <Style Selector="TextBlock.optionalSize.enabled"><Setter Property="Opacity" Value="1"/><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Style>
+    <Style Selector="Button.archiveAction.capacityBlocked:disabled"><Setter Property="Background" Value="{DynamicResource MutedSurfaceBrush}"/><Setter Property="Foreground" Value="{DynamicResource OptionTextBrush}"/></Style>
     <Style Selector="Button.archiveAction:disabled"><Setter Property="Opacity" Value="1"/><Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/><Setter Property="Foreground" Value="{DynamicResource PrimaryButtonTextBrush}"/></Style>
     <Style Selector="TextBlock.external">
       <Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/>
@@ -251,13 +252,17 @@
                 </Grid>
               </StackPanel>
             </Border>
+            <StackPanel IsVisible="{Binding ArchiveCapacityBlocked}" Spacing="4">
+                <TextBlock Text="{Binding ArchiveCapacityWarning}" Foreground="{DynamicResource SelectionAccentBrush}" TextWrapping="Wrap" FontSize="13"/>
+                <Button Content="Recheck disk space" HorizontalAlignment="Left" Click="RecheckSpaceClicked"/>
+            </StackPanel>
             <TextBlock Name="PlannedArchiveName" Text="{Binding PlannedArchiveName}" TextWrapping="Wrap" ToolTip.Tip="{Binding PlannedArchiveName}"/>
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
               <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Center">
                 <TextBlock Name="ArchiveTotalSize" Text="{Binding ArchiveTotalDisplay}" FontSize="26" ToolTip.Tip="{Binding ArchiveTotalHint}"/>
               </Viewbox>
               <Button Name="ArchiveModeToggle" Grid.Column="1" IsVisible="{Binding ShowArchiveSettings}" Content="{Binding ArchiveModeLabel}" Classes.active="{Binding MoveArchive}" Click="ArchiveModeClicked" Width="60" Padding="8,5" ToolTip.Tip="Copy keeps the original; Move removes it only after successful verification."/>
-            <Button Name="ArchiveAction" Grid.Column="2" Classes="primary archiveAction" Content="{Binding TransferActionLabel}" IsEnabled="{Binding CanArchive}" Click="ArchiveClicked" ToolTip.Tip="{Binding TransferActionHint}"/>
+            <Button Name="ArchiveAction" Grid.Column="2" Classes="primary archiveAction" Classes.capacityBlocked="{Binding ArchiveCapacityBlocked}" Content="{Binding TransferActionLabel}" IsEnabled="{Binding CanArchive}" Click="ArchiveClicked" ToolTip.Tip="{Binding TransferActionHint}"/>
             </Grid>
           </StackPanel>
           <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">

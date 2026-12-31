@@ -12,7 +12,7 @@ using Project = DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.Proje
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
 internal sealed record ArchiveOutcome(string Folder, bool SourceRemoved, string? Warning = null, string? NameWarning = null);
-internal sealed class ArchiveExecution(IArchiveResolve resolve)
+internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.DiskCapacity>? readCapacity = null)
 {
     internal const string IncompleteMarker = ".archive-incomplete";
     internal const string Manifest = ".archive-checksums.json";
@@ -54,6 +54,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
         {
             progress?.Invoke("Preparing Resolve project");
             run?.Start("Snapshots", detail: project.Id);
+            ArchiveSpace.Require(scratch.FullName, ArchiveSpace.Reserve, readCapacity);
             preserveScratch = true;
             var live = await resolve.SnapshotAsync(project.Name, project.Id, snapshot, token);
             scratch.RecordExport(snapshot, token);
@@ -80,11 +81,10 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             run?.Done("Plan");
             run?.Start("Capacity");
             var resumed = run?.VerifiedResumeRoot(plan, archiveRoot);
-            long alreadyCopied = resumed == null ? 0 : plan.Files.Where(f => File.Exists(Path.Combine(resumed, f.Relative)) &&
-                new FileInfo(Path.Combine(resumed, f.Relative)).Length == f.Length).Sum(f => f.Length);
-            var free = ProjectVolume.Read(archiveRoot).Capacity;
-            if (!free.Ready || checked(plan.Bytes - alreadyCopied + new FileInfo(snapshot).Length + 16 * 1024 * 1024) > free.Free)
-                throw new IOException("Not enough free space for the files and exported Resolve project.");
+            long alreadyCopied = resumed == null ? 0 : plan.Files.Where(f => File.Exists(Path.Combine(resumed, f.Relative)))
+                .Sum(f => Math.Min(f.Length, new FileInfo(Path.Combine(resumed, f.Relative)).Length));
+            ArchiveSpace.RequireCombined(archiveRoot, plan.Bytes - alreadyCopied, scratch.FullName,
+                new FileInfo(snapshot).Length, readCapacity);
             run?.Done("Capacity");
             run?.Start("Staging");
             staging = resumed ?? Path.Combine(archiveRoot, ".archive-" + Guid.NewGuid().ToString("N"));
@@ -285,17 +285,19 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve)
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
             {
-                return new(plan.Destination, false, (File.Exists(Path.Combine(plan.Destination, IncompleteMarker)) ? "Archive verification failed; remaining original files retained in " : "Archive verified; original files retained in ") + quarantine + ". " + ex.Message + " Recovery log: " + journal.Path, nameWarning);
+                return new(plan.Destination, false, (File.Exists(Path.Combine(plan.Destination, IncompleteMarker)) ? "Archive verification failed; remaining original files retained in " : "Archive verified; original files retained in ") + quarantine + ". " + ArchiveSpace.Explain(ex, plan.Destination) + " Recovery log: " + journal.Path, nameWarning);
             }
         }
         catch (Exception ex) when (published && (ex is IOException or UnauthorizedAccessException or OperationCanceledException))
         {
-            return new(staging!, false, (File.Exists(Path.Combine(staging!, IncompleteMarker)) ? "Archive verification failed. Original cleanup stopped: " : "Archive verified. Original cleanup stopped: ") + ex.Message + (journal != null ? " Recovery log: " + journal.Path : ""), nameWarning);
+            return new(staging!, false, (File.Exists(Path.Combine(staging!, IncompleteMarker)) ? "Archive verification failed. Original cleanup stopped: " : "Archive verified. Original cleanup stopped: ") + ArchiveSpace.Explain(ex, staging!) + (journal != null ? " Recovery log: " + journal.Path : ""), nameWarning);
         }
         catch (Exception ex) when (staging != null && !published && ex is not OperationCanceledException)
         {
-            throw new IOException(ex.Message + " Incomplete archive retained at " + staging, ex);
+            throw new IOException(ArchiveSpace.Explain(ex, staging) + "\nIncomplete archive retained at " + staging, ex);
         }
+        catch (Exception ex) when (ArchiveSpace.IsFull(ex) && ex is not ArchiveSpaceException)
+        { throw new ArchiveSpaceException(ArchiveSpace.Explain(ex, staging ?? scratch.FullName), ex); }
         finally
         {
             journal?.Dispose();

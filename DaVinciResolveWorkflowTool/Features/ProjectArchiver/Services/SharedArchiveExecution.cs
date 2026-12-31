@@ -10,7 +10,7 @@ using Project = DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.Proje
 
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
-internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
+internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<string, DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.DiskCapacity>? readCapacity = null)
 {
     private static readonly StringComparer Paths = ArchiveFileTransfer.Paths;
     private sealed record Item(Project Project, string Name, string Snapshot, ResolveSnapshot Live, string? Database, string? DatabaseHash);
@@ -59,6 +59,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
         try
         {
             run?.Start("Snapshots");
+            ArchiveSpace.Require(scratch.FullName, ArchiveSpace.Reserve, readCapacity);
             for (int i = 0; i < chosen.Length; i++)
             {
                 token.ThrowIfCancellationRequested();
@@ -98,12 +99,10 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
             run?.Done("Plan");
             run?.Start("Capacity");
             var resumed = run?.VerifiedResumeRoot(plan, archiveRoot);
-            long alreadyCopied = resumed == null ? 0 : plan.Files.Where(f => File.Exists(Path.Combine(resumed, f.Relative)) &&
-                new FileInfo(Path.Combine(resumed, f.Relative)).Length == f.Length).Sum(f => f.Length);
-            var free = ProjectVolume.Read(archive).Capacity;
+            long alreadyCopied = resumed == null ? 0 : plan.Files.Where(f => File.Exists(Path.Combine(resumed, f.Relative)))
+                .Sum(f => Math.Min(f.Length, new FileInfo(Path.Combine(resumed, f.Relative)).Length));
             long exportSize = items.Sum(i => new FileInfo(i.Snapshot).Length);
-            if (!free.Ready || checked(plan.Bytes - alreadyCopied + exportSize + 16 * 1024 * 1024) > free.Free)
-                throw new IOException("Not enough free space for the shared archive.");
+            ArchiveSpace.RequireCombined(archiveRoot, plan.Bytes - alreadyCopied, scratch.FullName, exportSize, readCapacity);
 
             run?.Done("Capacity");
             run?.Start("Staging");
@@ -341,7 +340,9 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve)
                 (quarantine != null ? " Source retained at " + quarantine : "") + (journal != null ? " Recovery log: " + journal.Path : ""), nameWarning);
         }
         catch (Exception ex) when (staging != null && ex is not OperationCanceledException)
-        { cleanupUncertain = true; throw new IOException(ex.Message + " Incomplete archive retained at " + staging, ex); }
+        { cleanupUncertain = true; throw new IOException(ArchiveSpace.Explain(ex, staging) + "\nIncomplete archive retained at " + staging, ex); }
+        catch (Exception ex) when (ArchiveSpace.IsFull(ex) && ex is not ArchiveSpaceException)
+        { throw new ArchiveSpaceException(ArchiveSpace.Explain(ex, staging ?? scratch.FullName), ex); }
         finally
         {
             journal?.Dispose();

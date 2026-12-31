@@ -70,7 +70,10 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public bool ShowTransferSettings => ShowArchiveSettings || ShowRestoreSettings;
     public string TransferSettingsTitle => ShowRestoreSettings ? "Restore Settings" : "Archive settings";
     public string TransferActionLabel => ShowRestoreSettings ? "Restore Project" : "Archive Project";
-    public string TransferActionHint => ShowRestoreSettings ? "Restoring is not implemented yet" : "Create and verify an archive of the selected project.";
+    public string TransferActionHint => ShowRestoreSettings ? "Restoring is not implemented yet" :
+        ArchiveCapacityBlocked ? ArchiveUsage.CapacityWarning : "Create and verify an archive of the selected project.";
+    public bool ArchiveCapacityBlocked => ShowArchiveSettings && ArchiveUsage.OverCapacity;
+    public string ArchiveCapacityWarning => ArchiveCapacityBlocked ? ArchiveUsage.CapacityWarning : "";
     private CancellationTokenSource? archiveExecution;
     public bool ArchiveRunning => archiveExecution != null;
     public bool ArchiveResultVisible { get; private set; }
@@ -83,11 +86,20 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     private ArchiveRunProgress? resultProgress;
     private bool resultSuccess;
     private string? resultOutcome;
+    private bool resultCanResume;
     public bool ArchiveExporting { get; private set; }
     public string ArchiveExportError { get; private set; } = "";
     public bool HasArchiveExportError => ArchiveExportError.Length > 0;
     public bool CanExportArchiveResult => ArchiveResultVisible && !ArchiveExporting && resultJournal != null && resultProgress != null;
-    public bool CanContinueAfterArchive => ArchiveResultVisible && !ArchiveRunning && !ArchiveExporting;
+    public bool CanCloseArchiveResult => ArchiveResultVisible && !ArchiveRunning && !ArchiveExporting;
+    public bool ShowResumeArchive => ArchiveResultVisible && !resultSuccess;
+    public bool CanContinueAfterArchive => CanCloseArchiveResult && ShowResumeArchive && resultCanResume && resultJournal != null &&
+        selected is { IsActive: true } && ShowArchiveSettings;
+    public string ArchiveResumeHint => !resultCanResume
+        ? "Review the interrupted archive before starting again."
+        : resultOutcome != null && ArchiveSpace.IsFull(new System.IO.IOException(resultOutcome))
+            ? "Free up disk space, then click Continue."
+            : "Resolve the issue, then click Continue.";
 
     public void SetArchiveExportError(string message)
     {
@@ -115,9 +127,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         finally { journal.Dispose(); resultJournal = null; }
     }
 
-    public void ContinueAfterArchive()
+    public void CloseArchiveResult()
     {
-        if (!CanContinueAfterArchive) return;
+        if (!CanCloseArchiveResult) return;
         try { CloseResultJournal(); }
         catch (Exception ex) { SetArchiveExportError("Recovery record retained. " + ex.Message); }
         resultProgress = null;
@@ -125,6 +137,15 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         NotifyRunControls();
         NotifyValues(nameof(CanArchive));
     }
+    public async Task ContinueArchiveAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch,
+        Func<string, Task>? showArchiveError)
+    {
+        if (!CanContinueAfterArchive) return;
+        // The original run remains durable until the safe recovery path acknowledges it.
+        CloseArchiveResult();
+        await ArchiveProjectAsync(confirmLibrarySwitch, showArchiveError, resumeRequested: true);
+    }
+
     public sealed class ProgressRow(ArchiveStepProgress value) : INotifyPropertyChanged
     {
         private ArchiveStepProgress step = value;
@@ -198,8 +219,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
 
     private void NotifyRunControls() => NotifyValues(nameof(ArchiveRunName), nameof(ArchiveProjectFolderLabel), nameof(ArchiveDestinationFolderLabel), nameof(ArchiveStopping), nameof(CanCancelArchive), nameof(ArchiveCancelLabel),
         nameof(ArchiveResultVisible), nameof(ShowArchiveScreen), nameof(ShowArchiveActivity), nameof(ArchiveCompletedPercent), nameof(ArchiveCompletedLabel), nameof(ArchiveIncompleteLabel),
-        nameof(ArchiveExporting), nameof(CanExportArchiveResult), nameof(CanContinueAfterArchive));
-    public bool CanArchive => ShowArchiveSettings && !ShowArchiveScreen && settings != null && selected?.Roots.Length == 1 &&
+        nameof(ArchiveExporting), nameof(CanExportArchiveResult), nameof(CanContinueAfterArchive),
+        nameof(CanCloseArchiveResult), nameof(ShowResumeArchive), nameof(ArchiveResumeHint));
+    public bool CanArchive => ShowArchiveSettings && !ArchiveCapacityBlocked && !ShowArchiveScreen && settings != null && selected?.Roots.Length == 1 &&
         (!ShowSharedProjectSettings || (SelectedSharedProjects.Length > 0 && SharedProjectChoices.Length > 1 &&
             SharedProjectChoices.All(c => c.Project.Roots.Length == 1)));
     public string ArchiveProgress { get; private set; } = "";
@@ -218,9 +240,16 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         SetArchiveProgress("Stopping safely. Copied data will be retained.");
     }
     public async Task ArchiveProjectAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch = null, Func<string, Task>? showArchiveError = null,
-        Func<ArchiveRecovery, bool, Task<ArchiveRecoveryChoice>>? chooseRecovery = null)
+        Func<ArchiveRecovery, bool, Task<ArchiveRecoveryChoice>>? chooseRecovery = null, bool resumeRequested = false)
     {
-        if (!CanArchive || selected == null || settings == null) return;
+        if (selected == null || settings == null) return;
+        if (!resumeRequested && ArchiveCapacityBlocked)
+        {
+            if (showArchiveError != null) await showArchiveError(ArchiveCapacityWarning);
+            return;
+        }
+        if (!resumeRequested && !CanArchive) return;
+        if (resumeRequested && (!ShowArchiveSettings || ShowArchiveScreen || selected.Roots.Length != 1)) return;
         var project = selected;
         var group = ShowSharedProjectSettings ? SharedProjectChoices.Select(c => c.Project).ToArray() : [];
         var chosen = ShowSharedProjectSettings ? SelectedSharedProjects : [project];
@@ -252,6 +281,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         bool hadRun = false;
         ArchiveRunProgress? finalProgress = null;
         bool verifiedResult = false;
+        resultCanResume = false;
         try
         {
             run = ArchiveProgressJournal.OpenLocal();
@@ -268,15 +298,28 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             if (prior != null)
             {
                 bool canResume = !prior.Unsafe && prior.Request == signature && prior.Staging != null && prior.StagingIdentity != null;
-                if (chooseRecovery == null)
-                    throw new System.IO.IOException(prior.Details + "\\nReview the interrupted archive before starting another.");
-                var choice = await chooseRecovery(prior, canResume);
+                ArchiveRecoveryChoice choice;
+                if (resumeRequested)
+                {
+                    if (prior.Unsafe || prior.NativeSessionStillRunning || prior.Request != signature)
+                        throw new System.IO.IOException("Cannot safely continue: original request or native state changed. Original and archive files retained.");
+                    if (canResume) choice = ArchiveRecoveryChoice.Resume;
+                    else if (prior.Staging == null) choice = ArchiveRecoveryChoice.StartNew;
+                    else throw new System.IO.IOException("Cannot safely verify the previous staging folder. The partial archive was retained.");
+                }
+                else
+                {
+                    if (chooseRecovery == null)
+                        throw new System.IO.IOException(prior.Details + "\nReview the interrupted archive before starting another.");
+                    choice = await chooseRecovery(prior, canResume);
+                }
                 if (choice == ArchiveRecoveryChoice.Cancel)
                 { outcomeMessage = "Recovery cancelled. All files retained."; return; }
                 resume = choice == ArchiveRecoveryChoice.Resume && canResume;
                 if (choice == ArchiveRecoveryChoice.Resume && !canResume)
                     throw new System.IO.IOException("This archive cannot be resumed safely.");
             }
+            if (resumeRequested && prior == null) throw new System.IO.IOException("No matching interrupted archive was found.");
             run.Begin(signature, chosen.Length, options.Move, prior, resume);
             startedRun = true;
             hadRun = true;
@@ -326,7 +369,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         catch (OperationCanceledException) { outcomeMessage = "Archive cancelled. Review the recovery record before retrying."; }
         catch (Exception ex)
         {
-            outcomeMessage = showArchiveError == null ? "Archive failed: " + ex.Message : "Archive stopped. Review recovery and error details.";
+            outcomeMessage = ex.Message;
             if (showArchiveError != null) await showArchiveError(ex.Message);
         }
         finally
@@ -339,6 +382,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                     {
                         finalProgress ??= run.ReadProgress().AsResult(outcomeMessage);
                         verifiedResult = false;
+                        resultCanResume = run.CanResumeCurrent();
                         run.PrepareResult(false, outcomeMessage ?? "Interrupted");
                     }
                     if (hadRun)
@@ -519,7 +563,12 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         }
     }
     private void NotifyValues(params string[] names)
-    { foreach (var name in names) PropertyChanged?.Invoke(this, new(name)); }
+    {
+        foreach (var name in names) PropertyChanged?.Invoke(this, new(name));
+        if (names.Contains(nameof(ArchiveUsage)))
+            foreach (var name in new[] { nameof(ArchiveCapacityBlocked), nameof(ArchiveCapacityWarning), nameof(TransferActionHint), nameof(CanArchive) })
+                PropertyChanged?.Invoke(this, new(name));
+    }
     private void NotifyMedia() => NotifyValues(nameof(RenderCacheDisplay), nameof(ProxyDisplay), nameof(OptimizedDisplay), nameof(ArchiveTotalDisplay), nameof(ArchiveUsage));
     private string MediaDisplay(MediaKind kind) => cachePending && mediaInventory == null ? "-- GB" : mediaInventory?.Size(kind) is long bytes ? MediaInventory.FormatSize(bytes) : "?? GB";
     public string RenderCacheDisplay => MediaDisplay(MediaKind.RenderCache);
@@ -547,6 +596,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         mediaInventory?.HasBase == true ? mediaInventory.Estimate(IncludeProxy, IncludeCache, IncludeOptimized).Bytes : null;
     public ArchiveDiskUsage ArchiveUsage => new(archiveDestination, TransferBytes, selected?.IsArchived == true);
     internal Task DestinationTask { get; private set; } = Task.CompletedTask;
+    public Task RecheckArchiveCapacityAsync() => DestinationTask = LoadDestinationAsync();
     internal Func<string, DiskCapacity> DestinationReader { get; set; } = path => ProjectVolume.Read(path).Capacity;
     private async Task LoadDestinationAsync()
     {

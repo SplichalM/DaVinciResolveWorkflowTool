@@ -101,6 +101,90 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public void SpaceBudgetUsesAvailableCapacityOnBothVolumesAndReportsMissingBytes()
+    {
+        const long gb = 1073741824;
+        DiskCapacity Read(string p) => new(100 * gb, (p == "archive" ? 5 : 20) * gb, 0, false, false)
+            { VolumeName = p == "archive" ? "F:" : "C:" };
+        var error = Assert.ThrowsExactly<ArchiveSpaceException>(() =>
+            ArchiveSpace.RequireCombined("archive", 7 * gb, "scratch", gb, Read));
+        StringAssert.Contains(error.Message, "F:");
+        StringAssert.Contains(error.Message, "Missing: " + MediaInventory.FormatUpper(3 * gb + ArchiveSpace.Reserve));
+        DiskCapacity Shared(string _) => new(100 * gb, 5 * gb, 0, false, false) { VolumeName = "F:" };
+        Assert.ThrowsExactly<ArchiveSpaceException>(() =>
+            ArchiveSpace.RequireCombined("archive", 3 * gb, "scratch", gb, Shared));
+    }
+
+    [TestMethod]
+    public async Task CapacityFailureLeavesSourceAndReportsOnlyFailedStep()
+    {
+        using var f = new Fixture();
+        var resolve = new FakeResolve(f);
+        using var run = new ArchiveProgressJournal(Path.Combine(f.Archive, "capacity-test.db"));
+        run.Begin("synthetic", 1, false);
+        run.Start("Library"); run.Done("Library"); run.Start("Selection"); run.Done("Selection");
+        DiskCapacity Read(string path) => new(1000000000, path == f.Archive ? 2 : 900000000, 0, false, false)
+            { VolumeName = path == f.Archive ? "F:" : "C:" };
+        var ex = await Assert.ThrowsExactlyAsync<ArchiveSpaceException>(() => new ArchiveExecution(resolve, Read).ExecuteAsync(f.Project,
+            f.Work, f.Archive, "", new("Archive", "Name", false, false, false, false), null, default, false, run));
+        StringAssert.Contains(ex.Message, "Insufficient disk space on F:");
+        var result = run.ReadProgress().AsResult(ex.Message);
+        var capacity = result.Steps.Single(s => s.Key == "Capacity");
+        Assert.IsTrue(capacity.Warning);
+        StringAssert.Contains(capacity.ResultDetail!, "Missing:");
+        var copy = result.Steps.Single(s => s.Key == "CopyFiles");
+        Assert.AreEqual("Incomplete", copy.State);
+        Assert.IsFalse(copy.Warning); Assert.IsFalse(copy.Complete);
+        Assert.IsTrue(run.CanResumeCurrent());
+        Assert.IsFalse(Directory.Exists(Path.Combine(f.Archive, "Archive")));
+        Assert.IsTrue(File.Exists(f.Media)); Assert.IsFalse(resolve.Removed);
+    }
+
+    [TestMethod]
+    public async Task DiskFullDuringCopyResumesVerifiedPrefixWithoutOverwriting()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var original = Enumerable.Range(0, 3 * 1024 * 1024).Select(i => (byte)(i % 251)).ToArray();
+        File.WriteAllBytes(f.Media, original);
+        var path = Path.Combine(f.Archive, "disk-full-test.db");
+        var options = new ArchiveOptions("Resume", "Name", false, false, false, false);
+        using (var first = new ArchiveProgressJournal(path))
+        {
+            first.Begin("synthetic", 1, false);
+            first.Start("Library"); first.Done("Library"); first.Start("Selection"); first.Done("Selection");
+            var ex = await Assert.ThrowsExactlyAsync<IOException>(() => new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(
+                f.Project, f.Work, f.Archive, "", options, phase =>
+                {
+                    if (phase == "Copying - 33%")
+                        throw new IOException("Synthetic disk full", unchecked((int)0x80070070));
+                }, default, false, first));
+            StringAssert.Contains(ex.Message, "Insufficient disk space");
+            Assert.IsTrue(first.CanResumeCurrent());
+            var result = first.ReadProgress().AsResult(ex.Message);
+            Assert.AreEqual("Failed", result.Steps.Single(s => s.Key == "CopyFiles").State);
+            Assert.IsFalse(result.Steps.Single(s => s.Key == "VerifyCopiedFiles").Warning);
+            first.PrepareResult(false, ex.Message);
+            first.Finish(false, ex.Message);
+        }
+        using var second = new ArchiveProgressJournal(path);
+        var recovery = second.Recover()!;
+        Assert.IsFalse(recovery.Unsafe);
+        var partial = Path.Combine(recovery.Staging!, "Materials", "main.mov");
+        long prefix = new FileInfo(partial).Length;
+        Assert.IsTrue(prefix > 0 && prefix < original.Length);
+        CollectionAssert.AreEqual(original.Take((int)prefix).ToArray(), File.ReadAllBytes(partial));
+        second.Begin("synthetic", 1, false, recovery, resume: true);
+        second.Start("Library"); second.Done("Library"); second.Start("Selection"); second.Done("Selection");
+        var outcome = await new ArchiveExecution(new FakeResolve(f)).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            options, null, default, false, second);
+        CollectionAssert.AreEqual(original, File.ReadAllBytes(Path.Combine(outcome.Folder, "Materials", "main.mov")));
+        CollectionAssert.AreEqual(original, File.ReadAllBytes(f.Media));
+        Assert.IsFalse(outcome.SourceRemoved);
+        second.Finish(true, null);
+    }
+
+    [TestMethod]
     public void PortableProjectAndGeneratedFileNamesUseUnderscores()
     {
         Assert.AreEqual("My_Project_", ArchiveFileTransfer.Name("My:Project?"));

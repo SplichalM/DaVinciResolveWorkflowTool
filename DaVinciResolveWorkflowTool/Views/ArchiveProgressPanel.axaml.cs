@@ -11,9 +11,43 @@ public partial class ArchiveProgressPanel : UserControl
     {
         if (DataContext is ProjectArchiverViewModel model) model.CancelArchive();
     }
-    private void ContinueClicked(object? sender, RoutedEventArgs e)
+    private void CloseResultClicked(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is ProjectArchiverViewModel model) model.ContinueAfterArchive();
+        if (DataContext is ProjectArchiverViewModel model) model.CloseArchiveResult();
+    }
+    private async void ResumeClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is ProjectArchiverViewModel model)
+            await model.ContinueArchiveAsync(ConfirmLibrarySwitchAsync, ShowResumeErrorAsync);
+    }
+
+    // Reuse the same library-switch confirmation rules as a new archive.
+    private async System.Threading.Tasks.Task<bool> ConfirmLibrarySwitchAsync(Infrastructure.ResolveAdapter.ResolveLibrarySwitch change)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window parent) return false;
+        var dialog = new Window { Title = "Switch Project Library", Width = 430, SizeToContent = SizeToContent.Height,
+            CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var cancel = new Button { Content = "Cancel" };
+        var proceed = new Button { Content = "Continue", Classes = { "primary" } };
+        dialog.Content = new StackPanel { Margin = new Avalonia.Thickness(18), Spacing = 16,
+            Children = { new TextBlock { Text = $"Current: {change.Current}\nRequired: {change.Required}\n\nSave and close any open Resolve project before continuing.", TextWrapping = Avalonia.Media.TextWrapping.Wrap },
+                new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 8, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+                    Children = { cancel, proceed } } } };
+        cancel.Click += (_, _) => dialog.Close(false);
+        proceed.Click += (_, _) => dialog.Close(true);
+        return await dialog.ShowDialog<bool>(parent);
+    }
+    private async System.Threading.Tasks.Task ShowResumeErrorAsync(string details)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window parent) return;
+        var close = new Button { Content = "Close" };
+        var dialog = new Window { Title = "Archive interrupted", Width = 600, Height = 350,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var text = new TextBox { Text = details, AcceptsReturn = true, IsReadOnly = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+        var layout = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Avalonia.Thickness(18), RowSpacing = 8 };
+        layout.Children.Add(text);Grid.SetRow(close,1);layout.Children.Add(close);dialog.Content=layout;
+        close.Click += (_,_)=>dialog.Close();
+        await dialog.ShowDialog(parent);
     }
     private async void ExportResultClicked(object? sender, RoutedEventArgs e)
     {

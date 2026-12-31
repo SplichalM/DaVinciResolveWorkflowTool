@@ -20,8 +20,28 @@ public partial class ProjectArchiverView : UserControl
     {
         InitializeComponent();
         LayoutUpdated += PreserveSharedSettingsPosition;
+        LayoutUpdated += CheckCapacityWarning;
         Unloaded += (_, _) => scrollAnchorProject = null;
     }
+
+    private string? warnedCapacityProject;
+    private bool showingCapacityWarning;
+    private async void CheckCapacityWarning(object? sender, EventArgs e)
+    {
+        if (DataContext is not ViewModels.ProjectArchiverViewModel model || !model.ArchiveCapacityBlocked || model.ShowArchiveScreen)
+        { if (!showingCapacityWarning) warnedCapacityProject = null; return; }
+        if (!IsEffectivelyVisible || TopLevel.GetTopLevel(this) is not Window || showingCapacityWarning) return;
+        string key = model.SelectedProject?.Id + "|" + model.ArchiveUsage.Heading;
+        if (warnedCapacityProject == key) return;
+        warnedCapacityProject = key;
+        showingCapacityWarning = true;
+        await System.Threading.Tasks.Task.Yield();
+        try { await ShowArchiveDetailsAsync("Insufficient disk space", "Free up space before starting the archive.", model.ArchiveCapacityWarning); }
+        finally { showingCapacityWarning = false; }
+    }
+
+    private async void RecheckSpaceClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) await model.RecheckArchiveCapacityAsync(); }
 
     private void PreserveSharedSettingsPosition(object? sender, EventArgs e)
     {
@@ -112,6 +132,9 @@ public partial class ProjectArchiverView : UserControl
     private async void ArchiveClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (DataContext is not ViewModels.ProjectArchiverViewModel model || !model.CanArchive) return;
+        var initialSelection = model.SelectedProject;
+        await model.RecheckArchiveCapacityAsync();
+        if (!ReferenceEquals(initialSelection, model.SelectedProject) || !model.CanArchive) return;
         if (model.MoveArchive)
         {
             if (TopLevel.GetTopLevel(this) is not Window parent) return;

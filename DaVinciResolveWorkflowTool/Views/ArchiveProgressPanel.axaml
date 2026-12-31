@@ -78,7 +78,13 @@
             <Button Classes="archiveMomentary" Content="Export Result" Click="ExportResultClicked" IsEnabled="{Binding CanExportArchiveResult}" MinWidth="130" HorizontalAlignment="Left"/>
             <TextBlock IsVisible="{Binding HasArchiveExportError}" Text="{Binding ArchiveExportError}" Foreground="{DynamicResource SelectionAccentBrush}" TextWrapping="Wrap" FontSize="13"/>
           </StackPanel>
-          <Button Grid.Column="1" IsVisible="{Binding ArchiveResultVisible}" Content="Continue" IsEnabled="{Binding CanContinueAfterArchive}" Click="ContinueClicked" Classes="primary archiveMomentary" MinWidth="112" HorizontalAlignment="Right"/>
+          <StackPanel Grid.Column="1" IsVisible="{Binding ArchiveResultVisible}" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <TextBlock IsVisible="{Binding ShowResumeArchive}" Text="{Binding ArchiveResumeHint}" Classes="muted" FontSize="12"
+                       TextWrapping="Wrap" MaxWidth="220" VerticalAlignment="Center"/>
+            <Button IsVisible="{Binding ShowResumeArchive}" Content="Continue" IsEnabled="{Binding CanContinueAfterArchive}" Click="ResumeClicked"
+                    Classes="primary archiveMomentary" MinWidth="112"/>
+            <Button Content="Close" IsEnabled="{Binding CanCloseArchiveResult}" Click="CloseResultClicked" Classes="primary archiveMomentary" MinWidth="112"/>
+          </StackPanel>
         </Grid>
       </Grid>
     </Border>

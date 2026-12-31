@@ -20,7 +20,7 @@ public sealed record ArchiveStepProgress(string Key, string Label, long Current,
 {
     public string Counter => State == "Skipped" ? "Skipped" : $"{Current} / {(Target.HasValue ? Target.Value.ToString() : "-")}";
     public bool Complete => State == "Complete";
-    public bool Warning => State is "Warning" or "Failed" or "Incomplete" or "Unverified";
+    public bool Warning => State is "Warning" or "Failed" or "Unverified";
     public string? ResultDetail => Warning ? Detail : null;
     public bool HasResultDetail => !string.IsNullOrWhiteSpace(ResultDetail);
     public string CounterWithWarning => Warning ? Counter + " !" : Counter;
@@ -41,13 +41,17 @@ public sealed record ArchiveRunProgress(ArchiveStepProgress[] Steps)
         }
     }
 
-    public ArchiveRunProgress AsResult(string? detail) => new(Steps.Select(s => s.State switch
+    public ArchiveRunProgress AsResult(string? detail)
     {
-        "Running" => s with { State = "Failed", Detail = detail ?? "Step did not finish." },
-        "Pending" => s with { State = "Incomplete" },
-        "Unverified" => s with { Detail = detail ?? "Result could not be verified." },
-        _ => s
-    }).ToArray());
+        var failed = Steps.LastOrDefault(s => s.State == "Running")?.Key;
+        return new(Steps.Select(s => s.State switch
+        {
+            "Running" when s.Key == failed => s with { State = "Failed", Detail = detail ?? "Step did not finish." },
+            "Running" or "Pending" => s with { State = "Incomplete", Detail = null },
+            "Unverified" => s with { Detail = detail ?? "Result could not be verified." },
+            _ => s
+        }).ToArray());
+    }
 
     // Each applicable workflow stage has equal weight; this is completion, not an ETA.
     public int Percent
@@ -231,6 +235,24 @@ internal sealed class ArchiveProgressJournal : IDisposable
     private void Event(string step, string state, string? detail = null) =>
         Execute("INSERT INTO events(runId,timeUtc,step,state,detail) VALUES($id,$time,$step,$state,$detail)",
             ("$id", Run), ("$time", Now), ("$step", step), ("$state", state), ("$detail", detail));
+
+    internal bool CanResumeCurrent()
+    {
+        Flush();
+        // Keep the durable raw step statuses intact for the recovery interlock.
+        // Automatic continuation is restricted to before publication and irreversible work.
+        return Scalar("""
+            SELECT count(*) FROM steps WHERE runId=$id AND
+            ((name='Library' AND state IN ('Running','Unverified','Failed')) OR
+             (kind='Irreversible' AND state NOT IN ('Pending','Skipped')) OR
+             (kind IN ('Native','Mutation') AND state IN ('Running','Unverified','Failed')) OR
+             (name IN ('PlaceArchive','Publish','RelinkProjects') AND state='Complete'))
+            """, ("$id", Run)) == 0 &&
+            Scalar("SELECT requiresReview FROM runs WHERE id=$id", ("$id", Run)) == 0 &&
+            Scalar(OperatingSystem.IsWindows()
+                ? "SELECT count(*) FROM runs WHERE id=$id AND (staging IS NULL OR stagingIdentity IS NOT NULL)"
+                : "SELECT count(*) FROM runs WHERE id=$id AND staging IS NULL", ("$id", Run)) == 1;
+    }
 
     internal ArchiveRecovery? Recover()
     {

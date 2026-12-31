@@ -480,8 +480,6 @@ internal static class ArchiveFileTransfer
         var manualMedia = media.Where(p => duplicateNames.Contains(p.Key) || relocated.Contains(p.Value))
             .ToDictionary(p => p.Key, p => p.Value, Paths);
         long bytes = sources.Values.Distinct().Aggregate(0L, (sum, entry) => checked(sum + entry.Length));
-        var capacity = ProjectVolume.Read(archive).Capacity;
-        if (!capacity.Ready || bytes > capacity.Free) throw new IOException("Insufficient or unknown destination free space.");
         return new(root, final, sources.Values.Distinct().OrderBy(x => x.Relative, StringComparer.Ordinal).ToArray(),
             directories.OrderBy(x => x.Length).ToArray(), media, proxies, bytes, finalCacheFolder, finalProxyFolder)
         {
@@ -528,42 +526,70 @@ internal static class ArchiveFileTransfer
             PhysicalPathSafety.Require(staging, stagingIdentity);
             var target = Path.Combine(staging, file.Relative);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            if (resume && File.Exists(target))
+            try
             {
-                var sourceHash = Hash(file.Source, token);
-                if (new FileInfo(target).Length != file.Length || Hash(target, token) != sourceHash ||
-                    new FileInfo(file.Source).Length != file.Length || File.GetLastWriteTimeUtc(file.Source) != file.Written)
-                    throw new IOException("Interrupted file is incomplete or changed; retained without overwriting: " + target);
-                PhysicalPathSafety.Require(file.Source, file.Identity);
-                hashes.Add(file.Source, sourceHash);
-                done += file.Length;
-                journal?.Copied(file, sourceHash);
-                continue;
-            }
-            using (var input = File.Open(file.Source, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var output = File.Open(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
-            {
-                if (file.Identity != null && PhysicalPathSafety.FromHandle(input.SafeFileHandle, file.Source) != file.Identity)
-                    throw new IOException("Physical source changed while opening: " + file.Source);
-                var info = new FileInfo(file.Source);
-                if (info.Length != file.Length || info.LastWriteTimeUtc != file.Written) throw new IOException("Source changed during archive.");
-                var buffer = new byte[1024 * 1024];
-                int count;
-                while ((count = input.Read(buffer)) != 0)
+                bool existing = resume && File.Exists(target);
+                PhysicalIdentity? targetIdentity = null;
+                if (existing)
                 {
-                    token.ThrowIfCancellationRequested(); hash.AppendData(buffer, 0, count); output.Write(buffer, 0, count);
-                    done += count;
-                    var percent = (int)(plan.Bytes == 0 ? 100 : done * 100d / plan.Bytes);
-                    if (percent != lastPercent) { lastPercent = percent; progress?.Invoke($"Copying — {percent}%"); }
+                    Check(target);
+                    targetIdentity = PhysicalPathSafety.Identity(target);
+                    PhysicalPathSafety.RequireSingleLink(target, targetIdentity);
                 }
-                output.Flush(true);
-                PhysicalPathSafety.Require(file.Source, file.Identity);
-                if (input.Length != file.Length || output.Length != file.Length ||
-                    File.GetLastWriteTimeUtc(file.Source) != file.Written) throw new IOException("Source changed during archive.");
-                hashes.Add(file.Source, Convert.ToHexString(hash.GetHashAndReset()));
+                using (var input = File.Open(file.Source, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var output = File.Open(target, existing ? FileMode.Open : FileMode.CreateNew,
+                                             existing ? FileAccess.ReadWrite : FileAccess.Write, FileShare.None))
+                using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+                {
+                    if (file.Identity != null && PhysicalPathSafety.FromHandle(input.SafeFileHandle, file.Source) != file.Identity)
+                        throw new IOException("Physical source changed while opening: " + file.Source);
+                    if (existing && (targetIdentity == null || PhysicalPathSafety.FromHandle(output.SafeFileHandle, target) != targetIdentity))
+                        throw new IOException("Interrupted archive file identity could not be verified: " + target);
+                    var info = new FileInfo(file.Source);
+                    if (info.Length != file.Length || info.LastWriteTimeUtc != file.Written) throw new IOException("Source changed during archive.");
+                    var buffer = new byte[1024 * 1024];
+                    // Do not truncate or overwrite a partial copy. Before appending anything,
+                    // compare every byte already present against the locked, unchanged source.
+                    if (existing)
+                    {
+                        long prefix = output.Length;
+                        if (prefix > file.Length) throw new IOException("Interrupted file is larger than its source; retained: " + target);
+                        var existingBuffer = new byte[buffer.Length];
+                        long remainingPrefix = prefix;
+                        while (remainingPrefix > 0)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            int count = (int)Math.Min(buffer.Length, remainingPrefix);
+                            input.ReadExactly(buffer.AsSpan(0, count));
+                            output.ReadExactly(existingBuffer.AsSpan(0, count));
+                            if (!buffer.AsSpan(0, count).SequenceEqual(existingBuffer.AsSpan(0, count)))
+                                throw new IOException("Interrupted file is incomplete or changed; retained without overwriting: " + target);
+                            hash.AppendData(buffer, 0, count);
+                            remainingPrefix -= count;
+                        }
+                        done += prefix;
+                    }
+                    int read;
+                    while ((read = input.Read(buffer)) != 0)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        output.Write(buffer, 0, read);
+                        hash.AppendData(buffer, 0, read);
+                        done += read;
+                        var percent = (int)(plan.Bytes == 0 ? 100 : done * 100d / plan.Bytes);
+                        if (percent != lastPercent) { lastPercent = percent; progress?.Invoke($"Copying - {percent}%"); }
+                    }
+                    output.Flush(true);
+                    PhysicalPathSafety.Require(file.Source, file.Identity);
+                    if (input.Length != file.Length || output.Length != file.Length ||
+                        File.GetLastWriteTimeUtc(file.Source) != file.Written) throw new IOException("Source changed during archive.");
+                    hashes.Add(file.Source, Convert.ToHexString(hash.GetHashAndReset()));
+                }
+                if (existing) PhysicalPathSafety.Require(target, targetIdentity);
+                File.SetLastWriteTimeUtc(target, file.Written);
             }
-            File.SetLastWriteTimeUtc(target, file.Written);
+            catch (Exception ex) when (ArchiveSpace.IsFull(ex))
+            { throw new ArchiveSpaceException(ArchiveSpace.Explain(ex, target, Math.Max(0, plan.Bytes - done)), ex); }
             journal?.Copied(file, hashes[file.Source]);
             // Report at most once per percentage point, including large source files.
         }
