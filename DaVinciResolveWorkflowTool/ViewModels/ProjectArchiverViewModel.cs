@@ -239,8 +239,55 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         archiveExecution?.Cancel();
         SetArchiveProgress("Stopping safely. Copied data will be retained.");
     }
+    internal sealed record ArchiveConfirmation(string Signature, string Summary, string Warning, bool Move);
+
+    private ArchiveOptions CaptureArchiveOptions(Project[] chosen) => new(
+        ArchiveFileTransfer.Name(PlannedArchiveName), RequestedName ?? (MatchNamesActive ? PlannedArchiveName : chosen[0].Name),
+        IncludeProxy, IncludeCache, IncludeOptimized, MoveArchive);
+
+    private static string ArchiveRequestSignature(string work, string destination, string library, ArchiveOptions options,
+        Project[] chosen, Project[] group) => System.Text.Json.JsonSerializer.Serialize(new
+    {
+        Work = work, Library = library, Archive = destination, Options = options,
+        Projects = chosen.Select(p => new { p.Id, p.Name, p.ProjectFileFolder, p.Roots }).ToArray(),
+        Group = group.Select(p => p.Id).ToArray()
+    });
+
+    internal ArchiveConfirmation? GetArchiveConfirmation()
+    {
+        if (!CanArchive || selected == null || settings == null) return null;
+        var chosen = ShowSharedProjectSettings ? SelectedSharedProjects : [selected];
+        var group = ShowSharedProjectSettings ? SharedProjectChoices.Select(c => c.Project).ToArray() : [];
+        var options = CaptureArchiveOptions(chosen);
+        var header = ArchiveHeader(chosen, settings.ArchiveFolder, options.FolderName);
+        string YesNo(bool value) => value ? "Included" : "Not included";
+        var names = string.Join("\n", chosen.Select(p =>
+        {
+            var target = chosen.Length == 1 ? options.ResolveName : p.Name;
+            return p.Name == target ? p.Name + " (unchanged)" : p.Name + " → " + target;
+        }));
+        var summary = $"Mode: {(options.Move ? "Move" : "Copy")}\n" +
+            $"Projects ({chosen.Length}):\n{names}\n\n" +
+            $"Project Folder: {header.ProjectFolder}\nArchive Folder: {header.ArchiveFolder}\n" +
+            $"Resolve Project Library: {settings.ResolveProjectFilesFolder}\n\n" +
+            $"Estimated size: {ArchiveTotalDisplay}\n" +
+            $"Project naming: {(RequestedName != null ? "Custom name" : UnifyNamesLabel)}\n" +
+            $"Proxy Media: {YesNo(options.Proxy)}\nRender Cache: {YesNo(options.Cache)}\nOptimized Media: {YesNo(options.Optimized)}\n" +
+            (group.Length > 1 ? $"Shared projects: {SharedStrategyLabel} ({chosen.Length}/{group.Length})\n" : "") +
+            "\nExternal media and required dependencies will be checked and included where supported. Original media filenames are preserved; collision handling is recorded in the result. Unresolved dependencies are reported.";
+        var retained = chosen.SelectMany(ArchiveFileTransfer.RetainedWorkingMedia).Distinct().ToArray();
+        var warning = !options.Move ? "Copy keeps all original projects and files." :
+            "Move removes the selected original Resolve projects only after the archive is verified. " +
+            (ShowSharedRetentionWarning ? "The shared working folder will be retained because other projects still use it. " :
+                "The working folder may be removed only after all dependencies and archive files are verified. ") +
+            "External source files and external Resolve working media will not be deleted." +
+            (retained.Length == 0 ? "" : " External configured folders retained: " + string.Join(", ", retained) + ".");
+        return new(ArchiveRequestSignature(settings.ProjectFolder, settings.ArchiveFolder, settings.ResolveProjectFilesFolder, options, chosen, group),
+            summary, warning, options.Move);
+    }
+
     public async Task ArchiveProjectAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch = null, Func<string, Task>? showArchiveError = null,
-        Func<ArchiveRecovery, bool, Task<ArchiveRecoveryChoice>>? chooseRecovery = null, bool resumeRequested = false)
+        Func<ArchiveRecovery, bool, Task<ArchiveRecoveryChoice>>? chooseRecovery = null, bool resumeRequested = false, string? confirmedRequest = null)
     {
         if (selected == null || settings == null) return;
         if (!resumeRequested && ArchiveCapacityBlocked) return;
@@ -254,12 +301,12 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             SetArchiveProgress("Archive failed: Media Pool inventory is incomplete. Refresh the catalog and retry.");
             return;
         }
-        var renamed = RequestedName ?? (MatchNamesActive ? PlannedArchiveName : chosen[0].Name);
-        var options = new ArchiveOptions(ArchiveFileTransfer.Name(PlannedArchiveName), renamed,
-            IncludeProxy, IncludeCache, IncludeOptimized, MoveArchive);
+        var options = CaptureArchiveOptions(chosen);
         var work = settings.ProjectFolder;
         var destination = settings.ArchiveFolder;
         var library = settings.ResolveProjectFilesFolder;
+        var signature = ArchiveRequestSignature(work, destination, library, options, chosen, group);
+        if (!resumeRequested && confirmedRequest != signature) return;
         using var request = new CancellationTokenSource();
         archiveExecution = request;
         ArchiveStopping = false;
@@ -283,12 +330,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             run = ArchiveProgressJournal.OpenLocal();
             var stepProgress = new Progress<ArchiveRunProgress>(value => { if (ReferenceEquals(archiveExecution, request) && !ArchiveResultVisible) SetRunProgress(value); });
             run.ProgressChanged = ((IProgress<ArchiveRunProgress>)stepProgress).Report;
-            var signature = System.Text.Json.JsonSerializer.Serialize(new
-            {
-                Work = work, Library = library, Archive = destination, Options = options,
-                Projects = chosen.Select(p => new { p.Id, p.Name, p.ProjectFileFolder, p.Roots }).ToArray(),
-                Group = group.Select(p => p.Id).ToArray()
-            });
+
             var prior = run.Recover();
             bool resume = false;
             if (prior != null)

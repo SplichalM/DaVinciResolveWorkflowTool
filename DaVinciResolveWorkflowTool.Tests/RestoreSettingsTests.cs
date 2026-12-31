@@ -11,6 +11,55 @@ namespace DaVinciResolveWorkflowTool.Tests;
 public class RestoreSettingsTests
 {
     [TestMethod]
+    public async Task ArchiveConfirmationUsesActualOptionsAndRejectsAbsentOrChangedApproval()
+    {
+        var temp = Directory.CreateTempSubdirectory("confirmation-test-");
+        try
+        {
+            var work = Directory.CreateDirectory(Path.Combine(temp.FullName, "Work")).FullName;
+            var archive = Directory.CreateDirectory(Path.Combine(temp.FullName, "Archive")).FullName;
+            var library = Directory.CreateDirectory(Path.Combine(temp.FullName, "Library")).FullName;
+            var root = Directory.CreateDirectory(Path.Combine(work, "Demo")).FullName;
+            var source = Path.Combine(root, "material.txt"); File.WriteAllText(source, "untouched");
+            var settings = new SettingsService(new DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")))
+                { ProjectFolder = work, ArchiveFolder = archive, ResolveProjectFilesFolder = library };
+            var project = new ProjectArchiverDataModel("Demo edit", "id", [root], 0, 0, 0, null) { MediaPoolComplete = true };
+            project.SetSize(1024); project.SetExternalSize(0, true);
+            var model = new ProjectArchiverViewModel(settings);
+            model.DestinationReader = _ => new DiskCapacity(1000000000, 900000000, 0, false, false);
+            model.SelectCard(project);
+            await model.DestinationTask; await model.InventoryTask;
+            model.ChangeProjectName = true; model.NewProjectName = "New edit"; model.IncludeProxy = true;
+            var copy = model.GetArchiveConfirmation()!;
+            Assert.IsFalse(copy.Move);
+            StringAssert.Contains(copy.Summary, "Mode: Copy");
+            StringAssert.Contains(copy.Summary, "Demo edit");
+            StringAssert.Contains(copy.Summary, Path.Combine(archive, "New edit"));
+            StringAssert.Contains(copy.Summary, library);
+            StringAssert.Contains(copy.Summary, "Proxy Media: Included");
+            StringAssert.Contains(copy.Summary, "Render Cache: Not included");
+            StringAssert.Contains(copy.Warning, "keeps all original");
+            await model.ArchiveProjectAsync();
+            Assert.IsFalse(model.ShowArchiveScreen);
+            model.ToggleArchiveMode();
+            var move = model.GetArchiveConfirmation()!;
+            Assert.IsTrue(move.Move);
+            Assert.AreNotEqual(copy.Signature, move.Signature);
+            StringAssert.Contains(move.Warning, "only after the archive is verified");
+            await model.ArchiveProjectAsync(confirmedRequest: copy.Signature);
+            Assert.IsFalse(model.ShowArchiveScreen);
+            model.IncludeCache = true;
+            Assert.AreNotEqual(move.Signature, model.GetArchiveConfirmation()!.Signature);
+            await model.ArchiveProjectAsync(confirmedRequest: move.Signature);
+            Assert.IsFalse(model.ShowArchiveScreen);
+            Assert.AreEqual(0, Directory.GetFileSystemEntries(archive).Length);
+            Assert.AreEqual("untouched", File.ReadAllText(source));
+            model.Dispose();
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [TestMethod]
     public async Task KnownEstimateBlocksArchiveAndRecheckRestoresAvailability()
     {
         var temp = Directory.CreateTempSubdirectory("space-ui-test-");
