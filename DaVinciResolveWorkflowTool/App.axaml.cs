@@ -1,6 +1,8 @@
 using DaVinciResolveWorkflowTool.Infrastructure.DatabaseAdapter;
 using DaVinciResolveWorkflowTool.Features.Settings.Services;
 using System;
+using System.Linq;
+using Avalonia.Threading;
 using Avalonia;
 using Avalonia.Platform;
 using Avalonia.Controls;
@@ -29,6 +31,16 @@ public partial class App : Application
                 Height = 690,
                 Content = new Views.MainView { DataContext = shell }
             };
+            var window = desktop.MainWindow;
+            window.Opened += (_, _) => Program.SetActivationHandler(() => Dispatcher.UIThread.Post(() =>
+            {
+                if (!window.IsVisible) return;
+                if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+                var target = window.OwnedWindows.LastOrDefault(child => child.IsVisible) ?? window;
+                if (target.WindowState == WindowState.Minimized) target.WindowState = WindowState.Normal;
+                target.Activate();
+            }));
+            window.Closed += (_, _) => Program.SetActivationHandler(null);
             desktop.MainWindow.Closing += (_, e) => { if (shell.ProjectArchiver.ArchiveRunning || shell.ProjectArchiver.ArchiveExporting) e.Cancel = true; };
             desktop.MainWindow.Closed += (_, _) => shell.ProjectArchiver.Dispose();
         }
