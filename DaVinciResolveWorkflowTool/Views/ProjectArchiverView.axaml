@@ -86,6 +86,18 @@
     <Style Selector="TextBlock.optionalSize"><Setter Property="Opacity" Value="0.35"/></Style>
     <Style Selector="TextBlock.optionalSize.enabled"><Setter Property="Opacity" Value="1"/><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Style>
     <Style Selector="Button.archiveAction:disabled"><Setter Property="Opacity" Value="1"/><Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/><Setter Property="Foreground" Value="{DynamicResource PrimaryButtonTextBrush}"/></Style>
+    <Style Selector="Button.archiveAction.capacityBlocked:disabled">
+      <Setter Property="Background" Value="{DynamicResource ArchiveBlockedButtonBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ArchiveBlockedBorderBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource OptionTextBrush}"/>
+    </Style>
+    <Style Selector="Button.archiveAction.capacityBlocked:disabled /template/ Border#Surface">
+      <Setter Property="Background" Value="{DynamicResource ArchiveBlockedButtonBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ArchiveBlockedBorderBrush}"/>
+    </Style>
+    <Style Selector="Button.archiveAction.capacityBlocked:disabled /template/ Border#TopEdge">
+      <Setter Property="Background" Value="{DynamicResource PanelDividerBrush}"/>
+    </Style>
     <Style Selector="TextBlock.external">
       <Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/>
     </Style>
@@ -100,7 +112,13 @@
       </ComboBox>
       <Button Grid.Column="2" Content="Refresh" Click="RefreshClicked"/>
     </Grid>
-    <TextBlock Grid.Row="1" Text="{Binding Status}" TextWrapping="Wrap"/>
+    <StackPanel Grid.Row="1" Spacing="6">
+      <TextBlock Text="{Binding Status}" TextWrapping="Wrap"/>
+      <Grid IsVisible="{Binding ShowArchiveProgress}" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+        <TextBlock Text="{Binding ArchiveProgress}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+        <Button Grid.Column="1" Content="Cancel" IsVisible="{Binding ArchiveRunning}" Click="CancelArchiveClicked"/>
+      </Grid>
+    </StackPanel>
     <Grid Grid.Row="2" ColumnSpacing="12">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="2*"/>
@@ -128,7 +146,7 @@
                   <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="4">
                     <TextBlock Classes="muted" Text="{Binding ResolutionLabel}" TextWrapping="Wrap"/>
                     <TextBlock Grid.Row="1" Classes="muted" Text="{Binding FpsLabel}" TextWrapping="Wrap"/>
-                    <TextBlock Grid.Column="1" Classes="micro sharedLabel" Text="{Binding CardFolderLabel}"
+                    <TextBlock Grid.Column="1" Classes="micro sharedLabel" Classes.external="{Binding ArchiveCardWarning}" Text="{Binding CardFolderLabel}"
                                HorizontalAlignment="Right"/>
                     <TextBlock Grid.Column="1" Grid.Row="1" Text="{Binding Size}" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Normal" FontSize="15"
@@ -225,7 +243,7 @@
               <StackPanel Spacing="5">
                 <TextBlock Classes="muted" Text="{Binding ArchiveUsage.Heading}" TextTrimming="CharacterEllipsis"/>
                 <Grid ColumnDefinitions="76,*" ColumnSpacing="10">
-                  <Viewbox Width="76" Height="76" Stretch="Uniform" VerticalAlignment="Center">
+                  <Viewbox Name="ArchiveCapacityGauge" Width="76" Height="76" Stretch="Uniform" VerticalAlignment="Center">
                     <Grid Width="200" Height="200">
                       <Ellipse Margin="1" StrokeThickness="34" Stroke="{DynamicResource PanelSurfaceBrush}"/>
                       <Path Data="{Binding ArchiveUsage.UsedArc}" StrokeThickness="34" Stroke="{DynamicResource CapacityAccentBrush}"/>
@@ -251,15 +269,38 @@
                 <TextBlock Name="ArchiveTotalSize" Text="{Binding ArchiveTotalDisplay}" FontSize="26" ToolTip.Tip="{Binding ArchiveTotalHint}"/>
               </Viewbox>
               <Button Name="ArchiveModeToggle" Grid.Column="1" IsVisible="{Binding ShowArchiveSettings}" Content="{Binding ArchiveModeLabel}" Classes.active="{Binding MoveArchive}" Click="ArchiveModeClicked" Width="60" Padding="8,5" ToolTip.Tip="Copy keeps the original; Move removes it only after successful verification."/>
-            <Button Name="ArchiveAction" Grid.Column="2" Classes="primary archiveAction" Content="{Binding TransferActionLabel}" IsEnabled="False" ToolTip.Tip="{Binding TransferActionHint}"/>
+            <Button Name="ArchiveAction" Grid.Column="2" Classes="primary archiveAction" Classes.capacityBlocked="{Binding ArchiveCapacityBlocked}" Content="{Binding TransferActionLabel}" IsEnabled="{Binding CanArchive}" Click="ArchiveClicked" ToolTip.Tip="{Binding TransferActionHint}"/>
+            <Border Name="BlockedArchiveFeedback" Grid.Column="2" Background="Transparent" IsVisible="{Binding ArchiveCapacityBlocked}"
+                    PointerPressed="BlockedArchivePressed" ToolTip.Tip="{Binding ArchiveCapacityWarning}" Cursor="No"/>
             </Grid>
           </StackPanel>
           <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
             <Grid DataContext="{Binding SelectedProject}">
-            <StackPanel IsVisible="{Binding IsArchived}" Spacing="8" Margin="0,0,8,0">
+            <StackPanel IsVisible="{Binding IsArchived}" Spacing="4" Margin="0,0,8,0">
+              <Button Content="Archive Result" IsVisible="{Binding ArchiveResultAvailable}" Click="ArchiveResultClicked" HorizontalAlignment="Left"/>
+              <TextBlock IsVisible="{Binding ShowArchiveDetailNotice}" Text="{Binding ArchiveDetailNotice}" Foreground="{DynamicResource SelectionAccentBrush}" TextWrapping="Wrap"/>
+              <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
-              <TextBlock Classes="muted" Text="Archive folder"/>
-              <ItemsControl ItemsSource="{Binding Roots}"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+              <TextBlock Text="{Binding ArchivedResolveName}" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding Id}" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding CreatedLabel}" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding ModifiedLabel}" TextWrapping="Wrap"/>
+              <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
+              <TextBlock Text="{Binding TimelineLabel}"/>
+              <TextBlock Text="{Binding TimelinePathLabel}"/>
+              <TextBlock Text="{Binding UniqueMediaPathLabel}"/>
+              <TextBlock Text="{Binding ExternalPathLabel}"/>
+              <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
+              <TextBlock Classes="muted" Text="{Binding ResolutionDetail}" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding FpsDetail}" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding MonitoringLabel}" TextWrapping="Wrap"/>
+              <TextBlock IsVisible="{Binding HasUnverifiedDependencies}" Foreground="{DynamicResource SelectionAccentBrush}" Text="Unverified dependencies" TextWrapping="Wrap"/>
+              <Border Classes="metric" Margin="0,6,0,0"><StackPanel Spacing="4">
+                <TextBlock Classes="muted" Text="Project File(s)"/>
+                <TextBlock Text="{Binding ProjectFileFolder}" TextWrapping="Wrap"/>
+                <TextBlock Classes="muted" Text="Archive folder"/>
+                <ItemsControl ItemsSource="{Binding Roots}"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+              </StackPanel></Border>
             </StackPanel>
             <StackPanel IsVisible="{Binding IsActive}" Spacing="4" Margin="0,0,8,0">
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
@@ -268,8 +309,9 @@
               <TextBlock Text="{Binding ModifiedLabel}" TextWrapping="Wrap"/>
               <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
               <TextBlock Text="{Binding TimelineLabel}"/>
-              <TextBlock Text="{Binding MediaCount, StringFormat='Unique timeline paths   {0}'}"/>
-              <TextBlock Classes.external="{Binding HasExternalPaths}" Text="{Binding ExternalCount, StringFormat='External paths   {0}'}"/>
+              <TextBlock Classes.external="{Binding IncompleteTimelinePaths}" Text="{Binding TimelinePathLabel}"/>
+              <TextBlock Classes.external="{Binding IncompleteMediaPaths}" Text="{Binding UniqueMediaPathLabel}"/>
+              <TextBlock Classes.external="{Binding ExternalPathWarning}" Text="{Binding ExternalPathLabel}"/>
               <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
               <TextBlock Classes="muted" Text="{Binding ResolutionDetail}" TextWrapping="Wrap"/>
               <TextBlock Classes="muted" Text="{Binding FpsDetail}" TextWrapping="Wrap"/>

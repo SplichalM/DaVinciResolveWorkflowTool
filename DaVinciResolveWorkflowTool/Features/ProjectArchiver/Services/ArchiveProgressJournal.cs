@@ -1,0 +1,694 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
+
+public sealed record ArchiveRecovery(string Id, string Request, string? Staging, string? Destination, string? Scratch,
+    string? Quarantine, string? StagingIdentity, bool Unsafe, bool NativeSessionStillRunning, string Details, string State = "Review", string? Outcome = null);
+
+public enum ArchiveRecoveryChoice { Cancel, Resume, StartNew }
+
+internal sealed record ArchiveChecksumReceipt(string Path, long? ExpectedLength, long? ActualLength,
+    string? ExpectedSha256, string? ActualSha256, bool Verified, string? Detail = null);
+
+public sealed record ArchiveStepProgress(string Key, string Label, long Current, long? Target, string State, string? Detail = null)
+{
+    public string Counter => State == "Skipped" ? "Skipped" : $"{Current} / {(Target.HasValue ? Target.Value.ToString() : "-")}";
+    public bool Complete => State == "Complete";
+    public bool Warning => State is "Warning" or "Failed" or "Unverified";
+    public string? ResultDetail => Warning ? Detail : null;
+    public bool HasResultDetail => !string.IsNullOrWhiteSpace(ResultDetail);
+    public string CounterWithWarning => Warning ? Counter + " !" : Counter;
+    public bool Running => State == "Running";
+    public bool Skipped => State == "Skipped";
+}
+public sealed record ArchiveRunProgress(ArchiveStepProgress[] Steps)
+{
+    public int CompletedPercent
+    {
+        get
+        {
+            var applicable = Steps.Where(s => !s.Skipped).ToArray();
+            if (applicable.Length == 0) return 0;
+            double sum = applicable.Sum(s => s.Complete ? 1d : s.Target > 0 ? Math.Min(1d, (double)s.Current / s.Target.Value) : 0d);
+            if (applicable.All(s => s.Complete)) return 100;
+            return Math.Min(99, (int)Math.Round(100 * sum / applicable.Length, MidpointRounding.AwayFromZero));
+        }
+    }
+
+    public ArchiveRunProgress AsResult(string? detail)
+    {
+        var failed = Steps.LastOrDefault(s => s.State == "Running")?.Key;
+        return new(Steps.Select(s => s.State switch
+        {
+            "Running" when s.Key == failed => s with { State = "Failed", Detail = detail ?? "Step did not finish." },
+            "Running" or "Pending" => s with { State = "Incomplete", Detail = null },
+            "Unverified" => s with { Detail = detail ?? "Result could not be verified." },
+            _ => s
+        }).ToArray());
+    }
+
+    // Each applicable workflow stage has equal weight; this is completion, not an ETA.
+    public int Percent
+    {
+        get
+        {
+            var applicable = Steps.Where(s => !s.Skipped).ToArray();
+            if (applicable.Length == 0) return 0;
+            double sum = applicable.Sum(s => (s.Complete || s.Warning) ? 1d : s.Target > 0 ? Math.Min(1d, (double)s.Current / s.Target.Value) : 0d);
+            return applicable.All(s => s.Complete || s.Warning) ? 100 : Math.Min(99, (int)Math.Floor(100 * sum / applicable.Length));
+        }
+    }
+}
+
+internal sealed class ArchiveProgressJournal : IDisposable
+{
+    private readonly FileStream lease;
+    private readonly Func<string[]> nativeSessions;
+    private readonly SqliteConnection connection;
+    private SqliteTransaction? batch;
+    private int batchCount;
+    private string? id;
+    private long lastProgressTimestamp;
+    internal Action<ArchiveRunProgress>? ProgressChanged { get; set; }
+    internal string? ResumeStaging { get; private set; }
+    private string? resumeIdentity;
+    internal string DatabasePath { get; }
+    private static readonly (string Key, string Kind, bool Dynamic)[] Steps =
+    [
+        ("Library", "Control", false), ("Selection", "Control", false), ("Preflight", "Control", false),
+        ("Snapshots", "Native", true), ("SourceInventory", "Control", false), ("Plan", "Control", false),
+        ("Capacity", "Control", false), ("Staging", "Transfer", false), ("CopyFiles", "Transfer", true),
+        ("VerifyCopiedFiles", "Control", true), ("PlaceArchive", "Mutation", false),
+        ("RelinkProjects", "Native", true), ("ManualRelink", "Native", true), ("VerifyProjectNames", "Control", true), ("VerifyFinalFiles", "Control", true),
+        ("Manifest", "Transfer", false), ("Publish", "Mutation", false),
+        ("MovePreflight", "Control", false), ("RemoveProjects", "Irreversible", true),
+        ("CheckRemaining", "Control", false), ("Quarantine", "Irreversible", false),
+        ("RemoveSourceEntries", "Irreversible", true), ("ScratchCleanup", "Mutation", false)
+    ];
+
+    private static string Label(string key) => key switch
+    {
+        "Library" => "Verify Resolve project library",
+        "Selection" => "Verify selected projects and settings",
+        "Preflight" => "Check archive prerequisites",
+        "Snapshots" => "Export original Resolve projects",
+        "SourceInventory" => "Scan source files and dependencies",
+        "Plan" => "Build archive file list",
+        "Capacity" => "Check available disk space",
+        "Staging" => "Prepare archive folder",
+        "CopyFiles" => "Copy project files",
+        "VerifyCopiedFiles" => "Verify copied files",
+        "PlaceArchive" => "Place archive in final location",
+        "RelinkProjects" => "Relink and verify Resolve projects",
+        "ManualRelink" => "Manual relink of colliding external media",
+        "VerifyProjectNames" => "Verify exported project names",
+        "VerifyFinalFiles" => "Verify final archive files",
+        "Manifest" => "Write checksum manifest",
+        "Publish" => "Validate and complete archive",
+        "MovePreflight" => "Recheck originals before Move",
+        "RemoveProjects" => "Remove verified Resolve projects",
+        "CheckRemaining" => "Check remaining project dependencies",
+        "Quarantine" => "Isolate original working folder",
+        "RemoveSourceEntries" => "Remove verified original files",
+        "ScratchCleanup" => "Clean verified temporary files",
+        _ => key
+    };
+
+    internal static ArchiveRunProgress InitialProgress(int projects, bool move) =>
+        new(Steps.Select(s => new ArchiveStepProgress(s.Key, Label(s.Key), 0,
+            s.Key is "Snapshots" or "RelinkProjects" or "VerifyProjectNames" or "RemoveProjects" ? projects : s.Dynamic ? null : 1,
+            !move && (s.Key is "MovePreflight" or "RemoveProjects" or "CheckRemaining" or "Quarantine" or "RemoveSourceEntries") ? "Skipped" : "Pending")).ToArray());
+
+    internal ArchiveRunProgress ReadProgress()
+    {
+        using var command = Command("SELECT name,currentCount,targetCount,state,detail FROM steps WHERE runId=$id ORDER BY ordinal", ("$id", Run));
+        using var reader = command.ExecuteReader();
+        var rows = new List<ArchiveStepProgress>();
+        while (reader.Read()) rows.Add(new(reader.GetString(0), Label(reader.GetString(0)), reader.GetInt64(1),
+            reader.IsDBNull(2) ? null : reader.GetInt64(2), reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4)));
+        return new(rows.ToArray());
+    }
+
+    private void NotifyProgress(bool force = true)
+    {
+        if (ProgressChanged == null || id == null) return;
+        long now = Environment.TickCount64;
+        if (!force && now - lastProgressTimestamp < 100) return;
+        lastProgressTimestamp = now;
+        // Presentation must never authorize, block, or change a durable archive operation.
+        try { ProgressChanged(ReadProgress()); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine("Archive progress display: " + ex.Message); }
+    }
+
+    internal static ArchiveProgressJournal OpenLocal()
+    {
+        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrEmpty(root)) throw new IOException("Local application data unavailable.");
+        return new(Path.Combine(root, "DaVinciResolveWorkflowTool", "archive-progress.db"));
+    }
+
+    internal ArchiveProgressJournal(string path, Func<string[]>? nativeSessions = null)
+    {
+        this.nativeSessions = nativeSessions ?? ResolveSessions;
+        DatabasePath = Path.GetFullPath(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(DatabasePath)!);
+        // FileShare.None prevents competing application processes from recovering or starting another run.
+        lease = new FileStream(DatabasePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString());
+            connection.Open();
+            Execute("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+            var version = Scalar("PRAGMA user_version;");
+            if (version < 0 || version > 2) throw new IOException("Unsupported archive progress database version.");
+            Execute("""
+                CREATE TABLE IF NOT EXISTS runs (
+                    id TEXT PRIMARY KEY, request TEXT NOT NULL, startedUtc TEXT NOT NULL,
+                    state TEXT NOT NULL, staging TEXT, destination TEXT, scratch TEXT, quarantine TEXT, error TEXT, stagingIdentity TEXT, requiresReview INTEGER NOT NULL DEFAULT 0, nativeSessions TEXT
+                );
+                CREATE TABLE IF NOT EXISTS steps (
+                    runId TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                    ordinal INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
+                    currentCount INTEGER NOT NULL DEFAULT 0 CHECK(currentCount >= 0),
+                    targetCount INTEGER CHECK(targetCount IS NULL OR targetCount >= currentCount),
+                    state TEXT NOT NULL DEFAULT 'Pending', detail TEXT, PRIMARY KEY(runId,name)
+                );
+                CREATE TABLE IF NOT EXISTS files (
+                    runId TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                    ordinal INTEGER NOT NULL, source TEXT NOT NULL, relativePath TEXT NOT NULL,
+                    length INTEGER NOT NULL, sourceIdentity TEXT, sha256 TEXT, state TEXT NOT NULL DEFAULT 'Pending',
+                    PRIMARY KEY(runId,relativePath)
+                );
+                CREATE TABLE IF NOT EXISTS events (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    runId TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                    timeUtc TEXT NOT NULL, step TEXT, state TEXT NOT NULL, detail TEXT
+                );
+                CREATE TABLE IF NOT EXISTS checksums (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    runId TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                    timeUtc TEXT NOT NULL, stage TEXT NOT NULL, path TEXT NOT NULL,
+                    expectedLength INTEGER, actualLength INTEGER, expectedSha256 TEXT, actualSha256 TEXT,
+                    verified INTEGER NOT NULL, detail TEXT
+                );
+                PRAGMA user_version=2;
+                """);
+        }
+        catch { connection?.Dispose(); lease.Dispose(); throw; }
+    }
+
+    private static string[] ResolveSessions()
+    {
+        var ids = new List<string>();
+        foreach (var process in System.Diagnostics.Process.GetProcessesByName("Resolve"))
+        {
+            using (process)
+            {
+                try { ids.Add(process.Id + ":" + process.StartTime.ToUniversalTime().Ticks); }
+                catch (InvalidOperationException) { } // exited while inspecting
+                catch (System.ComponentModel.Win32Exception ex) { throw new IOException("Cannot verify Resolve process identity.", ex); }
+            }
+        }
+        return ids.ToArray();
+    }
+
+    private SqliteCommand Command(string sql, params (string Name, object? Value)[] parameters)
+    {
+        var command = connection.CreateCommand();
+        command.Transaction = batch;
+        command.CommandText = sql;
+        foreach (var p in parameters) command.Parameters.AddWithValue(p.Name, p.Value ?? DBNull.Value);
+        return command;
+    }
+    private int Execute(string sql, params (string, object?)[] parameters)
+    { using var command = Command(sql, parameters); return command.ExecuteNonQuery(); }
+    private long Scalar(string sql, params (string, object?)[] parameters)
+    { using var command = Command(sql, parameters); return Convert.ToInt64(command.ExecuteScalar()); }
+    private string Run => id ?? throw new InvalidOperationException("No archive journal run.");
+    private static string Now => DateTimeOffset.UtcNow.ToString("O");
+    private void Event(string step, string state, string? detail = null) =>
+        Execute("INSERT INTO events(runId,timeUtc,step,state,detail) VALUES($id,$time,$step,$state,$detail)",
+            ("$id", Run), ("$time", Now), ("$step", step), ("$state", state), ("$detail", detail));
+
+    internal bool CanResumeCurrent()
+    {
+        var prior = Recover(prepare: false);
+        return prior != null && prior.Id == Run && !prior.Unsafe && !prior.NativeSessionStillRunning &&
+            (prior.Staging == null || (OperatingSystem.IsWindows() && prior.StagingIdentity != null));
+    }
+
+    internal ArchiveRecovery? Recover(bool prepare = true)
+    {
+        Flush();
+        string? existing, request, staging, destination, scratch, quarantine, error, stagingIdentity, recordedSessions, state;
+        using (var command = Command("SELECT id,request,staging,destination,scratch,quarantine,error,stagingIdentity,nativeSessions,state FROM runs WHERE state <> 'Acknowledged' ORDER BY startedUtc LIMIT 1"))
+        using (var reader = command.ExecuteReader())
+        {
+            if (!reader.Read()) return null;
+            existing = reader.GetString(0); request = reader.GetString(1);
+            string? Get(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
+            staging = Get(2); destination = Get(3); scratch = Get(4); quarantine = Get(5); error = Get(6); stagingIdentity = Get(7); recordedSessions = Get(8); state = Get(9);
+        }
+        // Persist the pre-recovery observations before resetting volatile checks.
+        bool unsafeRun = Scalar("""
+            SELECT count(*) FROM steps WHERE runId=$id AND
+            ((name='Library' AND state IN ('Running','Unverified','Failed')) OR (kind='Irreversible' AND state NOT IN ('Pending','Skipped')) OR
+             (kind IN ('Native','Mutation') AND name<>'PlaceArchive' AND state IN ('Running','Unverified','Failed')) OR
+             (name IN ('Publish','RelinkProjects') AND state='Complete'))
+            """, ("$id", existing)) != 0 || Scalar("SELECT requiresReview FROM runs WHERE id=$id", ("$id", existing)) != 0;
+        // A directory rename is recoverable only when one exact physical folder still exists,
+        // with the original identity and incomplete marker. Never overwrite another destination.
+        if (!unsafeRun && Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name='PlaceArchive' AND state<>'Pending'", ("$id", existing)) != 0)
+        {
+            try
+            {
+                if (!OperatingSystem.IsWindows() || staging == null || destination == null || stagingIdentity == null)
+                    throw new IOException("Placement identity unavailable.");
+                var expected = JsonSerializer.Deserialize<PhysicalIdentity>(stagingIdentity) ?? throw new IOException("Placement identity unavailable.");
+                if (!expected.Directory) throw new IOException("Placement identity is not a directory.");
+                var candidates = new[] { staging, destination }.Distinct(ArchiveFileTransfer.Paths).Where(Directory.Exists).ToArray();
+                if (candidates.Length != 1) throw new IOException("Ambiguous placed archive.");
+                PhysicalPathSafety.Require(candidates[0], expected);
+                var incomplete = Path.Combine(candidates[0], ArchiveExecution.IncompleteMarker);
+                ArchiveFileTransfer.Check(incomplete);
+                if (!File.Exists(incomplete) || new FileInfo(incomplete).Length != 0) throw new IOException("Incomplete marker unavailable.");
+                staging = candidates[0];
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+            { unsafeRun = true; }
+        }
+        bool sameNative = unsafeRun && recordedSessions != null &&
+            (JsonSerializer.Deserialize<string[]>(recordedSessions) ?? []).Intersect(nativeSessions(), StringComparer.Ordinal).Any();
+        var details = new StringBuilder($"Interrupted archive {existing}\nRequest: {request}\nStaging: {staging}\nDestination: {destination}\nScratch: {scratch}\nQuarantine: {quarantine}\n{error}\n");
+        if (sameNative) details.AppendLine("The original Resolve process is still running. Save and restart Resolve before recovery.");
+        using (var command = Command("SELECT name,currentCount,targetCount,state,detail FROM steps WHERE runId=$id ORDER BY ordinal", ("$id", existing)))
+        using (var reader = command.ExecuteReader())
+            while (reader.Read()) details.AppendLine($"{reader.GetString(0)}: {reader.GetInt64(1)}/{(reader.IsDBNull(2) ? "?" : reader.GetInt64(2).ToString())} {reader.GetString(3)} {(reader.IsDBNull(4) ? "" : reader.GetString(4))}");
+        if (prepare)
+        {
+            using var transaction = connection.BeginTransaction();
+            batch = transaction;
+            try
+            {
+                Execute("INSERT INTO events(runId,timeUtc,step,state,detail) VALUES($id,$time,'Recovery','Observed',$detail)",
+                    ("$id", existing), ("$time", Now), ("$detail", details.ToString()));
+                Execute("UPDATE runs SET state='Review',requiresReview=$unsafe WHERE id=$id", ("$id", existing), ("$unsafe", unsafeRun ? 1 : 0));
+                Execute("UPDATE steps SET state='Unverified' WHERE runId=$id AND state='Running'", ("$id", existing));
+                Execute("UPDATE steps SET currentCount=0,state='Pending' WHERE runId=$id AND kind='Control' AND state<>'Skipped'", ("$id", existing));
+                transaction.Commit();
+            }
+            finally { batch = null; }
+        }
+        return new(existing, request!, staging, destination, scratch, quarantine, stagingIdentity, unsafeRun, sameNative, details.ToString(), state ?? "Review", error);
+    }
+
+    internal void CheckIntegrity()
+    {
+        using (var command = Command("PRAGMA quick_check"))
+        using (var reader = command.ExecuteReader())
+        {
+            if (!reader.Read() || reader.GetString(0) != "ok" || reader.Read())
+                throw new IOException("Archive progress database integrity check failed. No archive data was changed.");
+        }
+        using (var command = Command("PRAGMA foreign_key_check"))
+        using (var reader = command.ExecuteReader())
+            if (reader.Read()) throw new IOException("Archive progress database has inconsistent records.");
+        if (Scalar("SELECT count(*) FROM runs WHERE state <> 'Acknowledged'") > 1)
+            throw new IOException("Multiple unreviewed archive records found; no automatic recovery is safe.");
+    }
+
+    internal ArchiveRunProgress OpenInterruptedResult(string expectedId)
+    {
+        if (id != null) throw new IOException("An archive journal is already open.");
+        var prior = Recover(prepare: false);
+        if (prior == null || prior.Id != expectedId) throw new IOException("The interrupted archive record changed.");
+        id = prior.Id;
+        return ReadProgress();
+    }
+
+    internal void AcknowledgeEndedArchive()
+    {
+        // Explicit End Archive is a decision to retain partial files and end the run, not to delete them.
+        Flush();
+        var prior = Recover(prepare: false);
+        if (prior == null || prior.Id != Run || prior.NativeSessionStillRunning)
+            throw new IOException("Resolve may still be executing the interrupted request. Restart Resolve before acknowledging it.");
+        using var transaction = connection.BeginTransaction();
+        batch = transaction;
+        try
+        {
+            Execute("UPDATE runs SET state='Acknowledged' WHERE id=$id", ("$id", Run));
+            Event("Run", "Ended", "User ended the interrupted archive; all existing files were retained.");
+            transaction.Commit();
+        }
+        finally { batch = null; }
+        id = null;
+    }
+
+    internal void Begin(string request, int projects, bool move, ArchiveRecovery? prior = null, bool resume = false)
+    {
+        if (id != null) throw new IOException("Archive journal already active.");
+        if (prior?.NativeSessionStillRunning == true) throw new IOException("The original Resolve session is still running; restart Resolve first.");
+        if (resume && (prior == null || prior.Unsafe || prior.Request != request || string.IsNullOrEmpty(prior.Staging) || prior.StagingIdentity == null))
+            throw new IOException("Interrupted archive cannot be resumed safely.");
+        if (Scalar("SELECT count(*) FROM runs WHERE state <> 'Acknowledged'") != (prior == null ? 0 : 1))
+            throw new IOException("An interrupted archive requires review before continuing.");
+        id = Guid.NewGuid().ToString("N");
+        using var tx = connection.BeginTransaction();
+        batch = tx;
+        try
+        {
+            if (prior != null)
+                if (Execute("UPDATE runs SET state='Acknowledged' WHERE id=$id AND state='Review'", ("$id", prior.Id)) != 1)
+                    throw new IOException("Recovery record changed.");
+            ResumeStaging = resume ? prior!.Staging : null;
+            resumeIdentity = resume ? prior!.StagingIdentity : null;
+            Execute("INSERT INTO runs(id,request,startedUtc,state,staging,stagingIdentity) VALUES($id,$request,$time,'Running',$staging,$identity)",
+                ("$id", Run), ("$request", request), ("$time", Now), ("$staging", ResumeStaging), ("$identity", resumeIdentity));
+            for (int i = 0; i < Steps.Length; ++i)
+            {
+                var step = Steps[i];
+                long? target = step.Dynamic ? null : 1;
+                if (step.Key is "Snapshots" or "RelinkProjects" or "VerifyProjectNames" or "RemoveProjects") target = projects;
+                bool skipped = !move && (step.Key is "MovePreflight" or "RemoveProjects" or "CheckRemaining" or "Quarantine" or "RemoveSourceEntries");
+                Execute("INSERT INTO steps(runId,ordinal,name,kind,targetCount,state) VALUES($id,$ordinal,$name,$kind,$target,$state)",
+                    ("$id", Run), ("$ordinal", i), ("$name", step.Key), ("$kind", step.Kind), ("$target", target), ("$state", skipped ? "Skipped" : "Pending"));
+            }
+            Event("Run", "Started");
+            tx.Commit();
+        }
+        finally { batch = null; }
+        NotifyProgress();
+    }
+
+    internal void Paths(string? staging = null, string? destination = null, string? scratch = null, string? quarantine = null, PhysicalIdentity? stagingIdentity = null)
+    {
+        Flush();
+        Execute("UPDATE runs SET staging=coalesce($s,staging),destination=coalesce($d,destination),scratch=coalesce($t,scratch),quarantine=coalesce($q,quarantine),stagingIdentity=coalesce($identity,stagingIdentity) WHERE id=$id",
+            ("$s", staging), ("$d", destination), ("$t", scratch), ("$q", quarantine), ("$identity", stagingIdentity == null ? null : JsonSerializer.Serialize(stagingIdentity)), ("$id", Run));
+    }
+
+    internal string? VerifiedExistingDestination(string archiveRoot)
+    {
+        if (ResumeStaging == null || Path.GetFileName(ResumeStaging).StartsWith(".archive-", StringComparison.Ordinal)) return null;
+        if (!OperatingSystem.IsWindows() || resumeIdentity == null || !ArchiveFileTransfer.Paths.Equals(Path.GetDirectoryName(ResumeStaging), archiveRoot))
+            throw new IOException("Cannot verify the placed archive path.");
+        var expected = JsonSerializer.Deserialize<PhysicalIdentity>(resumeIdentity);
+        if (expected == null || !expected.Directory) throw new IOException("Placed archive identity unavailable.");
+        PhysicalPathSafety.Require(ResumeStaging, expected);
+        return ResumeStaging;
+    }
+
+    internal string? VerifiedResumeRoot(ArchivePlan plan, string archiveRoot)
+    {
+        if (ResumeStaging == null) return null;
+        if (!OperatingSystem.IsWindows() || resumeIdentity == null ||
+            !ArchiveFileTransfer.Paths.Equals(Path.GetDirectoryName(ResumeStaging), archiveRoot) ||
+            (!Path.GetFileName(ResumeStaging).StartsWith(".archive-", StringComparison.Ordinal) && !ArchiveFileTransfer.Paths.Equals(ResumeStaging, plan.Destination)))
+            throw new IOException("Cannot verify the previous staging folder. Start a new archive, leaving the old copy unchanged.");
+        var expected = JsonSerializer.Deserialize<PhysicalIdentity>(resumeIdentity);
+        if (expected == null || !expected.Directory) throw new IOException("Missing staging identity.");
+        PhysicalPathSafety.Require(ResumeStaging, expected);
+        var actual = ArchiveExecution.SourceState(ResumeStaging, System.Threading.CancellationToken.None);
+        var files = plan.Files.Select(f => f.Relative).Append(ArchiveExecution.IncompleteMarker).ToHashSet(ArchiveFileTransfer.Paths);
+        var directories = plan.Directories.ToHashSet(ArchiveFileTransfer.Paths);
+        foreach (var f in plan.Files)
+        {
+            var parent = Path.GetDirectoryName(f.Relative);
+            while (!string.IsNullOrEmpty(parent)) { directories.Add(parent); parent = Path.GetDirectoryName(parent); }
+        }
+        if (!actual.TryGetValue(ArchiveExecution.IncompleteMarker, out var marker) || marker.Directory || marker.Length != 0 ||
+            actual.Any(e => e.Value.Directory ? !directories.Contains(e.Key) : !files.Contains(e.Key)))
+            throw new IOException("Previous incomplete archive contains unexpected files or directories; it was retained.");
+        PhysicalPathSafety.Require(ResumeStaging, expected);
+        return ResumeStaging;
+    }
+
+    internal void Start(string step, long? target = null, string? detail = null)
+    {
+        Flush();
+        if (step is "Library" or "Snapshots" or "RelinkProjects" or "RemoveProjects")
+            Execute("UPDATE runs SET nativeSessions=$sessions WHERE id=$id", ("$sessions", JsonSerializer.Serialize(nativeSessions())), ("$id", Run));
+        if (Execute("UPDATE steps SET targetCount=coalesce($target,targetCount),state='Running',detail=$detail WHERE runId=$id AND name=$name AND state IN ('Pending','Running')",
+            ("$target", target), ("$detail", detail), ("$id", Run), ("$name", step)) != 1)
+            throw new IOException("Invalid archive step: " + step);
+        Event(step, "Running", detail);
+        NotifyProgress();
+    }
+    internal void Advance(string step, string? detail = null)
+    {
+        Flush();
+        if (Execute("""
+            UPDATE steps SET currentCount=currentCount+1,
+                state=CASE WHEN currentCount+1=targetCount THEN 'Complete' ELSE 'Running' END,
+                detail=$detail WHERE runId=$id AND name=$name AND state='Running' AND currentCount<targetCount
+            """, ("$detail", detail), ("$id", Run), ("$name", step)) != 1)
+            throw new IOException("Invalid archive advancement: " + step);
+        Event(step, "Advanced", detail);
+        NotifyProgress();
+    }
+    internal void Done(string step, string? detail = null)
+    {
+        Flush();
+        if (Execute("UPDATE steps SET currentCount=targetCount,state='Complete',detail=$detail WHERE runId=$id AND name=$name AND state='Running' AND targetCount IS NOT NULL AND (name NOT IN ('CopyFiles','VerifyCopiedFiles','VerifyFinalFiles') OR currentCount=targetCount)",
+            ("$detail", detail), ("$id", Run), ("$name", step)) != 1)
+            throw new IOException("Invalid archive completion: " + step);
+        Event(step, "Complete", detail);
+        NotifyProgress();
+    }
+    internal void Warn(string step, string detail)
+    {
+        Flush();
+        if (step != "VerifyProjectNames" ||
+            Execute("UPDATE steps SET state='Warning',detail=$detail WHERE runId=$id AND name=$name AND state='Running'",
+                ("$detail", detail), ("$id", Run), ("$name", step)) != 1)
+            throw new IOException("Invalid archive step warning: " + step);
+        Event(step, "Warning", detail);
+        NotifyProgress();
+    }
+
+    internal void Skip(string step, string detail)
+    {
+        Flush();
+        Execute("UPDATE steps SET state='Skipped',detail=$detail WHERE runId=$id AND name=$name AND state IN ('Pending','Running')",
+            ("$detail", detail), ("$id", Run), ("$name", step));
+        Event(step, "Skipped", detail);
+        NotifyProgress();
+    }
+
+    internal void PlanFiles(ArchivePlan plan)
+    {
+        Flush();
+        using var tx = connection.BeginTransaction();
+        batch = tx;
+        try
+        {
+            for (int i = 0; i < plan.Files.Length; ++i)
+            {
+                var f = plan.Files[i];
+                Execute("INSERT INTO files(runId,ordinal,source,relativePath,length,sourceIdentity) VALUES($id,$n,$source,$path,$length,$identity)",
+                    ("$id", Run), ("$n", i), ("$source", f.Source), ("$path", f.Relative), ("$length", f.Length), ("$identity", JsonSerializer.Serialize(f.Identity)));
+            }
+            Execute("UPDATE steps SET targetCount=$count WHERE runId=$id AND name IN ('CopyFiles','VerifyCopiedFiles','VerifyFinalFiles')",
+                ("$count", plan.Files.Length), ("$id", Run));
+            tx.Commit();
+        }
+        finally { batch = null; }
+        NotifyProgress();
+    }
+
+    internal void Copied(ArchiveFile file, string sha256)
+    {
+        // Batch receipts for tiny files; a crash can lose the last batch, which must be reverified.
+        batch ??= connection.BeginTransaction();
+        if (Execute("UPDATE files SET state='Copied',sha256=$hash WHERE runId=$id AND relativePath=$path AND state='Pending'",
+            ("$hash", sha256), ("$id", Run), ("$path", file.Relative)) != 1) throw new IOException("Unexpected file receipt.");
+        Execute("UPDATE steps SET currentCount=currentCount+1 WHERE runId=$id AND name='CopyFiles' AND state='Running'", ("$id", Run));
+        if (++batchCount >= 32) Flush();
+        NotifyProgress(false);
+    }
+
+    internal void Removed(string path)
+    {
+        batch ??= connection.BeginTransaction();
+        if (Execute("""
+            UPDATE steps SET currentCount=currentCount+1,
+                state=CASE WHEN currentCount+1=targetCount THEN 'Complete' ELSE 'Running' END,
+                detail=$path WHERE runId=$id AND name='RemoveSourceEntries' AND state='Running' AND currentCount<targetCount
+            """, ("$path", path), ("$id", Run)) != 1) throw new IOException("Unexpected source cleanup receipt.");
+        Event("RemoveSourceEntries", "Removed", path);
+        if (++batchCount >= 32) Flush();
+        NotifyProgress(false);
+    }
+
+    internal void Verified(string step)
+    {
+        batch ??= connection.BeginTransaction();
+        if (Execute("UPDATE steps SET currentCount=currentCount+1 WHERE runId=$id AND name=$step AND state='Running' AND currentCount<targetCount",
+            ("$id", Run), ("$step", step)) != 1) throw new IOException("Unexpected checksum receipt.");
+        if (++batchCount >= 32) Flush();
+        NotifyProgress(false);
+    }
+
+    internal void RecordChecksum(string stage, ArchiveChecksumReceipt receipt)
+    {
+        batch ??= connection.BeginTransaction();
+        Execute("""
+            INSERT INTO checksums(runId,timeUtc,stage,path,expectedLength,actualLength,expectedSha256,actualSha256,verified,detail)
+            VALUES($id,$time,$stage,$path,$el,$al,$eh,$ah,$verified,$detail)
+            """, ("$id", Run), ("$time", Now), ("$stage", stage), ("$path", receipt.Path),
+            ("$el", receipt.ExpectedLength), ("$al", receipt.ActualLength), ("$eh", receipt.ExpectedSha256),
+            ("$ah", receipt.ActualSha256), ("$verified", receipt.Verified ? 1 : 0), ("$detail", receipt.Detail));
+        if (++batchCount >= 32) Flush();
+    }
+
+    internal void PrepareResult(bool success, string? detail)
+    {
+        Flush();
+        if (success && Scalar("SELECT count(*) FROM steps WHERE runId=$id AND state NOT IN ('Complete','Skipped','Warning')", ("$id", Run)) != 0)
+            throw new IOException("Archive journal still contains unfinished steps; recovery record retained.");
+        Execute("UPDATE runs SET state=$state,error=$error WHERE id=$id",
+            ("$state", success ? "Result" : "Review"), ("$error", detail), ("$id", Run));
+        Event("Run", success ? "Result" : "Review", detail);
+    }
+
+    internal void SaveCatalogDetails(IEnumerable<DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.ProjectArchiverDataModel> projects)
+        => Event("Catalog", "Metadata", JsonSerializer.Serialize(projects.Select(ArchivedProjectDetails.From).ToArray()));
+
+    internal bool PersistArchiveResult(ArchiveRunProgress result, string? outcome, bool success, bool allowStaging, string? expectedFolder = null)
+    {
+        Flush();
+        string? staging, destination, identity, request;
+        using (var command = Command("SELECT staging,destination,stagingIdentity,request FROM runs WHERE id=$id", ("$id", Run)))
+        using (var reader = command.ExecuteReader())
+        {
+            if (!reader.Read()) return false;
+            string? Get(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
+            staging = Get(0); destination = Get(1); identity = Get(2); request = Get(3);
+        }
+        var folder = destination != null && Directory.Exists(destination) ? destination : allowStaging && staging != null && Directory.Exists(staging) ? staging : null;
+        if (folder == null) return false;
+        if (expectedFolder != null && !ArchiveFileTransfer.Paths.Equals(folder, expectedFolder)) throw new IOException("Archive result outcome folder differs from the journal.");
+        if (request == null) throw new IOException("Archive result has no verified request.");
+        using var json = JsonDocument.Parse(request);
+        var parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(json.RootElement.GetProperty("Archive").GetString()!));
+        if (!ArchiveFileTransfer.Paths.Equals(Path.GetDirectoryName(folder), parent)) throw new IOException("Archive result target is outside the configured archive folder.");
+        ArchiveFileTransfer.Check(folder);
+        var expected = identity == null ? null : JsonSerializer.Deserialize<PhysicalIdentity>(identity);
+        if (expected == null && (OperatingSystem.IsWindows() || expectedFolder == null)) throw new IOException("Archive result folder identity is unavailable.");
+        if (expected != null && !expected.Directory) throw new IOException("Invalid archive result folder identity.");
+        PhysicalPathSafety.Require(folder, expected);
+        var final = Path.Combine(folder, ArchiveResultFile.Name);
+        if (ArchiveNames.ExistsPortable(folder, ArchiveResultFile.Name))
+        {
+            if (File.Exists(final) && ArchiveResultFile.Read(folder).RunId == Run) return true;
+            throw new IOException("An existing archive result was not overwritten.");
+        }
+        var temporary = Path.Combine(parent, ".workflow-result-" + Guid.NewGuid().ToString("N") + ".tmp");
+        using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            ExportReport(stream, result, outcome, success); stream.Flush(true);
+        }
+        PhysicalPathSafety.Require(folder, expected);
+        File.Move(temporary, final); // Never overwrite unknown archive content.
+        return true;
+    }
+
+    internal void ExportReport(Stream output, ArchiveRunProgress result, string? outcome, bool success)
+    {
+        Flush();
+        using var writer = new Utf8JsonWriter(output, new JsonWriterOptions { Indented = true });
+        writer.WriteStartObject();
+        writer.WriteNumber("schemaVersion", 1);
+        writer.WriteString("archiveTool", ArchiveResultFile.Tool);
+        writer.WriteString("generatedUtc", Now);
+        writer.WriteBoolean("archiveCompleted", success);
+        writer.WriteNumber("completedPercent", result.CompletedPercent);
+        writer.WriteNumber("incompletePercent", 100 - result.CompletedPercent);
+        writer.WriteString("outcome", outcome);
+        writer.WritePropertyName("catalogProjects");
+        using (var metadata = Command("SELECT detail FROM events WHERE runId=$id AND step='Catalog' AND state='Metadata' ORDER BY sequence DESC LIMIT 1", ("$id", Run)))
+        {
+            var value = metadata.ExecuteScalar() as string;
+            if (value != null) { using var data = JsonDocument.Parse(value); data.RootElement.WriteTo(writer); }
+            else { writer.WriteStartArray(); writer.WriteEndArray(); }
+        }
+        writer.WritePropertyName("run");
+        WriteRows(writer, "SELECT id,request,startedUtc,state,staging,destination,scratch,quarantine,error,stagingIdentity,requiresReview FROM runs WHERE id=$id");
+        writer.WritePropertyName("steps");
+        JsonSerializer.Serialize(writer, result.Steps, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        writer.WritePropertyName("files");
+        WriteRows(writer, "SELECT ordinal,source,relativePath,length,sourceIdentity,sha256,state FROM files WHERE runId=$id ORDER BY ordinal");
+        writer.WritePropertyName("checksumVerifications");
+        WriteRows(writer, "SELECT sequence,timeUtc,stage,path,expectedLength,actualLength,expectedSha256,actualSha256,verified,detail FROM checksums WHERE runId=$id ORDER BY sequence");
+        writer.WritePropertyName("events");
+        WriteRows(writer, "SELECT sequence,timeUtc,step,state,detail FROM events WHERE runId=$id ORDER BY sequence");
+        writer.WriteEndObject();
+        writer.Flush();
+    }
+
+    private void WriteRows(Utf8JsonWriter writer, string sql)
+    {
+        using var command = Command(sql, ("$id", Run));
+        using var reader = command.ExecuteReader();
+        writer.WriteStartArray();
+        while (reader.Read())
+        {
+            writer.WriteStartObject();
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                string key = reader.GetName(i);
+                writer.WritePropertyName(key);
+                if (reader.IsDBNull(i)) writer.WriteNullValue();
+                else if (key == "verified" || key == "requiresReview") writer.WriteBooleanValue(reader.GetInt64(i) != 0);
+                else if (key == "request")
+                {
+                    try { using var json = JsonDocument.Parse(reader.GetString(i)); json.RootElement.WriteTo(writer); }
+                    catch (JsonException) { writer.WriteStringValue(reader.GetString(i)); }
+                }
+                else if (reader.GetValue(i) is long number) writer.WriteNumberValue(number);
+                else writer.WriteStringValue(reader.GetString(i));
+            }
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+    }
+
+    internal void Flush()
+    {
+        if (batch == null) return;
+        var tx = batch; batch = null; batchCount = 0;
+        try { tx.Commit(); } finally { tx.Dispose(); }
+    }
+
+    internal void Finish(bool success, string? detail)
+    {
+        if (id == null) return;
+        Flush();
+        if (success)
+        {
+            // Complete means all applicable steps have an explicit outcome; never erase an uncertain run.
+            if (Scalar("SELECT count(*) FROM steps WHERE runId=$id AND state NOT IN ('Complete','Skipped','Warning')", ("$id", Run)) != 0)
+                throw new IOException("Archive journal still contains unfinished steps; recovery record retained.");
+            Execute("DELETE FROM runs WHERE id=$id OR state='Acknowledged'", ("$id", Run));
+        }
+        else
+        {
+            Execute("UPDATE runs SET state='Review',error=$error WHERE id=$id", ("$error", detail), ("$id", Run));
+            Event("Run", "Review", detail);
+        }
+        id = null;
+    }
+
+    public void Dispose()
+    {
+        try { Flush(); }
+        finally { connection.Dispose(); lease.Dispose(); }
+    }
+}

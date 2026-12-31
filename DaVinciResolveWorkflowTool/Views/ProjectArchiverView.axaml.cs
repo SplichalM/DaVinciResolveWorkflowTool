@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Avalonia;
 using Avalonia.Input;
 using Avalonia.VisualTree;
@@ -20,6 +21,30 @@ public partial class ProjectArchiverView : UserControl
         InitializeComponent();
         LayoutUpdated += PreserveSharedSettingsPosition;
         Unloaded += (_, _) => scrollAnchorProject = null;
+    }
+
+    private bool flashingCapacity;
+    private async void BlockedArchivePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is not ViewModels.ProjectArchiverViewModel model || !model.ArchiveCapacityBlocked ||
+            !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+        await FlashCapacityGaugeAsync();
+    }
+
+    internal async System.Threading.Tasks.Task FlashCapacityGaugeAsync()
+    {
+        // The actual Archive Project button remains disabled. The transparent overlay
+        // only provides brief feedback; it cannot start an archive or change selection.
+        if (flashingCapacity || this.FindControl<Viewbox>("ArchiveCapacityGauge") is not { } gauge) return;
+        flashingCapacity = true;
+        try
+        {
+            gauge.Opacity = 0.28;
+            await System.Threading.Tasks.Task.Delay(220);
+            gauge.Opacity = 1;
+        }
+        finally { gauge.Opacity = 1; flashingCapacity = false; }
     }
 
     private void PreserveSharedSettingsPosition(object? sender, EventArgs e)
@@ -79,6 +104,13 @@ public partial class ProjectArchiverView : UserControl
             model.SelectCard(project);
     }
 
+    private async void ArchiveResultClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (DataContext is not ViewModels.ProjectArchiverViewModel model || model.SelectedProject is not { IsArchived: true } project) return;
+        try { await model.OpenArchivedResultAsync(project); }
+        catch (Exception ex) { await ShowArchiveDetailsAsync("Archive result unavailable", "The archive result could not be read. Existing files were retained.", ex.Message); }
+    }
+
     private void CloseClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (DataContext is ViewModels.ProjectArchiverViewModel model) model.ClosePanel();
@@ -104,6 +136,182 @@ public partial class ProjectArchiverView : UserControl
 
     private void OptimizedInfoClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.OptimizedInfo = !model.OptimizedInfo; }
+
+    private void CancelArchiveClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.CancelArchive(); }
+
+    private bool archiveConfirmationOpen;
+
+    private async void ArchiveClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (archiveConfirmationOpen || DataContext is not ViewModels.ProjectArchiverViewModel model || !model.CanArchive) return;
+        archiveConfirmationOpen = true;
+        try
+        {
+            var initialSelection = model.SelectedProject;
+            await model.RecheckArchiveCapacityAsync();
+            if (!ReferenceEquals(initialSelection, model.SelectedProject)) return;
+            if (model.ArchiveCapacityBlocked) { await FlashCapacityGaugeAsync(); return; }
+            var confirmation = await model.GetArchiveConfirmationAsync();
+            if (confirmation == null || !ReferenceEquals(initialSelection, model.SelectedProject) || TopLevel.GetTopLevel(this) is not Window parent) return;
+            if (!await CreateArchiveConfirmationDialog(confirmation).ShowDialog<bool>(parent)) return;
+            await model.RecheckArchiveCapacityAsync();
+            if (model.ArchiveCapacityBlocked) { await FlashCapacityGaugeAsync(); return; }
+            if (!ReferenceEquals(initialSelection, model.SelectedProject) || (await model.GetArchiveConfirmationAsync())?.Signature != confirmation.Signature)
+            {
+                await ShowArchiveDetailsAsync("Archive settings changed", "Review the updated settings and try again. No archive was started.", "The selected projects, destinations or options changed after confirmation.");
+                return;
+            }
+            await model.ArchiveProjectAsync(ConfirmLibrarySwitchAsync, ShowArchiveErrorAsync, ChooseRecoveryAsync, confirmedRequest: confirmation.Signature);
+        }
+        catch (Exception ex)
+        {
+            await ShowArchiveDetailsAsync("Archive request interrupted", "Review the details, refresh and retry if appropriate.", ex.Message);
+        }
+        finally { archiveConfirmationOpen = false; }
+    }
+
+    internal static Window CreateArchiveConfirmationDialog(ViewModels.ProjectArchiverViewModel.ArchiveConfirmation confirmation)
+    {
+        var dialog = new Window
+        {
+            Title = "Confirm Archive", Width = 760, Height = 645, MinWidth = 480, MinHeight = 420,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var cancel = new Button { Content = "Cancel", IsCancel = true };
+        var start = new Button { Content = "Start", Classes = { "primary" } };
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"), RowSpacing = 16, Margin = new Thickness(18) };
+        layout.Children.Add(new TextBlock { Text = "Archive Settings", FontSize = 23, FontWeight = Avalonia.Media.FontWeight.SemiBold });
+        var content = new StackPanel { Spacing = 11 };
+        Border Divider()
+        {
+            var divider = new Border { Height = 1, Margin = new Thickness(0, 3) };
+            if (Application.Current?.TryFindResource("PanelDividerBrush", out var brush) == true && brush is Avalonia.Media.IBrush dividerBrush)
+                divider.Background = dividerBrush;
+            else divider.Background = Avalonia.Media.Brush.Parse("#333438");
+            return divider;
+        }
+        string[] titles = ["Project Selection", "Folders", "Archive Options"];
+        for (int i = 0; i < confirmation.Sections.Length; i++)
+        {
+            var section = confirmation.Sections[i];
+            if (content.Children.Count > 0) content.Children.Add(Divider());
+            var rows = new StackPanel { Spacing = 5 };
+            rows.Children.Add(new TextBlock { Text = titles[i], FontWeight = Avalonia.Media.FontWeight.SemiBold,
+                Foreground = Avalonia.Media.Brush.Parse("#DF5140"), Margin = new Thickness(0, 0, 0, 3) });
+            foreach (var (label, value) in section)
+            {
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("135,*"), ColumnSpacing = 10 };
+                row.Children.Add(new TextBlock { Text = label, Classes = { "muted" }, TextWrapping = Avalonia.Media.TextWrapping.Wrap });
+                var data = new TextBlock { Text = value, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+                Grid.SetColumn(data, 1); row.Children.Add(data); rows.Children.Add(row);
+            }
+            content.Children.Add(rows);
+        }
+        content.Children.Add(Divider());
+        var warning = new TextBlock { Text = confirmation.Warning, TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            Foreground = confirmation.Move ? Avalonia.Media.Brush.Parse("#DF5140") : Avalonia.Media.Brush.Parse("#DEDEE0") };
+        var warningPanel = new Border { Classes = { "panel" }, Padding = new Thickness(12, 9), Child = warning };
+        Grid.SetRow(warningPanel, 2); layout.Children.Add(warningPanel);
+        var scroll = new ScrollViewer { Content = content, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+        Grid.SetRow(scroll, 1); layout.Children.Add(scroll);
+        var buttons = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right, Spacing = 8, Children = { cancel, start } };
+        Grid.SetRow(buttons, 3); layout.Children.Add(buttons); dialog.Content = layout;
+        cancel.Click += (_, _) => dialog.Close(false);
+        start.Click += (_, _) => dialog.Close(true);
+        return dialog;
+    }
+
+    private async System.Threading.Tasks.Task<ArchiveRecoveryChoice> ChooseRecoveryAsync(ArchiveRecovery recovery, bool canResume)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window parent) return ArchiveRecoveryChoice.Cancel;
+        var dialog = new Window
+        {
+            Title = "Interrupted Archive", Width = 780, Height = 500, MinWidth = 480, MinHeight = 300,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var cancel = new Button { Content = "Cancel" };
+        var start = new Button { Content = recovery.Unsafe ? "Reviewed – Start New" : "Start New", IsEnabled = !recovery.NativeSessionStillRunning };
+        var resume = new Button { Content = "Resume verified copy", IsVisible = canResume, Classes = { "primary" } };
+        var details = new TextBox { Text = recovery.Details, IsReadOnly = true, AcceptsReturn = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+        ScrollViewer.SetVerticalScrollBarVisibility(details, Avalonia.Controls.Primitives.ScrollBarVisibility.Auto);
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 12, Margin = new Thickness(18) };
+        layout.Children.Add(new TextBlock
+        {
+            Text = recovery.Unsafe
+                ? "The previous operation may have changed Resolve or source data. Save and restart Resolve, inspect the original projects and archive paths below, and start a fresh operation only after confirming the prior action has stopped. No old files will be removed automatically."
+                : "An archive was interrupted. Resume rechecks the library, project, source and copied files. Start New keeps the incomplete archive untouched. Cancel leaves everything as is.",
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+        });
+        Grid.SetRow(details, 1); layout.Children.Add(details);
+        var buttons = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right, Spacing = 8, Children = { cancel, start, resume } };
+        Grid.SetRow(buttons, 2); layout.Children.Add(buttons); dialog.Content = layout;
+        cancel.Click += (_, _) => dialog.Close(ArchiveRecoveryChoice.Cancel);
+        start.Click += (_, _) => dialog.Close(ArchiveRecoveryChoice.StartNew);
+        resume.Click += (_, _) => dialog.Close(ArchiveRecoveryChoice.Resume);
+        return await dialog.ShowDialog<ArchiveRecoveryChoice>(parent);
+    }
+
+    private System.Threading.Tasks.Task ShowArchiveErrorAsync(string details) =>
+        ShowArchiveDetailsAsync("Archive verification failed",
+            "The archive could not be completed or verified. Review the details below; any incomplete copy is kept for inspection.", details);
+
+    private async System.Threading.Tasks.Task ShowArchiveDetailsAsync(string title, string summary, string details)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window parent) return;
+        var dialog = new Window
+        {
+            Title = title, Width = 780, Height = 470, MinWidth = 420, MinHeight = 250,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var close = new Button { Content = "Close", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
+        var text = new TextBox
+        {
+            Text = details, IsReadOnly = true, AcceptsReturn = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            FontFamily = Avalonia.Media.FontFamily.Default
+        };
+        ScrollViewer.SetVerticalScrollBarVisibility(text, Avalonia.Controls.Primitives.ScrollBarVisibility.Auto);
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 12, Margin = new Thickness(18) };
+        layout.Children.Add(new TextBlock
+        {
+            Text = summary,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+        });
+        Grid.SetRow(text, 1); layout.Children.Add(text);
+        Grid.SetRow(close, 2); layout.Children.Add(close);
+        dialog.Content = layout;
+        close.Click += (_, _) => dialog.Close();
+        await dialog.ShowDialog(parent);
+    }
+
+    private async System.Threading.Tasks.Task<bool> ConfirmLibrarySwitchAsync(
+        Infrastructure.ResolveAdapter.ResolveLibrarySwitch change)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window parent) return false;
+        var dialog = new Window
+        {
+            Title = "Switch Project Library", Width = 430, SizeToContent = SizeToContent.Height,
+            CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var cancel = new Button { Content = "Cancel", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
+        var proceed = new Button { Content = "Continue", Classes = { "primary" } };
+        var message = new TextBlock
+        {
+            Text = $"The active Resolve project library must be switched before continuing.\n\nCurrent: {change.Current}\nRequired: {change.Required}\n\nSave and close any open project in DaVinci Resolve first. Then click Continue to switch libraries and start archiving, or Cancel to stop the operation.",
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+        };
+        dialog.Content = new StackPanel
+        {
+            Margin = new Avalonia.Thickness(18), Spacing = 16,
+            Children = { message, new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal,
+                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right, Spacing = 8, Children = { cancel, proceed } } }
+        };
+        cancel.Click += (_, _) => dialog.Close(false);
+        proceed.Click += (_, _) => dialog.Close(true);
+        return await dialog.ShowDialog<bool>(parent);
+    }
 
     private void SharedStrategyClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     { if (DataContext is ViewModels.ProjectArchiverViewModel model) model.ToggleSharedStrategy(); }

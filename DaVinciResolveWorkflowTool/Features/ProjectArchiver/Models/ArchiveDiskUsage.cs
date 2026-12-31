@@ -11,6 +11,10 @@ public sealed record ArchiveDiskUsage(DiskCapacity Destination, long? ArchiveByt
 
     public bool Ready => Destination.Ready && ArchiveBytes is >= 0;
     public bool OverCapacity => Ready && ArchiveBytes!.Value > Destination.Free;
+    public long MissingBytes => OverCapacity ? ArchiveBytes!.Value - Destination.Free : 0;
+    public string CapacityWarning => OverCapacity
+        ? Services.ArchiveSpace.Details(Destination.VolumeName ?? "destination disk", ArchiveBytes!.Value, Destination.Free)
+        : "";
     public string Percent => Ready
         ? $"{((decimal)Destination.Total - Destination.Free + ArchiveBytes!.Value) / Destination.Total:P0}"
         : "—";
