@@ -9,6 +9,7 @@ import tempfile
 import zipfile
 import shutil
 import struct
+import subprocess
 import xml.parsers.expat
 from collections import Counter
 from collections import defaultdict
@@ -787,6 +788,45 @@ def import_owned(pm, database, folder, snapshot, name, prior_names, excluded_ids
     verify_temp_project(pm, database, folder, names, name, project_id)
     return project, project_id
 
+def verify_saved_isolation(request, folder, name, project_id, paths, temporary=False):
+    """Verify the closed project's durable absolute paths using the catalog's read-only parser."""
+    if temporary:
+        require(re.fullmatch(re.escape(TRANSFER_PREFIX) + r"[0-9a-f]{32}", folder) and os.path.basename(name) == name,
+                "Invalid temporary project database route")
+        relative = os.path.relpath(request["SourceFolder"], request["LibraryPath"]).split(os.sep)
+        require(len(relative) >= 4 and relative[0].lower() == "users" and relative[2].lower() == "projects",
+                "Invalid project library route")
+        path = os.path.join(request["LibraryPath"], *relative[:3], folder, name, "Project.db")
+    else:
+        path = os.path.join(request["SourceFolder"], "Project.db")
+    require(unlinked_path(path) and os.path.isfile(path), "Saved isolation database unavailable")
+    digest = database_digest(path)
+    command = json.loads(require(os.environ.get("WORKFLOW_TOOL_PATH_READER"), "Saved working path reader unavailable"))
+    require(isinstance(command, list) and all(isinstance(v, str) and v for v in command), "Invalid saved path reader")
+    result = subprocess.run(command + ["--read-saved-working-paths", path, project_id, digest], capture_output=True,
+                            text=True, encoding="utf-8", timeout=60, check=False)
+    require(result.returncode == 0, "Could not verify saved working folders: " + result.stderr.strip())
+    saved = json.loads(result.stdout)
+    aliases = {"perfcacheclipslocation": "Cache", "cacheclippath": "Cache", "cachefileslocation": "Cache", "cachefilelocation": "Cache",
+               "colorgallerystillslocation": "Gallery", "gallerystillspath": "Gallery", "gallerystilllocation": "Gallery", "gallerystillslocation": "Gallery",
+               "proxymediapath": "Proxy", "proxymedialocation": "Proxy", "proxymediafolder": "Proxy", "perfproxymedialocation": "Proxy"}
+    for key, target in paths.items():
+        kind = aliases.get(key.lower())
+        require(kind and isinstance(saved.get(kind), str) and os.path.isabs(saved[kind]) and norm(saved[kind]) == target,
+                "Resolve did not persist isolated working folder: " + key)
+    # When the API has no proxy-folder setter, unlinking protects clip bindings, but
+    # an existing generation folder still cannot be handed to native deletion unisolated.
+    if not any(aliases.get(key.lower()) == "Proxy" for key in paths) and saved.get("Proxy"):
+        proxy = saved["Proxy"]
+        require(isinstance(proxy, str) and os.path.isabs(proxy), "Saved proxy folder is not an absolute path")
+        try:
+            os.stat(proxy)
+        except FileNotFoundError:
+            pass
+        else:
+            raise RuntimeError("An existing proxy generation folder could not be isolated")
+    require(database_digest(path) == digest, "Saved isolation database changed while verifying")
+
 def clean_import(pm, database, folder, name, project_id, request, owned_names):
     """Delete an identified temporary project only after isolating its effective cache paths."""
     project_id = verified_id(project_id)
@@ -825,18 +865,25 @@ def clean_import(pm, database, folder, name, project_id, request, owned_names):
                 guard(pm)
         verify_temp_project(pm, database, folder, owned_names, name, project_id)
         require(pm.SaveProject(), "Could not save temporary cleanup settings")
-        require(pm.CloseProject(project), "Could not close temporary project")
-        project = None
-        open_transfer_folder(pm, database, folder)
-        verify_transfer_context(pm, database, folder, owned_names)
-        project = require(pm.LoadProject(name), "Could not verify temporary cleanup settings")
-        require(identity(project) == project_id and project.GetName() == name, "Temporary project identity changed")
-        require(all(norm(project.GetSetting(k) or "") == v for k, v in paths.items()),
-                "Resolve did not retain isolated working folders")
-        require(not any(proxy for _, _, proxy in clips(project)), "Temporary proxy link remained")
-        verify_temp_project(pm, database, folder, owned_names, name, project_id)
-        require(pm.CloseProject(project), "Could not close temporary project for deletion")
-        project = None
+        if isinstance(pm, GuardedManager):
+            verify_temp_project(pm, database, folder, owned_names, name, project_id)
+            require(not any(proxy for _, _, proxy in clips(project)), "Temporary proxy link remained")
+            require(pm.CloseProject(project), "Could not close temporary project")
+            project = None
+            verify_saved_isolation(request, folder, name, project_id, paths, temporary=True)
+        else:
+            require(pm.CloseProject(project), "Could not close temporary project")
+            project = None
+            open_transfer_folder(pm, database, folder)
+            verify_transfer_context(pm, database, folder, owned_names)
+            project = require(pm.LoadProject(name), "Could not verify temporary cleanup settings")
+            require(identity(project) == project_id and project.GetName() == name, "Temporary project identity changed")
+            require(all(norm(project.GetSetting(k) or "") == v for k, v in paths.items()),
+                    "Resolve did not retain isolated working folders")
+            require(not any(proxy for _, _, proxy in clips(project)), "Temporary proxy link remained")
+            verify_temp_project(pm, database, folder, owned_names, name, project_id)
+            require(pm.CloseProject(project), "Could not close temporary project for deletion")
+            project = None
         verify_transfer_context(pm, database, folder, owned_names)
         check_current(pm, request)
         require(pm.DeleteProject(name), "Resolve did not remove temporary project")
@@ -1053,9 +1100,9 @@ def relink(pm, request):
             try:
                 clean_import(pm, database, temp, temp_name, temp_id, request, remaining_names)
                 remaining_names.remove(temp_name)
-            except Exception:
+            except Exception as exc:
                 # A failed identity/path check must never fall back to folder deletion.
-                retained.append(temp_name)
+                retained.append(temp_name + ": " + str(exc))
     return {"Success": True, "Warning": "Temporary Resolve projects retained for safety: " + ", ".join(retained) if retained else None}
 
 def database_digest(path):
@@ -1198,14 +1245,21 @@ def remove_isolated(pm, request):
                 guard(pm)
         verify_current()
         require(pm.SaveProject(), "Could not save isolated source project settings")
-        require(pm.CloseProject(project), "Could not close source project")
-        project = reopen()
-        require(all(norm(project.GetSetting(k) or "") == v for k, v in isolated.items()),
-                "Resolve did not retain isolated working folders")
-        require(not any(proxy for _, _, proxy in clips(project)), "Original proxy link remained")
-        verify_current()
-        require(pm.CloseProject(project), "Could not close source project before deletion")
-        project = None
+        if isinstance(pm, GuardedManager):
+            verify_current()
+            require(not any(proxy for _, _, proxy in clips(project)), "Original proxy link remained")
+            require(pm.CloseProject(project), "Could not close source project")
+            project = None
+            verify_saved_isolation(request, folder, name, project_id, isolated)
+        else:
+            require(pm.CloseProject(project), "Could not close source project")
+            project = reopen()
+            require(all(norm(project.GetSetting(k) or "") == v for k, v in isolated.items()),
+                    "Resolve did not retain isolated working folders")
+            require(not any(proxy for _, _, proxy in clips(project)), "Original proxy link remained")
+            verify_current()
+            require(pm.CloseProject(project), "Could not close source project before deletion")
+            project = None
         verify_inventory(names)
         check_current(pm, request)
         # A crash from this point onwards is ambiguous; never retry the deletion blindly.

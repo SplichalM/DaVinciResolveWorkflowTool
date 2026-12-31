@@ -67,6 +67,26 @@ public sealed class ProjectCatalogTests
     }
 
     [TestMethod]
+    public void OnlyProvenPrivateTransferCopiesAreExcludedFromMembership()
+    {
+        var scratch = Directory.CreateTempSubdirectory("resolve-archive-");
+        try
+        {
+            var cleanup = Directory.CreateDirectory(Path.Combine(scratch.FullName, "cleanup-test"));
+            var cache = Directory.CreateDirectory(Path.Combine(cleanup.FullName, "CacheClip")).FullName;
+            var gallery = Directory.CreateDirectory(Path.Combine(cleanup.FullName, "Gallery")).FullName;
+            var folder = Path.Combine(Library, "Users", "guest", "Projects", "__WorkflowTool_ArchiveTransfer_" + new string('a',32), "copy");
+            var copy = new ProjectArchiverDataModel("copy", "id", [Root], 1, 0, 1, null)
+                { ProjectFileFolder = folder, OfflineCachePath = cache, OfflineGalleryPath = gallery };
+            Assert.IsTrue(ProjectArchiverService.IsProvenPrivateTransfer(copy, Library));
+            Assert.IsFalse(ProjectArchiverService.IsProvenPrivateTransfer(copy with { ProjectFileFolder = folder.Replace("__WorkflowTool_ArchiveTransfer_", "UserProject_") }, Library));
+            Assert.IsFalse(ProjectArchiverService.IsProvenPrivateTransfer(copy with { OfflineGalleryPath = Root }, Library));
+            Assert.IsFalse(ProjectArchiverService.IsProvenPrivateTransfer(copy with { OfflineCachePath = null }, Library));
+        }
+        finally { scratch.Delete(true); }
+    }
+
+    [TestMethod]
     public void CountsUnusedPoolMediaAndKeepsTimelineCountSeparate()
     {
         var unused = Path.Combine(temp.FullName, "unused.mov");

@@ -79,6 +79,29 @@ public class ProjectSetupPathsTests
     }
 
     [TestMethod]
+    public void SavedIsolationReaderBindsWorkingPathsToExactProjectAndHash()
+    {
+        var temp = Directory.CreateTempSubdirectory("saved-isolation-test-");
+        try
+        {
+            var database = Path.Combine(temp.FullName, "Project.db");
+            var id = Guid.NewGuid().ToString();
+            using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString()))
+            {
+                db.Open(); using var cmd = db.CreateCommand();
+                cmd.CommandText = "CREATE TABLE SM_Project(SM_Project_id TEXT); INSERT INTO SM_Project VALUES ($id); CREATE TABLE SM_Config(FieldsBlob BLOB); INSERT INTO SM_Config VALUES ($blob)";
+                cmd.Parameters.AddWithValue("$id", id); cmd.Parameters.AddWithValue("$blob", Fixture("gallery", "cache", "proxy")); cmd.ExecuteNonQuery();
+            }
+            var hash = ArchiveFileTransfer.Hash(database, default);
+            using var json = System.Text.Json.JsonDocument.Parse(SavedWorkingPathReader.Read(database, id, hash));
+            Assert.AreEqual("cache", json.RootElement.GetProperty("Cache").GetString());
+            Assert.ThrowsExactly<IOException>(() => SavedWorkingPathReader.Read(database, Guid.NewGuid().ToString(), hash));
+            Assert.ThrowsExactly<IOException>(() => SavedWorkingPathReader.Read(database, id, new string('A', 64)));
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [TestMethod]
     public void ReadsNamedSetupPathsAndRejectsTruncatedEnvelope()
     {
         using var db = new SqliteConnection("Data Source=:memory:"); db.Open();

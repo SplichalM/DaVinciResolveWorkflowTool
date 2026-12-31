@@ -13,6 +13,13 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // A read-only child used by the Resolve bridge; never open the UI or acquire its gate.
+        if (args.Length == 4 && args[0] == "--read-saved-working-paths")
+        {
+            try { Console.WriteLine(Features.ProjectArchiver.Services.SavedWorkingPathReader.Read(args[1], args[2], args[3])); }
+            catch (Exception e) { Console.Error.WriteLine(e.Message); Environment.ExitCode = 1; }
+            return;
+        }
         var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (string.IsNullOrEmpty(root)) throw new DirectoryNotFoundException("Local application data unavailable.");
         using var instance = SingleInstanceGate.Enter(Path.Combine(root, "DaVinciResolveWorkflowTool"), RequestActivation);
