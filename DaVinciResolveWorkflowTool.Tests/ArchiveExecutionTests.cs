@@ -860,26 +860,30 @@ public sealed class ArchiveExecutionTests
         resumed.OpenInterruptedResult(prior.Id);
         int closeCalls = 0, lockWaits = 0;
         Microsoft.Win32.SafeHandles.SafeFileHandle? lingeringLock = null;
+        FileStream? lingeringFile = null;
         try
         {
             await resumed.ResumeFinalCleanupAsync(prior, default, progress: message =>
             {
                 if (!message.StartsWith("Waiting for Windows to release the original folder", StringComparison.Ordinal)) return;
                 lockWaits++;
-                lingeringLock?.Dispose(); // Windows releases a real directory handle only after the first rename fails.
+                lingeringFile?.Dispose();
+                lingeringLock?.Dispose(); // Release the actual non-delete-sharing handles after the first rename fails.
             }, closeResolve: _ =>
             {
                 closeCalls++;
                 if (unlockAfterClose)
                 {
-                    // Read attributes, share read and write but NOT delete, open an existing directory.
-                    lingeringLock = CreateFileW(f.Root, 0x80, 3, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+                    // An attributes-only handle does not participate in sharing checks. Open
+                    // the directory for actual generic read and a media file without delete sharing.
+                    lingeringLock = CreateFileW(f.Root, 0x80000000, 3, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
                     Assert.IsFalse(lingeringLock.IsInvalid, "Could not hold the Windows source-directory handle.");
+                    lingeringFile = File.Open(f.Media, FileMode.Open, FileAccess.Read, FileShare.Read);
                 }
                 return Task.CompletedTask;
             }, verifyLibrary: (_, _, _, _, _) => { });
         }
-        finally { lingeringLock?.Dispose(); }
+        finally { lingeringFile?.Dispose(); lingeringLock?.Dispose(); }
         Assert.AreEqual(1, closeCalls);
         Assert.AreEqual(unlockAfterClose ? 1 : 0, lockWaits);
         Assert.IsFalse(Directory.Exists(f.Root));
