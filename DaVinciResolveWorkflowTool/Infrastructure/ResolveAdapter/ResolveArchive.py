@@ -298,8 +298,10 @@ def read_working_paths(project):
         require(len(set(paths)) <= 1, "Conflicting Resolve working folder settings")
         require(paths or not required, "Required Resolve working folder is empty")
         return (paths[0] if paths else None), bool(keys)
-    cache, _ = read(("perfCacheClipsLocation", "cacheClipPath", "cacheFilesLocation", "cacheFileLocation"), True)
-    gallery, _ = read(("colorGalleryStillsLocation", "galleryStillsPath", "galleryStillLocation"), True)
+    # Missing paths can be obtained from the exact saved Project.db after export.
+    # Invalid or contradictory live paths still fail closed.
+    cache, _ = read(("perfCacheClipsLocation", "cacheClipPath", "cacheFilesLocation", "cacheFileLocation"), False)
+    gallery, _ = read(("colorGalleryStillsLocation", "galleryStillsPath", "galleryStillLocation", "galleryStillsLocation"), False)
     proxy, known = read(("proxyMediaPath", "proxyMediaLocation", "proxyMediaFolder", "perfProxyMediaLocation"), False)
     optimized, _ = read(("optimizedMediaPath", "optimizedMediaLocation", "optimizedMediaFolder"), False)
     return {"Cache": cache, "Gallery": gallery, "Proxy": proxy, "Optimized": optimized, "ProxyKnown": known}
@@ -637,7 +639,7 @@ def gallery_export_dependencies(project, snapshot, root):
     for ident in ids:
         if not any(n.startswith("stills/" + ident + ".") and not n.endswith(".xml") for n in names):
             warnings.append("Native DRP lacks a picture for Gallery still " + ident)
-    candidates, complete = gallery_matches(root, ids)
+    candidates, complete = gallery_matches(root, ids) if root else ({ident: [] for ident in ids}, False)
     if not complete:
         warnings.append("Gallery directory could not be completely verified")
     for ident in ids:
