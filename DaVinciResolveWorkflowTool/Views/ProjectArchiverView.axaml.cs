@@ -170,8 +170,30 @@ public partial class ProjectArchiverView : UserControl
         var cancel = new Button { Content = "Cancel", IsCancel = true };
         var start = new Button { Content = "Start", Classes = { "primary" } };
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"), RowSpacing = 16, Margin = new Thickness(18) };
-        layout.Children.Add(new TextBlock { Text = "Review archive settings", FontSize = 23, FontWeight = Avalonia.Media.FontWeight.SemiBold });
-        var content = new TextBlock { Text = confirmation.Summary, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+        layout.Children.Add(new TextBlock { Text = "Archive Settings", FontSize = 23, FontWeight = Avalonia.Media.FontWeight.SemiBold });
+        var content = new StackPanel { Spacing = 11 };
+        Border Divider()
+        {
+            var divider = new Border { Height = 1, Margin = new Thickness(0, 3) };
+            if (Application.Current?.TryFindResource("PanelDividerBrush", out var brush) == true && brush is Avalonia.Media.IBrush dividerBrush)
+                divider.Background = dividerBrush;
+            else divider.Background = Avalonia.Media.Brush.Parse("#333438");
+            return divider;
+        }
+        foreach (var section in confirmation.Sections)
+        {
+            if (content.Children.Count > 0) content.Children.Add(Divider());
+            var rows = new StackPanel { Spacing = 5 };
+            foreach (var (label, value) in section)
+            {
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("135,*"), ColumnSpacing = 10 };
+                row.Children.Add(new TextBlock { Text = label, Classes = { "muted" }, TextWrapping = Avalonia.Media.TextWrapping.Wrap });
+                var data = new TextBlock { Text = value, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+                Grid.SetColumn(data, 1); row.Children.Add(data); rows.Children.Add(row);
+            }
+            content.Children.Add(rows);
+        }
+        content.Children.Add(Divider());
         var warning = new TextBlock { Text = confirmation.Warning, TextWrapping = Avalonia.Media.TextWrapping.Wrap,
             Foreground = confirmation.Move ? Avalonia.Media.Brush.Parse("#DF5140") : Avalonia.Media.Brush.Parse("#DEDEE0") };
         Grid.SetRow(warning, 2); layout.Children.Add(warning);

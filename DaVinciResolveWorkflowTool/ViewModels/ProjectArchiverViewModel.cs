@@ -239,7 +239,10 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         archiveExecution?.Cancel();
         SetArchiveProgress("Stopping safely. Copied data will be retained.");
     }
-    internal sealed record ArchiveConfirmation(string Signature, string Summary, string Warning, bool Move);
+    internal sealed record ArchiveConfirmation(string Signature, (string Label, string Value)[][] Sections, string Warning, bool Move)
+    {
+        public string Summary => string.Join("\n\n", Sections.Select(section => string.Join("\n", section.Select(row => $"{row.Label}: {row.Value}"))));
+    }
 
     private ArchiveOptions CaptureArchiveOptions(Project[] chosen) => new(
         ArchiveFileTransfer.Name(PlannedArchiveName), RequestedName ?? (MatchNamesActive ? PlannedArchiveName : chosen[0].Name),
@@ -264,26 +267,25 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         var names = string.Join("\n", chosen.Select(p =>
         {
             var target = chosen.Length == 1 ? options.ResolveName : p.Name;
-            return p.Name == target ? p.Name + " (unchanged)" : p.Name + " → " + target;
+            var name = p.Name == target ? p.Name : p.Name + " \u2192 " + target;
+            var format = string.Join("  |  ", p.Resolutions.Concat(p.Rates.Select(rate => rate + " fps")));
+            return format.Length == 0 ? name : name + "\n" + format;
         }));
-        var summary = $"Mode: {(options.Move ? "Move" : "Copy")}\n" +
-            $"Projects ({chosen.Length}):\n{names}\n\n" +
-            $"Project Folder: {header.ProjectFolder}\nArchive Folder: {header.ArchiveFolder}\n" +
-            $"Resolve Project Library: {settings.ResolveProjectFilesFolder}\n\n" +
-            $"Estimated size: {ArchiveTotalDisplay}\n" +
-            $"Project naming: {(RequestedName != null ? "Custom name" : UnifyNamesLabel)}\n" +
-            $"Proxy Media: {YesNo(options.Proxy)}\nRender Cache: {YesNo(options.Cache)}\nOptimized Media: {YesNo(options.Optimized)}\n" +
-            (group.Length > 1 ? $"Shared projects: {SharedStrategyLabel} ({chosen.Length}/{group.Length})\n" : "") +
-            "\nExternal media and required dependencies will be checked and included where supported. Original media filenames are preserved; collision handling is recorded in the result. Unresolved dependencies are reported.";
-        var retained = chosen.SelectMany(ArchiveFileTransfer.RetainedWorkingMedia).Distinct().ToArray();
-        var warning = !options.Move ? "Copy keeps all original projects and files." :
-            "Move removes the selected original Resolve projects only after the archive is verified. " +
-            (ShowSharedRetentionWarning ? "The shared working folder will be retained because other projects still use it. " :
-                "The working folder may be removed only after all dependencies and archive files are verified. ") +
-            "External source files and external Resolve working media will not be deleted." +
-            (retained.Length == 0 ? "" : " External configured folders retained: " + string.Join(", ", retained) + ".");
+        var projects = new List<(string, string)> { ("Mode", options.Move ? "Move" : "Copy"), ($"Projects ({chosen.Length})", names) };
+        if (group.Length > 1) projects.Add(("Selection", $"{SharedStrategyLabel} ({chosen.Length}/{group.Length})"));
+        (string, string)[][] sections = [projects.ToArray(),
+            [("Project Folder", header.ProjectFolder), ("Archive Folder", header.ArchiveFolder), ("Resolve Library", settings.ResolveProjectFilesFolder)],
+            [("Estimated size", ArchiveTotalDisplay), ("Naming", RequestedName != null ? "Custom name" : UnifyNamesLabel),
+             ("Proxy Media", YesNo(options.Proxy)), ("Render Cache", YesNo(options.Cache)), ("Optimized Media", YesNo(options.Optimized)),
+             ("External media", "Included where supported"), ("Filename collisions", "Original names retained; paths recorded")]];
+        var retained = options.Move ? chosen.SelectMany(ArchiveFileTransfer.RetainedWorkingMedia).Distinct().ToArray() : [];
+        var warning = !options.Move ? "Original projects and files: Retained" :
+            "Original projects: Removed only after verification\n" +
+            (ShowSharedRetentionWarning ? "Shared project folder: Retained" : "Project folder: Eligible for removal after verification") +
+            "\nExternal sources: Retained" +
+            (retained.Length == 0 ? "" : " (" + string.Join(", ", retained) + ")");
         return new(ArchiveRequestSignature(settings.ProjectFolder, settings.ArchiveFolder, settings.ResolveProjectFilesFolder, options, chosen, group),
-            summary, warning, options.Move);
+            sections, warning, options.Move);
     }
 
     public async Task ArchiveProjectAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch = null, Func<string, Task>? showArchiveError = null,
