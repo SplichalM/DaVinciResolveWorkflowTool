@@ -263,10 +263,6 @@
                 </Grid>
               </StackPanel>
             </Border>
-            <StackPanel IsVisible="{Binding ArchiveCapacityBlocked}" Spacing="4">
-                <TextBlock Text="{Binding ArchiveCapacityWarning}" Foreground="{DynamicResource SelectionAccentBrush}" TextWrapping="Wrap" FontSize="13"/>
-                <Button Content="Recheck disk space" HorizontalAlignment="Left" Click="RecheckSpaceClicked"/>
-            </StackPanel>
             <TextBlock Name="PlannedArchiveName" Text="{Binding PlannedArchiveName}" TextWrapping="Wrap" ToolTip.Tip="{Binding PlannedArchiveName}"/>
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
               <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Center">

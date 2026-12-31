@@ -47,9 +47,6 @@ public partial class ProjectArchiverView : UserControl
         finally { gauge.Opacity = 1; flashingCapacity = false; }
     }
 
-    private async void RecheckSpaceClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
-    { if (DataContext is ViewModels.ProjectArchiverViewModel model) await model.RecheckArchiveCapacityAsync(); }
-
     private void PreserveSharedSettingsPosition(object? sender, EventArgs e)
     {
         var scroll = this.FindControl<ScrollViewer>("ArchiveSettingsPanel");
