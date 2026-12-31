@@ -671,6 +671,107 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    [DataRow("waveform", false)]
+    [DataRow("waveform", true)]
+    [DataRow("ordinary", false)]
+    [DataRow("document", true)]
+    [DataRow("tampered", false)]
+    [DataRow("changed", false)]
+    public async Task PublishedRecoveryCarriesForwardVerifiedRetiredFiles(string kind, bool interruptAfterRetention)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        var options = new ArchiveOptions("Moved", "Original project", false, true, false, true);
+        var signature = System.Text.Json.JsonSerializer.Serialize(new { Archive = f.Archive });
+        var final = Path.Combine(f.Archive, "Moved");
+        var archivedMedia = Path.Combine(final, "Materials", "main.mov");
+        var drive = Path.GetPathRoot(archivedMedia)!;
+        var encoded = Path.Combine("audio", drive[0] + "_", archivedMedia[drive.Length..]);
+        var fileName = kind == "ordinary" ? "ordinary.txt" : "main0_0.mov.pfl";
+        var cacheRelative = Path.Combine(Path.GetDirectoryName(encoded)!, fileName);
+        var cache = Path.Combine(Path.GetDirectoryName(f.External)!, "CacheClip");
+        var retiredSource = kind == "document" ? Path.Combine(f.Root, "Documents", "prior.txt") : Path.Combine(cache, cacheRelative);
+        Fixture.Put(retiredSource, "previous file contents");
+        var project = f.Project with { OfflineCachePath = cache };
+        var resolve = new FakeResolve(f) { DependencyWarnings = ["Requires verification"] };
+        using (var journal = new ArchiveProgressJournal(db, () => []))
+        {
+            journal.Begin(signature, 1, true);
+            journal.Start("Library"); journal.Done("Library"); journal.Start("Selection"); journal.Done("Selection");
+            var first = await new ArchiveExecution(resolve).ExecuteAsync(project, f.Work, f.Archive, "", options, null, default, false, journal);
+            Assert.IsFalse(first.SourceRemoved);
+            var result = journal.ReadProgress().AsResult(first.Warning);
+            journal.PrepareResult(false, first.Warning);
+            Assert.IsTrue(journal.PersistArchiveResult(result, first.Warning, false, allowStaging: false));
+        }
+        var relative = ArchiveResultFile.Read(final).EmbeddedManifest!.Value.GetProperty("SourceFilePaths").EnumerateArray()
+            .Single(e => ArchiveFileTransfer.Paths.Equals(e.GetProperty("Source").GetString(), retiredSource)).GetProperty("Archive").GetString()!;
+        var retiredCopy = Path.Combine(final, relative);
+        Assert.IsTrue(File.Exists(retiredCopy));
+        var mediaIdentity = PhysicalPathSafety.Read(archivedMedia).Identity;
+        if (kind == "changed") File.AppendAllText(retiredSource, " changed");
+        else File.Delete(retiredSource);
+        if (kind == "tampered") File.WriteAllText(retiredCopy, "xrevious file contents");
+        if (interruptAfterRetention)
+        {
+            using var interrupted = new ArchiveProgressJournal(db, () => []);
+            var published = interrupted.Recover()!;
+            Assert.IsTrue(published.PublishedRebuild);
+            interrupted.Begin(signature, 1, true, published, resume: true);
+            interrupted.Paths(staging: final, destination: final, stagingIdentity: PhysicalPathSafety.Identity(final));
+            var plan = ArchiveFileTransfer.Build(project, f.Work, f.Archive, options, [f.Media, f.External], [f.Proxy], default,
+                verifiedExistingDestination: interrupted.VerifiedExistingDestination(f.Archive));
+            Assert.AreEqual(final, interrupted.VerifiedResumeRoot(plan, f.Archive));
+            interrupted.PreparePublishedResumeMarker(final);
+            interrupted.Start("PlaceArchive"); interrupted.Done("PlaceArchive");
+            interrupted.RetainPreviousRelinkExport(f.Archive, default);
+            Assert.IsTrue(File.Exists(retiredCopy));
+            interrupted.PrepareResult(false, "Interrupted after retention");
+        }
+        using var next = new ArchiveProgressJournal(db, () => []);
+        if (kind == "tampered")
+        {
+            // Recover must not allow damaged already-published data to become a basis for Move.
+            try
+            {
+                var damaged = next.Recover()!;
+                if (!damaged.Unsafe)
+                {
+                    next.Begin(signature, 1, true, damaged, resume: true);
+                    next.Start("Library"); next.Done("Library"); next.Start("Selection"); next.Done("Selection");
+                    await Assert.ThrowsExactlyAsync<IOException>(() => new ArchiveExecution(resolve).ExecuteAsync(project, f.Work, f.Archive, "", options, null, default, false, next));
+                }
+            }
+            catch (IOException) { }
+            Assert.IsTrue(File.Exists(f.Media)); Assert.IsFalse(resolve.Removed);
+            return;
+        }
+        var prior = next.Recover()!;
+        Assert.IsTrue(prior.PublishedRebuild);
+        next.Begin(signature, 1, true, prior, resume: true);
+        next.Start("Library"); next.Done("Library"); next.Start("Selection"); next.Done("Selection");
+        resolve.DependencyWarnings = [];
+        if (kind == "changed")
+        {
+            await Assert.ThrowsExactlyAsync<IOException>(() => new ArchiveExecution(resolve).ExecuteAsync(project, f.Work, f.Archive, "", options, null, default, false, next));
+            Assert.IsTrue(File.Exists(f.Media)); Assert.IsFalse(resolve.Removed);
+            Assert.AreEqual("previous file contents", File.ReadAllText(retiredCopy));
+            return;
+        }
+        var completed = await new ArchiveExecution(resolve).ExecuteAsync(project, f.Work, f.Archive, "", options, null, default, false, next);
+        Assert.IsTrue(completed.SourceRemoved, completed.Warning);
+        Assert.AreEqual(mediaIdentity, PhysicalPathSafety.Read(archivedMedia).Identity);
+        Assert.AreEqual("previous file contents", File.ReadAllText(retiredCopy));
+        Assert.AreEqual(relative, next.RetainedPreviousFiles.Single().Path);
+        var progress = next.ReadProgress().AsResult(completed.Warning);
+        next.PrepareResult(true, "Archive verified. Original moved.");
+        Assert.IsTrue(next.PersistArchiveResult(progress, "Archive verified. Original moved.", true, false));
+        var retained = ArchiveResultFile.Read(final).EmbeddedManifest!.Value.GetProperty("RetainedPreviousFiles");
+        Assert.AreEqual(relative, retained.EnumerateArray().Single().GetProperty("Path").GetString());
+    }
+
+    [TestMethod]
     public async Task RecoveryAfterCompletedRelinkReusesVerifiedFilesAndRegeneratesExport()
     {
         if (!OperatingSystem.IsWindows()) return;
