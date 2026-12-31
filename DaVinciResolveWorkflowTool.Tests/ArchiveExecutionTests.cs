@@ -719,7 +719,7 @@ public sealed class ArchiveExecutionTests
         }
         if (legacy)
         {
-            using var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + db);
+            using var connection = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = db, Pooling = false }.ToString());
             connection.Open();
             using var cmd = connection.CreateCommand();
             cmd.CommandText = "DELETE FROM events WHERE step='Recovery' AND state='MoveCleanupCheckpoint'";
