@@ -328,7 +328,8 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         Project[] catalog = [];
         try
         {
-            if (settings.ProjectFolder != saved.Work || settings.ResolveProjectFilesFolder != saved.Library || settings.ArchiveFolder != saved.Archive)
+            var folders = await ReadArchiveFoldersAsync();
+            if (folders.ProjectFolder != saved.Work || folders.ResolveProjectFilesFolder != saved.Library || folders.ArchiveFolder != saved.Archive)
                 throw new System.IO.IOException("The saved folder settings changed. Restore the original settings before continuing.");
             catalog = await Task.Run(() => RecoveryCatalog(saved.Library, saved.Work));
             Project Match(SavedProject savedProject) => catalog.SingleOrDefault(p => p.Id == savedProject.Id && p.Name == savedProject.Name &&
@@ -467,13 +468,16 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         Group = group.Select(p => p.Id).ToArray()
     });
 
-    internal ArchiveConfirmation? GetArchiveConfirmation()
+    internal async Task<ArchiveConfirmation?> GetArchiveConfirmationAsync()
     {
         if (!CanArchive || selected == null || settings == null) return null;
+        var initial = selected;
+        var folders = await ReadArchiveFoldersAsync();
+        if (!CanArchive || !ReferenceEquals(initial, selected)) return null;
         var chosen = ShowSharedProjectSettings ? SelectedSharedProjects : [selected];
         var group = ShowSharedProjectSettings ? SharedProjectChoices.Select(c => c.Project).ToArray() : [];
         var options = CaptureArchiveOptions(chosen);
-        var header = ArchiveHeader(chosen, settings.ArchiveFolder, options.FolderName);
+        var header = ArchiveHeader(chosen, folders.ArchiveFolder, options.FolderName);
         string YesNo(bool value) => value ? "Included" : "Not included";
         var names = string.Join("\n", chosen.Select(p =>
         {
@@ -485,7 +489,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         var projects = new List<(string, string)> { ("Mode", options.Move ? "Move" : "Copy"), ($"Projects ({chosen.Length})", names) };
         if (group.Length > 1) projects.Add(("Selection", $"{SharedStrategyLabel} ({chosen.Length}/{group.Length})"));
         (string, string)[][] sections = [projects.ToArray(),
-            [("Project Folder", header.ProjectFolder), ("Archive Folder", header.ArchiveFolder), ("Resolve Library", settings.ResolveProjectFilesFolder)],
+            [("Project Folder", header.ProjectFolder), ("Archive Folder", header.ArchiveFolder), ("Resolve Library", folders.ResolveProjectFilesFolder)],
             [("Estimated size", ArchiveTotalDisplay), ("Naming", RequestedName != null ? "Custom name" : UnifyNamesLabel),
              ("Proxy Media", YesNo(options.Proxy)), ("Render Cache", YesNo(options.Cache)), ("Optimized Media", YesNo(options.Optimized)),
              ("External media", "Included where supported"), ("Filename collisions", "Original names retained; paths recorded")]];
@@ -494,8 +498,15 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             (ShowSharedRetentionWarning ? "Move removes selected projects only after verification. Shared folder and external sources are retained." :
                 "Move removes originals only after verification. External sources are retained.") +
             (retained.Length == 0 ? "" : " External folders: " + string.Join(", ", retained) + ".");
-        return new(ArchiveRequestSignature(settings.ProjectFolder, settings.ArchiveFolder, settings.ResolveProjectFilesFolder, options, chosen, group),
+        return new(ArchiveRequestSignature(folders.ProjectFolder, folders.ArchiveFolder, folders.ResolveProjectFilesFolder, options, chosen, group),
             sections, warning, options.Move);
+    }
+
+    private async Task<SettingsService.FolderSettings> ReadArchiveFoldersAsync()
+    {
+        try { return await Task.Run(() => settings!.ReadFolders()); }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or System.IO.IOException or UnauthorizedAccessException or InvalidOperationException)
+        { throw new System.IO.IOException("Settings unavailable. No archive can start until settings are readable. Refresh and retry.\n" + ex.Message, ex); }
     }
 
     public async Task ArchiveProjectAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch = null, Func<string, Task>? showArchiveError = null,
@@ -506,6 +517,15 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         if (!resumeRequested && !CanArchive) return;
         if (resumeRequested && (!ShowArchiveSettings || ShowArchiveScreen || selected.Roots.Length != 1)) return;
         var project = selected;
+        SettingsService.FolderSettings folders;
+        try { folders = await ReadArchiveFoldersAsync(); }
+        catch (Exception ex)
+        {
+            if (showArchiveError != null) await showArchiveError(ex.Message);
+            else SetArchiveProgress(ex.Message);
+            return;
+        }
+        if (!ReferenceEquals(project, selected) || ShowArchiveScreen || (!resumeRequested && !CanArchive)) return;
         var group = ShowSharedProjectSettings ? SharedProjectChoices.Select(c => c.Project).ToArray() : [];
         var chosen = ShowSharedProjectSettings ? SelectedSharedProjects : [project];
         if (chosen.Any(p => !p.MediaPoolComplete))
@@ -514,9 +534,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             return;
         }
         var options = CaptureArchiveOptions(chosen);
-        var work = settings.ProjectFolder;
-        var destination = settings.ArchiveFolder;
-        var library = settings.ResolveProjectFilesFolder;
+        var work = folders.ProjectFolder;
+        var destination = folders.ArchiveFolder;
+        var library = folders.ResolveProjectFilesFolder;
         var signature = ArchiveRequestSignature(work, destination, library, options, chosen, group);
         if (!resumeRequested && confirmedRequest != signature) return;
         await ExecuteArchiveAsync(project, chosen, group, options, work, destination, library, signature,
@@ -599,8 +619,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             run.Done("Library");
             run.Start("Selection");
             request.Token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(project, selected) || settings.ResolveProjectFilesFolder != library ||
-                settings.ProjectFolder != work || settings.ArchiveFolder != destination)
+            var currentFolders = await ReadArchiveFoldersAsync();
+            if (!ReferenceEquals(project, selected) || currentFolders.ResolveProjectFilesFolder != library ||
+                currentFolders.ProjectFolder != work || currentFolders.ArchiveFolder != destination)
                 throw new InvalidOperationException("Archive selection or settings changed. Please retry.");
             run.Done("Selection");
             var result = await Task.Run(() =>
@@ -881,27 +902,53 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         mediaInventory?.HasBase == true ? mediaInventory.Estimate(IncludeProxy, IncludeCache, IncludeOptimized).Bytes : null;
     public ArchiveDiskUsage ArchiveUsage => new(archiveDestination, TransferBytes, selected?.IsArchived == true);
     internal Task DestinationTask { get; private set; } = Task.CompletedTask;
-    public Task RecheckArchiveCapacityAsync() => DestinationTask = LoadDestinationAsync();
+    public Task RecheckArchiveCapacityAsync() => DestinationTask = LoadDestinationAsync(reportSettingsError: true);
     internal Func<string, DiskCapacity> DestinationReader { get; set; } = path => ProjectVolume.Read(path).Capacity;
-    private async Task LoadDestinationAsync()
+    private async Task LoadDestinationAsync(bool reportSettingsError = false)
     {
         destinationRequest?.Cancel();
         using var request = new CancellationTokenSource();
         destinationRequest = request;
-        var path = (ShowRestoreSettings ? settings?.ProjectFolder : settings?.ArchiveFolder) ?? "";
-        if (destinationPath != path)
-        {
-            destinationPath = path;
-            archiveDestination = DiskCapacity.Loading;
-            NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace));
-        }
+        var restore = ShowRestoreSettings;
         try
         {
+            string path;
+            try
+            {
+                var folders = settings == null ? null : await ReadArchiveFoldersAsync();
+                path = (restore ? folders?.ProjectFolder : folders?.ArchiveFolder) ?? "";
+            }
+            catch
+            {
+                if (!request.IsCancellationRequested)
+                {
+                    destinationPath = null;
+                    archiveDestination = DiskCapacity.Unavailable;
+                    NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace));
+                    if (reportSettingsError) throw;
+                }
+                return;
+            }
+            if (request.IsCancellationRequested) return;
+            if (destinationPath != path)
+            {
+                destinationPath = path;
+                archiveDestination = DiskCapacity.Loading;
+                NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace));
+            }
             var value = await Task.Run(() => DestinationReader(path));
             if (!request.IsCancellationRequested) { archiveDestination = value; NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace)); }
         }
         catch (OperationCanceledException) { }
-        catch (Exception) { if (!request.IsCancellationRequested) { archiveDestination = DiskCapacity.Unavailable; NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace)); } }
+        catch (Exception)
+        {
+            if (!request.IsCancellationRequested)
+            {
+                archiveDestination = DiskCapacity.Unavailable;
+                NotifyValues(nameof(ArchiveUsage), nameof(ArchiveFreeSpace));
+                if (reportSettingsError) throw;
+            }
+        }
         finally { if (ReferenceEquals(destinationRequest, request)) destinationRequest = null; }
     }
     public string ArchiveFreeSpace => archiveDestination.FreeText;
@@ -1037,8 +1084,12 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         try
         {
             var archiveMode = Archived;
-            var paths = await Task.Run(() => (Work: archiveMode ? settings?.ArchiveFolder ?? "" : settings?.ProjectFolder ?? "",
-                Library: archiveMode ? "" : settings?.ResolveProjectFilesFolder ?? ""));
+            var paths = await Task.Run(() =>
+            {
+                var folders = settings?.ReadFolders();
+                return (Work: archiveMode ? folders?.ArchiveFolder ?? "" : folders?.ProjectFolder ?? "",
+                    Library: archiveMode ? "" : folders?.ResolveProjectFilesFolder ?? "");
+            });
             var work = paths.Work;
             if (token.IsCancellationRequested) return;
             var cache = archiveMode ? archiveCache : activeCache;
@@ -1070,8 +1121,12 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                 foreach (var project in result.Projects) project.DisposeThumbnails();
                 return;
             }
-            var currentPaths = await Task.Run(() => (Work: archiveMode ? settings?.ArchiveFolder ?? "" : settings?.ProjectFolder ?? "",
-                Library: archiveMode ? "" : settings?.ResolveProjectFilesFolder ?? ""));
+            var currentPaths = await Task.Run(() =>
+            {
+                var folders = settings?.ReadFolders();
+                return (Work: archiveMode ? folders?.ArchiveFolder ?? "" : folders?.ProjectFolder ?? "",
+                    Library: archiveMode ? "" : folders?.ResolveProjectFilesFolder ?? "");
+            });
             if (token.IsCancellationRequested || !string.Equals(paths.Work, currentPaths.Work, comparison) ||
                 !string.Equals(paths.Library, currentPaths.Library, comparison))
             {

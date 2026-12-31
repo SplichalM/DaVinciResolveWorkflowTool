@@ -159,7 +159,7 @@ public class RestoreSettingsTests
             model.SelectCard(project);
             await model.DestinationTask; await model.InventoryTask;
             model.ChangeProjectName = true; model.NewProjectName = "New edit"; model.IncludeProxy = true;
-            var copy = model.GetArchiveConfirmation()!;
+            var copy = (await model.GetArchiveConfirmationAsync())!;
             Assert.IsFalse(copy.Move);
             StringAssert.Contains(copy.Summary, "Mode: Copy");
             StringAssert.Contains(copy.Summary, "Demo edit");
@@ -171,17 +171,60 @@ public class RestoreSettingsTests
             await model.ArchiveProjectAsync();
             Assert.IsFalse(model.ShowArchiveScreen);
             model.ToggleArchiveMode();
-            var move = model.GetArchiveConfirmation()!;
+            var move = (await model.GetArchiveConfirmationAsync())!;
             Assert.IsTrue(move.Move);
             Assert.AreNotEqual(copy.Signature, move.Signature);
             StringAssert.Contains(move.Warning, "only after verification");
             await model.ArchiveProjectAsync(confirmedRequest: copy.Signature);
             Assert.IsFalse(model.ShowArchiveScreen);
             model.IncludeCache = true;
-            Assert.AreNotEqual(move.Signature, model.GetArchiveConfirmation()!.Signature);
+            Assert.AreNotEqual(move.Signature, (await model.GetArchiveConfirmationAsync())!.Signature);
             await model.ArchiveProjectAsync(confirmedRequest: move.Signature);
             Assert.IsFalse(model.ShowArchiveScreen);
             Assert.AreEqual(0, Directory.GetFileSystemEntries(archive).Length);
+            Assert.AreEqual("untouched", File.ReadAllText(source));
+            model.Dispose();
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [TestMethod]
+    public async Task UnavailableSettingsCannotStartArchiveAndCanBeRetried()
+    {
+        var temp = Directory.CreateTempSubdirectory("settings-unavailable-");
+        try
+        {
+            var work = Directory.CreateDirectory(Path.Combine(temp.FullName, "Work")).FullName;
+            var archive = Directory.CreateDirectory(Path.Combine(temp.FullName, "Archive")).FullName;
+            var library = Directory.CreateDirectory(Path.Combine(temp.FullName, "Library")).FullName;
+            var root = Directory.CreateDirectory(Path.Combine(work, "Demo")).FullName;
+            var source = Path.Combine(root, "material.txt"); File.WriteAllText(source, "untouched");
+            var path = Path.Combine(temp.FullName, "settings.db");
+            var database = new DatabaseAdapter(path);
+            var settings = new SettingsService(database) { ProjectFolder = work, ArchiveFolder = archive, ResolveProjectFilesFolder = library };
+            var project = new ProjectArchiverDataModel("Demo", "id", [root], 0, 0, 0, null) { MediaPoolComplete = true };
+            project.SetSize(1024); project.SetExternalSize(0, true);
+            var model = new ProjectArchiverViewModel(settings) { JournalFactory = () => throw new AssertFailedException("Archive journal must not open") };
+            model.DestinationReader = _ => new DiskCapacity(1000000000, 900000000, 0, false, false);
+            model.SelectCard(project);
+            await model.DestinationTask; await model.InventoryTask;
+            var confirmation = (await model.GetArchiveConfirmationAsync())!;
+            using (var locked = database.OpenConnection())
+            {
+                using var command = locked.CreateCommand();
+                command.CommandText = "BEGIN EXCLUSIVE"; command.ExecuteNonQuery();
+                var error = await Assert.ThrowsExactlyAsync<IOException>(async () => { await model.GetArchiveConfirmationAsync(); });
+                StringAssert.Contains(error.Message, "Settings unavailable");
+                string? reported = null;
+                await model.ArchiveProjectAsync(showArchiveError: message => { reported = message; return Task.CompletedTask; }, confirmedRequest: confirmation.Signature);
+                StringAssert.Contains(reported!, "Settings unavailable");
+                await Assert.ThrowsExactlyAsync<IOException>(async () => await model.RecheckArchiveCapacityAsync());
+                Assert.IsFalse(model.ShowArchiveScreen);
+                Assert.AreEqual(0, Directory.GetFileSystemEntries(archive).Length);
+                command.CommandText = "ROLLBACK"; command.ExecuteNonQuery();
+            }
+            await model.RecheckArchiveCapacityAsync();
+            Assert.AreEqual(confirmation.Signature, (await model.GetArchiveConfirmationAsync())!.Signature);
             Assert.AreEqual("untouched", File.ReadAllText(source));
             model.Dispose();
         }

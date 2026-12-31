@@ -152,17 +152,21 @@ public partial class ProjectArchiverView : UserControl
             await model.RecheckArchiveCapacityAsync();
             if (!ReferenceEquals(initialSelection, model.SelectedProject)) return;
             if (model.ArchiveCapacityBlocked) { await FlashCapacityGaugeAsync(); return; }
-            var confirmation = model.GetArchiveConfirmation();
-            if (confirmation == null || TopLevel.GetTopLevel(this) is not Window parent) return;
+            var confirmation = await model.GetArchiveConfirmationAsync();
+            if (confirmation == null || !ReferenceEquals(initialSelection, model.SelectedProject) || TopLevel.GetTopLevel(this) is not Window parent) return;
             if (!await CreateArchiveConfirmationDialog(confirmation).ShowDialog<bool>(parent)) return;
             await model.RecheckArchiveCapacityAsync();
             if (model.ArchiveCapacityBlocked) { await FlashCapacityGaugeAsync(); return; }
-            if (!ReferenceEquals(initialSelection, model.SelectedProject) || model.GetArchiveConfirmation()?.Signature != confirmation.Signature)
+            if (!ReferenceEquals(initialSelection, model.SelectedProject) || (await model.GetArchiveConfirmationAsync())?.Signature != confirmation.Signature)
             {
                 await ShowArchiveDetailsAsync("Archive settings changed", "Review the updated settings and try again. No archive was started.", "The selected projects, destinations or options changed after confirmation.");
                 return;
             }
             await model.ArchiveProjectAsync(ConfirmLibrarySwitchAsync, ShowArchiveErrorAsync, ChooseRecoveryAsync, confirmedRequest: confirmation.Signature);
+        }
+        catch (Exception ex)
+        {
+            await ShowArchiveDetailsAsync("Archive request interrupted", "Review the details, refresh and retry if appropriate.", ex.Message);
         }
         finally { archiveConfirmationOpen = false; }
     }

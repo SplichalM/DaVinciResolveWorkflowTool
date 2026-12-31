@@ -124,6 +124,16 @@ public sealed class DatabaseAdapter
         { BackupWarning = "Settings saved, but a verified backup could not be updated: " + ex.Message; }
     }
 
+    internal SqliteConnection OpenSettingsReadConnection()
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 2
+        }.ToString());
+        try { connection.Open(); return connection; }
+        catch { connection.Dispose(); throw; }
+    }
+
     public SqliteConnection OpenConnection()
     {
         var connection = new SqliteConnection(connectionString);

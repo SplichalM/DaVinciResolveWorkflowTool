@@ -1,4 +1,6 @@
 using DaVinciResolveWorkflowTool.Infrastructure.DatabaseAdapter;
+using System.Collections.Generic;
+using System.IO;
 
 namespace DaVinciResolveWorkflowTool.Features.Settings.Services;
 
@@ -20,6 +22,23 @@ public sealed class SettingsService(DatabaseAdapter database)
     {
         get => Read(SettingDefaults.ArchiveFolder);
         set => Write(SettingDefaults.ArchiveFolder, value);
+    }
+
+    internal sealed record FolderSettings(string ProjectFolder, string ArchiveFolder, string ResolveProjectFilesFolder);
+
+    internal FolderSettings ReadFolders()
+    {
+        using var connection = database.OpenSettingsReadConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT key, value FROM settings WHERE key IN ($work, $archive, $library)";
+        command.Parameters.AddWithValue("$work", SettingDefaults.ProjectFolder);
+        command.Parameters.AddWithValue("$archive", SettingDefaults.ArchiveFolder);
+        command.Parameters.AddWithValue("$library", SettingDefaults.ResolveProjectFilesFolder);
+        using var reader = command.ExecuteReader();
+        var values = new Dictionary<string, string>();
+        while (reader.Read()) values.Add(reader.GetString(0), reader.GetString(1));
+        if (values.Count != 3) throw new IOException("Required folder settings are missing.");
+        return new(values[SettingDefaults.ProjectFolder], values[SettingDefaults.ArchiveFolder], values[SettingDefaults.ResolveProjectFilesFolder]);
     }
 
     private string Read(string key)
