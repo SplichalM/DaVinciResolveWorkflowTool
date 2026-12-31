@@ -1202,6 +1202,31 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public void ExternalCacheCollisionPreservesBothTreesAndUsesTheExternalWorkingFolder()
+    {
+        using var f = new Fixture();
+        var externalCache = Path.Combine(Path.GetDirectoryName(f.External)!, "CacheClip");
+        var duplicate = Path.Combine(externalCache, Path.GetFileName(f.Cache));
+        var duplicateOptimized = Path.Combine(externalCache, "OptimizedMedia", Path.GetFileName(f.Optimized));
+        Fixture.Put(duplicate, "external render cache");
+        Fixture.Put(duplicateOptimized, "external optimized media");
+        var userFile = Path.Combine(f.Root, "External Media", "user.txt");
+        Fixture.Put(userFile, "user documents");
+        var project = f.Project with { OfflineCachePath = externalCache };
+        var plan = ArchiveFileTransfer.Build(project, f.Work, f.Archive,
+            new("Copy", "Original project", true, true, true, false), [f.Media], [], default);
+        var local = Path.Combine("CacheClip", Path.GetFileName(f.Cache));
+        var externalRoot = Path.Combine("External Media_1", "CacheClip");
+        Assert.AreEqual(local, plan.Files.Single(x => x.Source == f.Cache).Relative);
+        Assert.AreEqual(Path.Combine(externalRoot, Path.GetFileName(duplicate)), plan.Files.Single(x => x.Source == duplicate).Relative);
+        Assert.AreEqual(Path.Combine(externalRoot, "OptimizedMedia", Path.GetFileName(duplicateOptimized)), plan.Files.Single(x => x.Source == duplicateOptimized).Relative);
+        Assert.AreEqual(Path.Combine("CacheClip", "OptimizedMedia", Path.GetFileName(f.Optimized)), plan.Files.Single(x => x.Source == f.Optimized).Relative);
+        Assert.AreEqual(Path.Combine("External Media", "user.txt"), plan.Files.Single(x => x.Source == userFile).Relative);
+        Assert.AreEqual(Path.Combine(plan.Destination, externalRoot), plan.CacheFolder);
+        Assert.AreEqual(Path.Combine(plan.CacheFolder, "OptimizedMedia"), plan.WorkingFolders[project.Id].Optimized);
+    }
+
+    [TestMethod]
     public async Task MoveRetainsExternalProxyAndOptimizedMedia()
     {
         using var f = new Fixture();

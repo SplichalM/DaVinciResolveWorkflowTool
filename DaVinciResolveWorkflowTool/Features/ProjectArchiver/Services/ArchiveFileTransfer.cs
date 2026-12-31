@@ -203,9 +203,19 @@ internal static class ArchiveFileTransfer
             if (results.Length > 1) throw new IOException("Multiple working folders match the same media type.");
             return results;
         }
-        string DestinationFor(string folder, string category) => Inside(root, folder)
-            ? Path.Combine(final, Path.GetRelativePath(root, folder))
-            : grouped ? Path.Combine(final, category, ShortHash(OperatingSystem.IsWindows() ? folder.ToUpperInvariant() : folder)) : Path.Combine(final, category);
+        // This is a new archive-only namespace. Never merge external content into a user's
+        // existing folder called External Media (or a case/normalization equivalent).
+        var externalFolder = ArchiveNames.Available(root, "External Media", false);
+        string DestinationFor(string folder, string category)
+        {
+            if (Inside(root, folder)) return Path.Combine(final, Path.GetRelativePath(root, folder));
+            // Preserve a local category directory byte-for-byte, even if Resolve's live
+            // working folder points outside it. Isolate the external tree at directory level,
+            // never rename or merge Resolve-managed files with coincident relative names.
+            var target = ArchiveNames.ExistsPortable(root, category)
+                ? Path.Combine(final, externalFolder, category) : Path.Combine(final, category);
+            return grouped ? Path.Combine(target, ShortHash(OperatingSystem.IsWindows() ? folder.ToUpperInvariant() : folder)) : target;
+        }
 
         void AddOptional(string folder, MediaKind kind, Project member)
         {
@@ -335,9 +345,6 @@ internal static class ArchiveFileTransfer
             if (identity is { Links: 1 }) physicalSources.Add(identity, entry);
         }
 
-        // This is a new archive-only namespace. Never merge external content into a user's
-        // existing folder called External Media (or a case/normalization equivalent).
-        var externalFolder = ArchiveNames.Available(root, "External Media", false);
         string External(string source, string category) => Path.Combine(externalFolder, category,
             ShortHash(Path.GetDirectoryName(source) ?? source), Path.GetFileName(source));
         string LinkFolderDestination(string actual)
