@@ -260,6 +260,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
             token.ThrowIfCancellationRequested();
             var renamed = Path.Combine(Path.GetDirectoryName(root)!, ".archive-moved-" + Guid.NewGuid().ToString("N"));
             journal = new MoveJournal(root, plan.Destination, renamed, [project.Id]);
+            run?.RecordCleanupCheckpoint(root, originalRootIdentity, originalState!, sourceHashes);
             run?.Done("MovePreflight");
             run?.Start("RemoveProjects", detail: project.Id);
             journal.Record("before-project-removal", project.Id);
@@ -279,6 +280,9 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
                 return new(plan.Destination, false, "Archive verified; another project needs the original files. Recovery log: " + journal.Path, nameWarning);
             run?.Done("CheckRemaining");
             sourceLease.Dispose();
+            progress?.Invoke("Closing DaVinci Resolve before removing original files");
+            await resolve.CloseForMoveAsync(token);
+            token.ThrowIfCancellationRequested();
             quarantine = root;
             try
             {

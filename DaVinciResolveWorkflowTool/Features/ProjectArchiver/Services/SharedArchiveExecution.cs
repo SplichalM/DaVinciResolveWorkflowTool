@@ -283,6 +283,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<strin
             var removedIds = new HashSet<string>(StringComparer.Ordinal);
             var renamed = Path.Combine(Path.GetDirectoryName(root)!, ".archive-moved-" + Guid.NewGuid().ToString("N"));
             journal = new MoveJournal(root, plan.Destination, renamed, chosen.Select(p => p.Id));
+            run?.RecordCleanupCheckpoint(root, originalRootIdentity, original!, sourceHashes);
             run?.Done("MovePreflight");
             run?.Start("RemoveProjects");
             foreach (var item in items)
@@ -327,6 +328,9 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<strin
                 return new(publishedFolder, true, "Selected Resolve projects moved. The entire working folder was retained because it is shared or contains unverified files.", nameWarning);
             }
             sourceLease.Dispose();
+            progress?.Invoke("Closing DaVinci Resolve before removing original files");
+            await resolve.CloseForMoveAsync(token);
+            token.ThrowIfCancellationRequested();
             ArchiveFileTransfer.Check(root);
             ArchiveMoveSafety.RequireState(root, original!, CancellationToken.None);
             run?.Paths(quarantine: renamed);
