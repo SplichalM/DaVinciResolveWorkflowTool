@@ -119,6 +119,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
             staging = plan.Destination;
             run?.Done("PlaceArchive");
             token.ThrowIfCancellationRequested();
+            run?.RetainPreviousRelinkExport(archiveRoot, token);
             run?.Start("RelinkProjects");
             var drp = Path.Combine(plan.Destination, ArchiveNames.Available(plan.Destination, "project.drp", true));
             var liveMedia = live.Media.Select(Path.GetFullPath).Distinct(Paths).ToDictionary(p => p, p => plan.Media[p], Paths);
