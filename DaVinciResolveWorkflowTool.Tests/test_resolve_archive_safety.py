@@ -596,6 +596,55 @@ class MediaInventorySafetyTests(unittest.TestCase):
                 module.run_action(pm, request)
         self.assertFalse(pm.deleted)
 
+class SnapshotDatabaseProofTests(unittest.TestCase):
+    def run_snapshot(self, mutation=None):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            db = root / "Project.db"
+            db.write_bytes(b"version A")
+            request = {"Action": "snapshot", "Id": SOURCE_ID, "SourceName": "temporary",
+                       "SourceFolder": str(root), "Snapshot": str(root / "source.drp")}
+            pm = FakeManager()
+            pm.project.ident = SOURCE_ID
+            actual_close = pm.CloseProject
+            def export(name, path, stills):
+                pathlib.Path(path).write_bytes(b"export version A")
+                if mutation == "during export":
+                    db.write_bytes(b"version B")
+                return True
+            def close(project):
+                if mutation == "during close":
+                    db.write_bytes(b"version B")
+                return actual_close(project)
+            pm.ExportProject = export
+            pm.CloseProject = close
+            if mutation == "wal":
+                (root / "Project.db-wal").write_bytes(b"pending")
+            with patch.object(module, "locate", side_effect=lambda manager, req: manager.LoadProject(req["SourceName"])), \
+                 patch.object(module, "dependency_inventory", return_value=([], [], [])), \
+                 patch.object(module, "read_working_paths", return_value={"Gallery": str(root)}), \
+                 patch.object(module, "gallery_export_dependencies", return_value=([], [])):
+                result = module.run_action(pm, request)
+            self.assertTrue(result["Success"])
+            self.assertFalse(pm.deleted)
+            return result["SourceProof"]
+
+    def test_hash_captured_around_export_and_close(self):
+        expected = hashlib.sha256(b"version A").hexdigest()
+        self.assertEqual(self.run_snapshot(), {"BeforeExport": expected, "AfterExport": expected, "AfterClose": expected})
+
+    def test_change_during_export_detected(self):
+        proof = self.run_snapshot("during export")
+        self.assertNotEqual(proof["BeforeExport"], proof["AfterExport"])
+
+    def test_change_during_close_detected(self):
+        proof = self.run_snapshot("during close")
+        self.assertEqual(proof["BeforeExport"], proof["AfterExport"])
+        self.assertNotEqual(proof["BeforeExport"], proof["AfterClose"])
+
+    def test_pending_wal_cannot_prove_source(self):
+        self.assertEqual(self.run_snapshot("wal"), {"BeforeExport": None, "AfterExport": None, "AfterClose": None})
+
 class TransferIdentityTests(unittest.TestCase):
     def setUp(self):
         self.pm = FakeManager()

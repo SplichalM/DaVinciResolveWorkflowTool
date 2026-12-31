@@ -29,9 +29,10 @@ internal sealed record ResolveWorkingPaths(string Cache, string Gallery, string?
 }
 internal sealed record ResolveClipBinding(string? Id, string[] Bin, string Name, string Source, string Proxy, string[] Attributes);
 internal sealed record ResolveFusionBinding(string Key, string Source);
+internal sealed record ResolveSnapshotSourceProof(string? BeforeExport, string? AfterExport, string? AfterClose);
 internal sealed record ResolveSnapshot(string[] Media, string[] Proxies, ResolveClipBinding[]? ClipBindings = null,
     ResolveWorkingPaths? WorkingPaths = null, ResolveFusionBinding[]? FusionBindings = null, string[]? DependencyWarnings = null,
-    string[]? SupplementalFiles = null)
+    string[]? SupplementalFiles = null, ResolveSnapshotSourceProof? SourceProof = null)
 {
     internal ProjectArchiverDataModel ApplyWorkingPaths(ProjectArchiverDataModel project, bool includeProxy, bool required) =>
         WorkingPaths != null ? WorkingPaths.Apply(project, includeProxy) :
@@ -63,7 +64,8 @@ public sealed class ResolveAdapter : IArchiveResolve
     private sealed record Response(bool Success, string? Error, string[]? Media, string[]? Proxies,
         ResolveClipBinding[]? ClipBindings, string? Warning, Dictionary<string, string>? Database,
         bool SwitchRequired = false, string? CurrentDatabaseName = null, ResolveWorkingPaths? WorkingPaths = null,
-        ResolveFusionBinding[]? FusionBindings = null, string[]? DependencyWarnings = null, string[]? SupplementalFiles = null);
+        ResolveFusionBinding[]? FusionBindings = null, string[]? DependencyWarnings = null, string[]? SupplementalFiles = null,
+        ResolveSnapshotSourceProof? SourceProof = null);
 
     internal async Task<bool> PrepareArchiveLibraryAsync(Func<ResolveLibrarySwitch, Task<bool>>? confirm, CancellationToken token)
     {
@@ -100,7 +102,7 @@ public sealed class ResolveAdapter : IArchiveResolve
             result.ClipBindings ?? throw new IOException("Resolve did not list per-clip media bindings."), workingPaths,
             result.FusionBindings ?? throw new IOException("Resolve did not scan Fusion dependencies."),
             result.DependencyWarnings ?? throw new IOException("Resolve did not report dependency limitations."),
-            result.SupplementalFiles ?? throw new IOException("Resolve did not scan supplemental files."));
+            result.SupplementalFiles ?? throw new IOException("Resolve did not scan supplemental files."), result.SourceProof);
     }
     async Task<string?> IArchiveResolve.RelinkAsync(string name, string id, string resolveName, string snapshot, string output,
         string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,

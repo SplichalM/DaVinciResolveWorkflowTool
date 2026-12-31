@@ -75,7 +75,8 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<strin
                 run?.Advance("Snapshots", project.Id);
                 token.ThrowIfCancellationRequested();
                 var database = checkLibrary ? Path.Combine(project.ProjectFileFolder, "Project.db") : null;
-                var hash = options.Move && database != null ? ArchiveFileTransfer.Hash(database, token) : null;
+                var hash = options.Move ? ArchiveMoveSafety.SnapshotDatabaseHash(database, live.SourceProof,
+                    receipt => run?.RecordChecksum("SnapshotSourceDatabase", receipt)) : null;
                 items.Add(new(project, chosen.Length == 1 ? options.ResolveName : project.Name, snapshot, live, database, hash));
             }
 

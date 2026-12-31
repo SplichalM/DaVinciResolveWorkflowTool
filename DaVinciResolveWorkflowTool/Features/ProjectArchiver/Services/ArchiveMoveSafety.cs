@@ -220,9 +220,30 @@ internal static class ArchiveMoveSafety
         if (errors.Count != 0)
             throw new IOException("The verified archive inventory changed; source cleanup stopped:\n" + string.Join("\n", errors));
     }
+    internal static string? SnapshotDatabaseHash(string? path,
+        DaVinciResolveWorkflowTool.Infrastructure.ResolveAdapter.ResolveSnapshotSourceProof? proof,
+        Action<ArchiveChecksumReceipt>? receipt = null)
+    {
+        if (path == null) return null;
+        static bool Valid(string? hash) => hash is { Length: 64 } && hash.All(Uri.IsHexDigit);
+        var before = proof?.BeforeExport;
+        var exported = proof?.AfterExport;
+        var closed = proof?.AfterClose;
+        bool exportOk = Valid(before) && Valid(exported) && string.Equals(before, exported, StringComparison.OrdinalIgnoreCase);
+        bool closeOk = exportOk && Valid(closed) && string.Equals(before, closed, StringComparison.OrdinalIgnoreCase);
+        receipt?.Invoke(new(path, null, null, before, exported, exportOk, "Database before and immediately after DRP export"));
+        receipt?.Invoke(new(path, null, null, before, closed, closeOk, "Database after closing exported project"));
+        return closeOk ? before!.ToUpperInvariant() : null;
+    }
+
     internal static void RequireDatabase(string? path, string? expectedHash, CancellationToken token, Action<ArchiveChecksumReceipt>? receipt = null)
     {
         if (path == null) return;
+        if (expectedHash == null)
+        {
+            receipt?.Invoke(new(path, null, null, null, null, false, "No stable source database hash across DRP export and close"));
+            throw new IOException("The source database state could not be tied to the DRP export. Original retained.");
+        }
         var actual = ArchiveFileTransfer.Hash(path, token);
         var ok = expectedHash != null && actual == expectedHash;
         receipt?.Invoke(new(path, null, new FileInfo(path).Length, expectedHash, actual, ok));

@@ -101,6 +101,42 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public void SnapshotDatabaseProofDoesNotAdoptChangesAfterExport()
+    {
+        using var f = new Fixture();
+        var db = Path.Combine(f.Root, "Project.db");
+        Fixture.Put(db, "version A");
+        var first = ArchiveFileTransfer.Hash(db, default);
+        var proof = new ResolveSnapshotSourceProof(first.ToLowerInvariant(), first, first);
+        Fixture.Put(db, "version B"); // after snapshot bridge returns, before source inventory
+        var expected = ArchiveMoveSafety.SnapshotDatabaseHash(db, proof);
+        Assert.AreEqual(first, expected);
+        Assert.ThrowsExactly<IOException>(() => ArchiveMoveSafety.RequireDatabase(db, expected, default));
+        Assert.IsTrue(File.Exists(db));
+    }
+
+    [TestMethod]
+    public void MissingOrUnstableSnapshotProofNeverAuthorizesMove()
+    {
+        using var f = new Fixture();
+        var db = Path.Combine(f.Root, "Project.db");
+        Fixture.Put(db, "version A");
+        var a = ArchiveFileTransfer.Hash(db, default);
+        var b = new string('B', 64);
+        foreach (var proof in new ResolveSnapshotSourceProof?[] { null, new(a, b, b), new(a, a, b), new(a, a, null), new("bad", "bad", "bad") })
+        {
+            var receipts = new List<ArchiveChecksumReceipt>();
+            var expected = ArchiveMoveSafety.SnapshotDatabaseHash(db, proof, receipts.Add);
+            Assert.IsNull(expected);
+            Assert.HasCount(2, receipts);
+            Assert.IsFalse(receipts[1].Verified);
+            Assert.ThrowsExactly<IOException>(() => ArchiveMoveSafety.RequireDatabase(db, expected, default));
+        }
+        Assert.AreEqual(a, ArchiveMoveSafety.SnapshotDatabaseHash(db, new(a, a, a)));
+        ArchiveMoveSafety.RequireDatabase(db, a, default);
+    }
+
+    [TestMethod]
     public void SpaceBudgetUsesAvailableCapacityOnBothVolumesAndReportsMissingBytes()
     {
         const long gb = 1073741824;

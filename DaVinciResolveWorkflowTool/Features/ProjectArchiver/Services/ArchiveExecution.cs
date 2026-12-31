@@ -63,9 +63,10 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
             run?.Advance("Snapshots", project.Id);
             token.ThrowIfCancellationRequested();
             run?.Start("SourceInventory");
-            if (options.Move) originalState = SourceState(root, token, allowLinks: true);
             string? database = checkLibrary ? Path.Combine(project.ProjectFileFolder, "Project.db") : null;
-            var dbHash = options.Move && database != null ? ArchiveFileTransfer.Hash(database, token) : null;
+            var dbHash = options.Move ? ArchiveMoveSafety.SnapshotDatabaseHash(database, live.SourceProof,
+                receipt => run?.RecordChecksum("SnapshotSourceDatabase", receipt)) : null;
+            if (options.Move) originalState = SourceState(root, token, allowLinks: true);
             // Resolve's live Media Pool is authoritative; also retain the independently discovered source dependencies.
             var mandatory = live.Media.Concat(project.AllMediaPaths).Distinct(Paths).ToArray();
             run?.Done("SourceInventory");

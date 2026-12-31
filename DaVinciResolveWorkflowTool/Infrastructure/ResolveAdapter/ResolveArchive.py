@@ -1048,13 +1048,41 @@ def relink(pm, request):
                 retained.append(temp_name)
     return {"Success": True, "Warning": "Temporary Resolve projects retained for safety: " + ", ".join(retained) if retained else None}
 
+def database_digest(path):
+    # A nonempty SQLite journal/WAL may contain state not represented by Project.db.
+    def check_sidecars():
+        for suffix in ("-wal", "-journal"):
+            sidecar = path + suffix
+            require(not os.path.exists(sidecar) or os.path.getsize(sidecar) == 0,
+                    "Resolve database has uncommitted sidecar data")
+    check_sidecars()
+    with open(path, "rb") as file:
+        before = os.fstat(file.fileno())
+        actual = hashlib.file_digest(file, "sha256").hexdigest()
+        after = os.fstat(file.fileno())
+    latest = os.stat(path)
+    require((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) ==
+            (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) ==
+            (latest.st_dev, latest.st_ino, latest.st_size, latest.st_mtime_ns),
+            "Resolve database changed while calculating its checksum")
+    check_sidecars()
+    return actual
+
+
+def try_snapshot_digest(path):
+    try:
+        return database_digest(path)
+    except (OSError, RuntimeError):
+        # Copy is still possible; a missing proof must never authorize Move.
+        return None
+
+
 def verify_source_database(request):
     expected = request.get("ExpectedDatabaseHash")
     require(isinstance(expected, str) and re.fullmatch(r"[a-fA-F0-9]{64}", expected),
             "Original project database checksum is missing")
     path = os.path.join(request["SourceFolder"], "Project.db")
-    with open(path, "rb") as file:
-        actual = hashlib.file_digest(file, "sha256").hexdigest()
+    actual = database_digest(path)
     require(actual.lower() == expected.lower(), "Original Resolve project changed after export")
 
 def remove_isolated(pm, request):
@@ -1211,11 +1239,16 @@ def run_action(pm, request):
         deps = dependency_inventory(project)
         require(deps == deps_before, "Additional dependencies changed while preparing source project")
         require(read_working_paths(project) == working_paths, "Working folder settings changed while preparing the source project")
+        database_path = os.path.join(request["SourceFolder"], "Project.db")
+        before_export = try_snapshot_digest(database_path)
         require(pm.ExportProject(project.GetName(), request["Snapshot"], True), "Could not export original DRP")
+        after_export = try_snapshot_digest(database_path)
         require(os.path.isfile(request["Snapshot"]), "Source DRP is missing")
         gallery_warnings, gallery_files = gallery_export_dependencies(project, request["Snapshot"], working_paths["Gallery"])
         require(pm.CloseProject(project), "Could not close original project")
+        after_close = try_snapshot_digest(database_path)
         return {"Success": True, "Media": media, "Proxies": proxies, "ClipBindings": clip_bindings, "WorkingPaths": working_paths,
+                "SourceProof": {"BeforeExport": before_export, "AfterExport": after_export, "AfterClose": after_close},
                 "FusionBindings": deps[0], "DependencyWarnings": sorted(set(deps[1] + gallery_warnings)),
                 "SupplementalFiles": sorted(set(deps[2] + gallery_files))}
     if action == "relink":
