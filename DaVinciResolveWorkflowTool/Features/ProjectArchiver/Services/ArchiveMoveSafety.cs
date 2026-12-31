@@ -262,11 +262,12 @@ internal static class ArchiveMoveSafety
         if (!ok) throw new IOException("The Resolve project changed after its export. Original retained.");
     }
     internal static void DeleteQuarantine(string root, string quarantine, Dictionary<string, ArchiveExecution.SourceEntry> initial,
-        Dictionary<string, string> sourceHashes, PhysicalIdentity? rootIdentity, Action verifyArchive, CancellationToken token, Action<string>? removed = null, Action<ArchiveChecksumReceipt>? receipt = null)
+        Dictionary<string, string> sourceHashes, PhysicalIdentity? rootIdentity, Action verifyArchive, CancellationToken token, Action<string>? removed = null, Action<ArchiveChecksumReceipt>? receipt = null, bool verifyAllSourceBeforeCleanup = true)
     {
         PhysicalPathSafety.RequireMoveSupport(true);
         PhysicalPathSafety.Require(quarantine, rootIdentity);
         RequireState(quarantine, initial, token);
+        if (verifyAllSourceBeforeCleanup)
         foreach (var entry in initial.Where(e => !e.Value.Directory && e.Value.LinkTarget == null))
         {
             var original = Path.Combine(root, entry.Key);
@@ -295,12 +296,12 @@ internal static class ArchiveMoveSafety
             ArchiveFileTransfer.Check(path);
             var info = new FileInfo(path);
             var expected = sourceHashes[Path.Combine(root, entry.Key)];
-            var actual = ArchiveFileTransfer.Hash(path, token);
-            bool ok = info.Length == entry.Value.Length && info.LastWriteTimeUtc == entry.Value.Written && actual == expected;
-            receipt?.Invoke(new(path, entry.Value.Length, info.Length, expected, actual, ok, "Before verified handle deletion"));
-            if (!ok) throw new IOException("Source changed during cleanup: " + quarantine);
+            if (info.Length != entry.Value.Length || info.LastWriteTimeUtc != entry.Value.Written)
+                throw new IOException("Source metadata changed during cleanup: " + path);
             PhysicalPathSafety.Require(quarantine, rootIdentity);
-            PhysicalPathSafety.DeleteFile(path, entry.Value.Identity ?? throw new IOException("Unverified physical source identity"), sourceHashes[Path.Combine(root, entry.Key)], token);
+            // Hash once on the very handle that performs deletion, never on a stale pathname.
+            PhysicalPathSafety.DeleteFile(path, entry.Value.Identity ?? throw new IOException("Unverified physical source identity"), expected, token);
+            receipt?.Invoke(new(path, entry.Value.Length, entry.Value.Length, expected, expected, true, "Verified handle deletion"));
             removed?.Invoke(path);
         }
         foreach (var entry in initial.Where(e => e.Value.Directory && e.Value.LinkTarget == null).OrderByDescending(e => e.Key.Length))

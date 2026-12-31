@@ -334,6 +334,11 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             var folders = await ReadArchiveFoldersAsync();
             if (folders.ProjectFolder != saved.Work || folders.ResolveProjectFilesFolder != saved.Library || folders.ArchiveFolder != saved.Archive)
                 throw new System.IO.IOException("The saved folder settings changed. Restore the original settings before continuing.");
+            if (prior.FinalCleanup)
+            {
+                await ResumeFinalCleanupAsync(prior, saved);
+                return;
+            }
             catalog = await Task.Run(() => RecoveryCatalog(saved.Library, saved.Work));
             Project Match(SavedProject savedProject) => catalog.SingleOrDefault(p => p.Id == savedProject.Id && p.Name == savedProject.Name &&
                 p.ProjectFileFolder == savedProject.ProjectFileFolder && p.Roots.SequenceEqual(savedProject.Roots) && p.MediaPoolComplete && !p.IsArchived)
@@ -359,6 +364,70 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         }
         catch (Exception ex) { StartupRecoveryMessage = ex.Message; }
         finally { DisposeCatalog(catalog); StartupRecoveryBusy = false; NotifyStartupRecovery(); }
+    }
+
+    private async Task ResumeFinalCleanupAsync(ArchiveRecovery prior, SavedArchive saved)
+    {
+        using var request = new CancellationTokenSource();
+        archiveExecution = request;
+        ArchiveStopping = false;
+        archiveFinished = false;
+        ArchiveResultVisible = false;
+        ArchiveRunName = string.Join(", ", saved.Projects.Select(p => p.Name));
+        ArchiveProjectFolder = string.Join(", ", saved.Projects.SelectMany(p => p.Roots).Distinct());
+        ArchiveDestinationFolder = prior.Destination!;
+        ArchiveProgressJournal? journal = null;
+        bool opened = false, success = false;
+        string? outcome = null;
+        try
+        {
+            journal = JournalFactory();
+            journal.CheckIntegrity();
+            SetRunProgress(journal.OpenInterruptedResult(prior.Id));
+            opened = true;
+            var stepProgress = new Progress<ArchiveRunProgress>(SetRunProgress);
+            journal.ProgressChanged = ((IProgress<ArchiveRunProgress>)stepProgress).Report;
+            var progress = new Progress<string>(SetArchiveProgress);
+            StartupRecoveryVisible = false;
+            startupRecovery = null;
+            StartupRecoveryBusy = false;
+            NotifyStartupRecovery(); NotifyRunControls();
+            SetArchiveProgress("Resuming verified Move cleanup");
+            await Task.Run(() => journal.ResumeFinalCleanupAsync(prior, request.Token, ((IProgress<string>)progress).Report));
+            outcome = "Archive verified. Original moved.";
+            journal.PrepareResult(true, outcome);
+            var final = journal.ReadProgress().AsResult(outcome);
+            if (!journal.PersistArchiveResult(final, outcome, true, allowStaging: false, expectedFolder: prior.Destination))
+                throw new System.IO.IOException("Archive result could not be saved.");
+            success = true;
+        }
+        catch (Exception ex)
+        {
+            outcome = "Original cleanup interrupted: " + ex.Message;
+            if (!opened) throw;
+            if (journal != null)
+            {
+                try { journal.PrepareResult(false, outcome); }
+                catch (Exception journalError) { outcome += "\nRecovery record retained: " + journalError.Message; }
+            }
+        }
+        finally
+        {
+            archiveExecution = null; ArchiveStopping = false; archiveFinished = false;
+            if (opened && journal != null)
+            {
+                resultFromStartup = true; endInterruptedResult = false;
+                resultProgress = journal.ReadProgress().AsResult(success ? null : outcome);
+                resultCanResume = !success && journal.CanResumeCurrent();
+                resultSuccess = success; resultOutcome = outcome; resultJournal = journal;
+                journal.ProgressChanged = null; journal = null;
+                ArchiveCompletedPercent = resultProgress.CompletedPercent;
+                SetRunProgress(resultProgress);
+                ArchiveResultVisible = true;
+            }
+            journal?.Dispose();
+            NotifyRunControls(); SetArchiveProgress(outcome ?? "");
+        }
     }
 
     public sealed class ProgressRow(ArchiveStepProgress value) : INotifyPropertyChanged
@@ -649,6 +718,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                 if (!run.PersistArchiveResult(finalProgress, outcomeMessage, verifiedResult, allowStaging: false, expectedFolder: result.Folder))
                     throw new System.IO.IOException("Archive result folder is unavailable.");
                 resultCanResume = !verifiedResult && run.CanResumeCurrent();
+                if (resultCanResume && run.Recover(prepare: false)?.FinalCleanup == true) resultFromStartup = true;
             }
             catch (Exception ex)
             {
@@ -682,6 +752,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                         finalProgress ??= run.ReadProgress().AsResult(outcomeMessage);
                         verifiedResult = false;
                         resultCanResume = run.CanResumeCurrent();
+                        if (resultCanResume && run.Recover(prepare: false)?.FinalCleanup == true) resultFromStartup = true;
                         run.PrepareResult(false, outcomeMessage ?? "Interrupted");
                         if (!resultCanResume)
                         {

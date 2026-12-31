@@ -60,6 +60,7 @@ internal interface IArchiveResolve
         string cache, string proxy, string optimized, string gallery, Dictionary<string, string> media, Dictionary<string, string> proxies,
         bool includeProxy, ResolveClipBinding[]? clipBindings, ResolveFusionBinding[]? fusionBindings, Dictionary<string, string> fusion, Dictionary<string, string> manualMedia, Action? manualStarted, CancellationToken token);
     Task RemoveIsolatedAsync(string name, string id, string scratch, string? expectedDatabaseHash, CancellationToken token);
+    Task CloseForMoveAsync(CancellationToken token) => Task.CompletedTask;
 }
 
 public sealed class ResolveAdapter : IArchiveResolve
@@ -139,6 +140,36 @@ public sealed class ResolveAdapter : IArchiveResolve
             ExpectedWorkingPaths = expectedWorkingPaths.TryGetValue(id, out var working) ? working :
                 throw new IOException("Original working settings have not been verified."),
             LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token));
+
+    Task IArchiveResolve.CloseForMoveAsync(CancellationToken token) => CloseResolveForMoveAsync(token);
+
+    internal static async Task CloseResolveForMoveAsync(CancellationToken token)
+    {
+        if (!OperatingSystem.IsWindows()) throw new IOException("Resolve shutdown for Move is only verified on Windows.");
+        var session = Process.GetCurrentProcess().SessionId;
+        var processes = Process.GetProcessesByName("Resolve");
+        try
+        {
+            foreach (var process in processes)
+            {
+                token.ThrowIfCancellationRequested();
+                if (process.HasExited) continue;
+                if (process.SessionId != session) throw new IOException("Another Resolve session is running; original files retained.");
+                // The user saved work before Move; request an ordinary application exit, never Kill().
+                if (!process.CloseMainWindow() && !process.HasExited)
+                    throw new IOException("Resolve could not be closed safely. Close Resolve, then Continue.");
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(60));
+                try { await process.WaitForExitAsync(timeout.Token); }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                { throw new IOException("Resolve is still running. Close it, then Continue."); }
+            }
+        }
+        finally { foreach (var process in processes) process.Dispose(); }
+        var remaining = Process.GetProcessesByName("Resolve");
+        try { if (remaining.Any(p => !p.HasExited)) throw new IOException("Resolve restarted during Move. Original files retained."); }
+        finally { foreach (var process in remaining) process.Dispose(); }
+    }
 
     private void RequireDatabase(Response response)
     {

@@ -38,6 +38,10 @@ public sealed class ArchiveExecutionTests
     {
         public bool FailRelink, FailRemove, AlterTarget, AlterSource;
         public bool Removed;
+        public bool FailClose;
+        public int CloseCalls;
+        public Task CloseForMoveAsync(CancellationToken token)
+        { CloseCalls++; if (FailClose) throw new IOException("Resolve still holds source files."); return Task.CompletedTask; }
         public Action? NativeCleanup;
         public string? ExportedName;
         public string? WrongExportName;
@@ -668,6 +672,77 @@ public sealed class ArchiveExecutionTests
         var backup = Directory.GetDirectories(f.Archive, ".archive-relink-backup-*").Single();
         Assert.IsTrue(File.Exists(Path.Combine(backup, "project.drp")));
         Assert.IsTrue(File.Exists(Path.Combine(backup, ArchiveResultFile.Name)));
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    public async Task MoveCleanupRecoveryDoesNotReopenRemovedProject(bool legacy, bool partialQuarantine)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        var options = new ArchiveOptions("Moved", "Original project", true, true, true, true);
+        var signature = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Work = f.Work, Archive = f.Archive, Library = f.Work, Options = options,
+            Projects = new[] { new { f.Project.Id, f.Project.Name, f.Project.Roots, f.Project.ProjectFileFolder } }, Group = Array.Empty<string>()
+        });
+        var resolve = new FakeResolve(f) { FailClose = true };
+        var final = Path.Combine(f.Archive, "Moved");
+        string runId;
+        using (var journal = new ArchiveProgressJournal(db, () => []))
+        {
+            journal.Begin(signature, 1, true);
+            journal.Start("Library"); journal.Done("Library"); journal.Start("Selection"); journal.Done("Selection");
+            var first = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, f.Work, options, null, default, false, journal);
+            Assert.IsFalse(first.SourceRemoved);
+            Assert.IsTrue(resolve.Removed);
+            Assert.AreEqual(1, resolve.CloseCalls);
+            Assert.IsTrue(File.Exists(f.Media));
+            var result = journal.ReadProgress().AsResult(first.Warning);
+            journal.PrepareResult(false, first.Warning);
+            Assert.IsTrue(journal.PersistArchiveResult(result, first.Warning, false, false));
+            runId = ArchiveResultFile.Read(final).RunId;
+            if (partialQuarantine)
+            {
+                var quarantine = Path.Combine(f.Work, ".archive-moved-" + Guid.NewGuid().ToString("N"));
+                var count = ArchiveExecution.SourceState(f.Root, default).Count;
+                journal.Paths(quarantine: quarantine);
+                journal.Start("Quarantine"); Directory.Move(f.Root, quarantine); journal.Done("Quarantine");
+                journal.Start("RemoveSourceEntries", count + 1);
+                var removed = Path.Combine(quarantine, "Materials", "main.mov");
+                File.Delete(removed); journal.Removed(removed); journal.Flush();
+                journal.PrepareResult(false, "Paused after one deletion");
+            }
+        }
+        if (legacy)
+        {
+            using var connection = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = db, Pooling = false }.ToString());
+            connection.Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "DELETE FROM events WHERE step='Recovery' AND state='MoveCleanupCheckpoint'";
+            cmd.ExecuteNonQuery();
+        }
+        using var resumed = new ArchiveProgressJournal(db, () => []);
+        var prior = resumed.Recover(prepare: false)!;
+        Assert.IsTrue(prior.FinalCleanup, prior.Details);
+        Assert.IsFalse(prior.Unsafe);
+        resumed.OpenInterruptedResult(prior.Id);
+        int closeCalls = 0;
+        await resumed.ResumeFinalCleanupAsync(prior, default, closeResolve: _ => { closeCalls++; return Task.CompletedTask; },
+            verifyLibrary: (_, _, _, _, _) => { });
+        Assert.AreEqual(1, closeCalls);
+        Assert.IsFalse(Directory.Exists(f.Root));
+        if (prior.Quarantine != null) Assert.IsFalse(Directory.Exists(prior.Quarantine));
+        Assert.IsTrue(File.Exists(Path.Combine(final, "Materials", "main.mov")));
+        resumed.PrepareResult(true, "Archive verified. Original moved.");
+        Assert.IsTrue(resumed.PersistArchiveResult(resumed.ReadProgress().AsResult(null), "Archive verified. Original moved.", true, false));
+        var report = ArchiveResultFile.Read(final);
+        Assert.IsTrue(report.Completed);
+        Assert.AreEqual(runId, report.RunId);
+        Assert.AreEqual(100, report.Progress.CompletedPercent);
     }
 
     [TestMethod]

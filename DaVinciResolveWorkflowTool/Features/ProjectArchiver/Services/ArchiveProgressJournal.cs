@@ -11,7 +11,7 @@ using Microsoft.Data.Sqlite;
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
 public sealed record ArchiveRecovery(string Id, string Request, string? Staging, string? Destination, string? Scratch,
-    string? Quarantine, string? StagingIdentity, bool Unsafe, bool NativeSessionStillRunning, string Details, string State = "Review", string? Outcome = null, bool ReuseAfterRelink = false, string? RelinkSourceRun = null, bool PublishedRebuild = false, string? RetainedBackup = null, string? RetainedBackupIdentity = null);
+    string? Quarantine, string? StagingIdentity, bool Unsafe, bool NativeSessionStillRunning, string Details, string State = "Review", string? Outcome = null, bool ReuseAfterRelink = false, string? RelinkSourceRun = null, bool PublishedRebuild = false, string? RetainedBackup = null, string? RetainedBackupIdentity = null, bool FinalCleanup = false);
 
 internal sealed record ArchiveChecksumReceipt(string Path, long? ExpectedLength, long? ActualLength,
     string? ExpectedSha256, string? ActualSha256, bool Verified, string? Detail = null);
@@ -398,9 +398,43 @@ internal sealed class ArchiveProgressJournal : IDisposable
              (name='Publish' AND state='Complete' AND $published=0) OR
              (name='RelinkProjects' AND state='Complete' AND $reuse=0))
             """, ("$id", existing), ("$reuse", reuseAfterRelink || publishedRebuild ? 1 : 0), ("$published", publishedRebuild ? 1 : 0)) != 0 || (!legacyLookupRejected && Scalar("SELECT requiresReview FROM runs WHERE id=$id", ("$id", existing)) != 0);
+        // The native removal was already acknowledged, but the original folder was never
+        // quarantined. This is a separate recovery path; never export or remove a project again.
+        bool finalCleanup = false;
+        if (OperatingSystem.IsWindows() && state != "Result" && stagingIdentity != null && destination != null &&
+            Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name IN ('Manifest','Publish','MovePreflight','RemoveProjects','CheckRemaining') AND state='Complete'", ("$id", existing)) == 5 &&
+            Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name='RemoveSourceEntries' AND state IN ('Pending','Running','Unverified','Failed')", ("$id", existing)) == 1 &&
+            Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name='Quarantine' AND state IN ('Pending','Running','Unverified','Failed','Complete')", ("$id", existing)) == 1)
+        {
+            try
+            {
+                using var saved = JsonDocument.Parse(request!);
+                var value = saved.RootElement;
+                var roots = value.GetProperty("Projects").EnumerateArray().SelectMany(p => p.GetProperty("Roots").EnumerateArray().Select(r => r.GetString()!)).Distinct(ArchiveFileTransfer.Paths).ToArray();
+                var root = roots.Single();
+                if (!value.GetProperty("Options").GetProperty("Move").GetBoolean() ||
+                    !ArchiveFileTransfer.Paths.Equals(Path.GetDirectoryName(root), value.GetProperty("Work").GetString()) ||
+                    !ArchiveFileTransfer.Paths.Equals(Path.GetDirectoryName(destination), value.GetProperty("Archive").GetString()) ||
+                    (Directory.Exists(root) == (quarantine != null && Directory.Exists(quarantine))) ||
+                    (quarantine != null && File.Exists(quarantine)))
+                    throw new IOException("Original folder state does not support cleanup-only recovery.");
+                if (!Directory.Exists(root) &&
+                    Scalar("SELECT count(*) FROM events WHERE runId=$id AND step='Recovery' AND state='MoveCleanupCheckpoint'", ("$id", existing)) == 0)
+                    throw new IOException("Previously moved folder has no durable identity checkpoint.");
+                var identity = JsonSerializer.Deserialize<PhysicalIdentity>(stagingIdentity) ?? throw new IOException("Archive identity unavailable.");
+                PhysicalPathSafety.Require(destination, identity);
+                var report = ReadPublishedRecoveryReport(existing, destination);
+                if (report.EmbeddedManifest!.Value.GetProperty("HasUnverifiedDependencies").GetBoolean())
+                    throw new IOException("Archive dependencies are not fully verified.");
+                finalCleanup = true;
+                unsafeRun = false;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException or KeyNotFoundException or FormatException)
+            { finalCleanup = false; }
+        }
         // A directory rename is recoverable only when one exact physical folder still exists,
         // with the original identity and incomplete marker. Never overwrite another destination.
-        if (!unsafeRun && Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name='PlaceArchive' AND state<>'Pending'", ("$id", existing)) != 0)
+        if (!unsafeRun && !finalCleanup && Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name='PlaceArchive' AND state<>'Pending'", ("$id", existing)) != 0)
         {
             try
             {
@@ -434,7 +468,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
         using (var command = Command("SELECT name,currentCount,targetCount,state,detail FROM steps WHERE runId=$id ORDER BY ordinal", ("$id", existing)))
         using (var reader = command.ExecuteReader())
             while (reader.Read()) details.AppendLine($"{reader.GetString(0)}: {reader.GetInt64(1)}/{(reader.IsDBNull(2) ? "?" : reader.GetInt64(2).ToString())} {reader.GetString(3)} {(reader.IsDBNull(4) ? "" : reader.GetString(4))}");
-        if (prepare)
+        if (prepare && !finalCleanup)
         {
             using var transaction = connection.BeginTransaction();
             batch = transaction;
@@ -449,7 +483,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             }
             finally { batch = null; }
         }
-        return new(existing, request!, staging, destination, scratch, quarantine, stagingIdentity, unsafeRun, sameNative, details.ToString(), state ?? "Review", error, relinkSourceRun != null && !unsafeRun, !unsafeRun ? relinkSourceRun : null, publishedRebuild && !unsafeRun, !unsafeRun ? recoveryBackup?.Folder : null, !unsafeRun ? recoveryBackup?.Identity : null);
+        return new(existing, request!, staging, destination, scratch, quarantine, stagingIdentity, unsafeRun, sameNative, details.ToString(), state ?? "Review", error, relinkSourceRun != null && !unsafeRun, !unsafeRun ? relinkSourceRun : null, publishedRebuild && !unsafeRun, !unsafeRun ? recoveryBackup?.Folder : null, !unsafeRun ? recoveryBackup?.Identity : null, finalCleanup);
     }
 
     internal void CheckIntegrity()
@@ -1050,6 +1084,186 @@ internal sealed class ArchiveProgressJournal : IDisposable
         Event("Run", success ? "Result" : "Review", detail);
     }
 
+    private sealed record CleanupCheckpoint(string Root, PhysicalIdentity Identity, Dictionary<string, ArchiveExecution.SourceEntry> Entries, Dictionary<string, string> Hashes);
+
+    internal void RecordCleanupCheckpoint(string root, PhysicalIdentity? identity,
+        Dictionary<string, ArchiveExecution.SourceEntry> entries, Dictionary<string, string> hashes)
+    {
+        if (identity == null) return;
+        Event("Recovery", "MoveCleanupCheckpoint", JsonSerializer.Serialize(new CleanupCheckpoint(root, identity, entries,
+            hashes.Where(p => ArchiveFileTransfer.Inside(root, p.Key)).ToDictionary(p => p.Key, p => p.Value, ArchiveFileTransfer.Paths))));
+        Flush();
+    }
+
+    internal async System.Threading.Tasks.Task ResumeFinalCleanupAsync(ArchiveRecovery prior, CancellationToken token, Action<string>? progress = null,
+        Func<CancellationToken, System.Threading.Tasks.Task>? closeResolve = null,
+        Action<string, string, string, string[], CancellationToken>? verifyLibrary = null)
+    {
+        if (!prior.FinalCleanup || prior.Id != Run || prior.Destination == null || prior.StagingIdentity == null)
+            throw new IOException("Cleanup-only recovery is not available.");
+        var current = Recover(prepare: false);
+        if (current == null || !current.FinalCleanup || current.Id != prior.Id || current.Request != prior.Request)
+            throw new IOException("Interrupted cleanup changed. Existing files retained.");
+        using var request = JsonDocument.Parse(prior.Request);
+        var value = request.RootElement;
+        var projects = value.GetProperty("Projects").EnumerateArray().ToArray();
+        var root = projects.SelectMany(p => p.GetProperty("Roots").EnumerateArray().Select(r => r.GetString()!)).Distinct(ArchiveFileTransfer.Paths).Single();
+        var work = value.GetProperty("Work").GetString()!;
+        var library = value.GetProperty("Library").GetString()!;
+        var archive = value.GetProperty("Archive").GetString()!;
+        var folder = prior.Destination;
+        var ids = projects.Select(p => p.GetProperty("Id").GetString()!).ToArray();
+        if (!Path.IsPathFullyQualified(root) || !Path.IsPathFullyQualified(library) ||
+            !ArchiveFileTransfer.Paths.Equals(Path.GetDirectoryName(root), work) ||
+            !ArchiveFileTransfer.Paths.Equals(Path.GetDirectoryName(folder), archive))
+            throw new IOException("Cleanup paths do not match the saved request.");
+        bool alreadyQuarantined = !Directory.Exists(root);
+        var liveRoot = alreadyQuarantined ? prior.Quarantine ?? throw new IOException("Missing quarantined folder.") : root;
+        if (!ArchiveFileTransfer.Paths.Equals(Path.GetDirectoryName(liveRoot), work))
+            throw new IOException("Quarantine escaped the working folder.");
+        ArchiveFileTransfer.Check(liveRoot); ArchiveFileTransfer.Check(folder); ArchiveFileTransfer.Check(library);
+        PhysicalPathSafety.Separate(liveRoot, folder);
+        var archiveId = JsonSerializer.Deserialize<PhysicalIdentity>(prior.StagingIdentity) ?? throw new IOException("Archive identity unavailable.");
+        PhysicalPathSafety.Require(folder, archiveId);
+        var report = ReadPublishedRecoveryReport(Run, folder);
+        var manifest = report.EmbeddedManifest!.Value;
+        var archiveHashes = new Dictionary<string, string>(ArchiveFileTransfer.Paths);
+        var archiveLengths = new Dictionary<string, long>(ArchiveFileTransfer.Paths);
+        foreach (var e in manifest.GetProperty("Files").EnumerateArray())
+        {
+            var path = ContainedRecoveryFile(folder, e.GetProperty("Path").GetString()!);
+            archiveHashes.Add(path, e.GetProperty("SHA256").GetString()!);
+            archiveLengths.Add(path, e.GetProperty("Length").GetInt64());
+        }
+        var reportPath = Path.Combine(folder, ArchiveResultFile.Name);
+        archiveHashes.Add(reportPath, ArchiveFileTransfer.Hash(reportPath, token));
+        archiveLengths.Add(reportPath, new FileInfo(reportPath).Length);
+        var archiveState = ArchiveExecution.SourceState(folder, token);
+        if (!archiveState.Where(e => !e.Value.Directory).Select(e => Path.Combine(folder, e.Key)).ToHashSet(ArchiveFileTransfer.Paths).SetEquals(archiveHashes.Keys) ||
+            !archiveState.Where(e => e.Value.Directory).Select(e => e.Key).ToHashSet(ArchiveFileTransfer.Paths)
+             .SetEquals(manifest.GetProperty("Directories").EnumerateArray().Select(e => e.GetString()!)))
+            throw new IOException("Archive inventory changed. Original retained.");
+        progress?.Invoke("Closing DaVinci Resolve before resuming original cleanup");
+        await (closeResolve ?? DaVinciResolveWorkflowTool.Infrastructure.ResolveAdapter.ResolveAdapter.CloseResolveForMoveAsync)(token);
+        void VerifyLibrary()
+        {
+            if (verifyLibrary != null) { verifyLibrary(root, work, library, ids, token); return; }
+            var scan = new ProjectArchiverService().Scan(library, work, token, includeUnmapped: true);
+            try
+            {
+                if (scan.Warnings != 0 || scan.Projects.Any(p => !p.MediaPoolComplete || ids.Contains(p.Id, StringComparer.Ordinal)) ||
+                    SharedArchiveExecution.HasRemainingUse(root, work, library, token) ||
+                    (alreadyQuarantined && SharedArchiveExecution.HasRemainingUse(liveRoot, work, library, token)))
+                    throw new IOException("A project still requires the source folder or the library cannot be verified.");
+            }
+            finally { foreach (var project in scan.Projects) project.DisposeThumbnails(); }
+        }
+        VerifyLibrary();
+        var originalState = ArchiveExecution.SourceState(liveRoot, token, allowLinks: true);
+        var rootId = PhysicalPathSafety.Read(liveRoot).Identity;
+        int originalCount = originalState.Count;
+        Dictionary<string, string> sourceHashes;
+        using (var command = Command("SELECT detail FROM events WHERE runId=$id AND step='Recovery' AND state='MoveCleanupCheckpoint' ORDER BY sequence DESC LIMIT 1", ("$id", Run)))
+        {
+            if (command.ExecuteScalar() is string json)
+            {
+                var old = JsonSerializer.Deserialize<CleanupCheckpoint>(json) ?? throw new IOException("Invalid source checkpoint.");
+                if (!ArchiveFileTransfer.Paths.Equals(old.Root, root) || old.Identity != rootId ||
+                    (alreadyQuarantined
+                        ? originalState.Any(e => !old.Entries.TryGetValue(e.Key, out var savedEntry) || savedEntry != e.Value)
+                        : !ArchiveExecution.SameState(old.Entries, originalState)))
+                    throw new IOException("Source inventory changed since the verified Move checkpoint.");
+                originalCount = old.Entries.Count;
+                sourceHashes = new(old.Hashes, ArchiveFileTransfer.Paths);
+                if (alreadyQuarantined)
+                    foreach (var missing in old.Entries.Keys.Except(originalState.Keys, ArchiveFileTransfer.Paths))
+                        Event("Recovery", "PreviouslyRemovedOrAbsent", missing);
+            }
+            else
+            {
+                // Older journals do not contain the root identity. Prove the original folder from
+                // every present file's recorded physical identity and checksum and the published
+                // archive. Never approve unknown files, links, or excluded files on this path.
+                if (alreadyQuarantined || originalState.Count == 0 || originalState.Values.Any(e => e.LinkTarget != null))
+                    throw new IOException("Original source identity cannot be established from the old journal.");
+                var copied = new Dictionary<string, (string Source, string Relative, long Length, PhysicalIdentity Identity, string Hash)>(ArchiveFileTransfer.Paths);
+                using (var rows = Command("SELECT source,relativePath,length,sourceIdentity,sha256 FROM files WHERE runId=$id AND state='Copied' AND sourceIdentity IS NOT NULL AND sha256 IS NOT NULL", ("$id", Run)))
+                using (var reader = rows.ExecuteReader())
+                    while (reader.Read())
+                        if (ArchiveFileTransfer.Inside(root, reader.GetString(0)))
+                            copied.Add(reader.GetString(0), (reader.GetString(0), reader.GetString(1), reader.GetInt64(2),
+                                JsonSerializer.Deserialize<PhysicalIdentity>(reader.GetString(3)) ?? throw new IOException("Invalid source identity."), reader.GetString(4)));
+                sourceHashes = new(ArchiveFileTransfer.Paths);
+                foreach (var e in originalState.Where(p => !p.Value.Directory))
+                {
+                    var path = Path.Combine(root, e.Key);
+                    if (!copied.TryGetValue(path, out var saved) || saved.Identity != e.Value.Identity || saved.Length != e.Value.Length ||
+                        !archiveHashes.TryGetValue(ContainedRecoveryFile(folder, saved.Relative), out var hash) || hash != saved.Hash ||
+                        // Windows Recheck proves identity, length and metadata under the read lease;
+                        // it intentionally does not store a second digest. Require both the original
+                        // full-hash receipt and the later successful lease recheck.
+                        Scalar("SELECT count(*) FROM checksums WHERE runId=$id AND stage='MovePreflight' AND path=$path AND verified=1 AND actualSha256=$hash AND expectedSha256=$hash AND actualLength=$length",
+                            ("$id", Run), ("$path", saved.Source), ("$hash", saved.Hash), ("$length", saved.Length)) == 0 ||
+                        Scalar("SELECT count(*) FROM checksums WHERE runId=$id AND stage='SourceLeaseRecheck' AND path=$path AND verified=1 AND expectedSha256=$hash AND actualLength=$length AND expectedLength=$length AND (actualSha256=$hash OR (actualSha256 IS NULL AND detail='Read-only lease metadata verified; checksum not recomputed'))",
+                            ("$id", Run), ("$path", saved.Source), ("$hash", saved.Hash), ("$length", saved.Length)) == 0)
+                        throw new IOException("Source file does not match the old verified receipt: " + e.Key);
+                    sourceHashes.Add(path, saved.Hash);
+                }
+                if (sourceHashes.Count == 0) throw new IOException("No original file identity could be established.");
+                var archivedDirs = manifest.GetProperty("Directories").EnumerateArray().Select(e => e.GetString()!).ToHashSet(ArchiveFileTransfer.Paths);
+                if (originalState.Any(e => e.Value.Directory && !archivedDirs.Contains(e.Key)))
+                    throw new IOException("Original folder contains unverified directories.");
+                RecordCleanupCheckpoint(root, rootId, originalState, sourceHashes);
+            }
+        }
+        progress?.Invoke("Verifying archive before final cleanup");
+        using var archiveLease = MoveReadLease.Acquire(archiveHashes, token, archiveLengths,
+            receipt: receipt => RecordChecksum("CleanupArchiveRecheck", receipt),
+            bytesRead: ArchiveMoveSafety.HashProgress(progress, "Verifying archive before final cleanup", archiveLengths.Values.Sum()));
+        void VerifyArchive()
+        {
+            PhysicalPathSafety.Require(folder, archiveId);
+            ArchiveMoveSafety.VerifyArchiveInventory(folder, archiveState, token); // all bytes are leased and were already hashed
+        }
+        VerifyArchive(); VerifyLibrary();
+        ArchiveMoveSafety.RequireState(liveRoot, originalState, token);
+        PhysicalPathSafety.Require(liveRoot, rootId);
+        var renamed = prior.Quarantine ?? Path.Combine(work, ".archive-moved-" + Guid.NewGuid().ToString("N"));
+        if (!ArchiveFileTransfer.Paths.Equals(Path.GetDirectoryName(renamed), work) ||
+            !System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(renamed), @"^\.archive-moved-[0-9a-f]{32}$") ||
+            File.Exists(renamed) || (!alreadyQuarantined && Directory.Exists(renamed)))
+            throw new IOException("Quarantine path is invalid or occupied. Original retained.");
+        using var journal = new MoveJournal(root, folder, renamed, ids);
+        Flush();
+        if (!alreadyQuarantined)
+        {
+            Execute("UPDATE steps SET state='Pending',currentCount=0,detail=NULL WHERE runId=$id AND name='Quarantine'", ("$id", Run));
+            Paths(quarantine: renamed);
+            Start("Quarantine");
+            journal.Record("before-quarantine");
+            token.ThrowIfCancellationRequested();
+            Directory.Move(root, renamed);
+            PhysicalPathSafety.Require(renamed, rootId);
+            journal.Record("quarantined"); Done("Quarantine");
+        }
+        else
+        {
+            PhysicalPathSafety.Require(renamed, rootId);
+            Execute("UPDATE steps SET state='Complete',currentCount=targetCount,detail=NULL WHERE runId=$id AND name='Quarantine'", ("$id", Run));
+            Event("Recovery", "QuarantineAlreadyVerified", renamed);
+        }
+        VerifyLibrary();
+        Execute("UPDATE steps SET state='Pending',currentCount=$count,detail=NULL WHERE runId=$id AND name='RemoveSourceEntries'",
+            ("$id", Run), ("$count", originalCount - originalState.Count));
+        Start("RemoveSourceEntries", originalCount + 1);
+        journal.Record("before-cleanup");
+        ArchiveMoveSafety.DeleteQuarantine(root, renamed, originalState, sourceHashes, rootId, VerifyArchive, token,
+            path => Removed(path), receipt => RecordChecksum("VerifyQuarantinedSource", receipt), verifyAllSourceBeforeCleanup: false);
+        Flush(); journal.Record("complete");
+        if (Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name='ScratchCleanup' AND state='Pending'", ("$id", Run)) == 1)
+            Skip("ScratchCleanup", "Previous temporary files retained");
+    }
+
     internal void SaveCatalogDetails(IEnumerable<DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.ProjectArchiverDataModel> projects)
         => Event("Catalog", "Metadata", JsonSerializer.Serialize(projects.Select(ArchivedProjectDetails.From).ToArray()));
 
@@ -1103,6 +1317,31 @@ internal sealed class ArchiveProgressJournal : IDisposable
             if (!File.Exists(final)) throw new IOException("An existing archive result was not overwritten.");
             stored = ArchiveResultFile.Read(folder);
             if (stored.RunId != Run) throw new IOException("An existing archive result was not overwritten.");
+            if (success && !stored.Completed)
+            {
+                if (stored.EmbeddedManifest == null || verifiedHash == null || stored.ManifestHash != verifiedHash)
+                    throw new IOException("Previous incomplete report lacks the verified manifest.");
+                ArchiveResultFile.ValidateManifest(folder, CancellationToken.None, stored);
+                var reportId = PhysicalPathSafety.Identity(final);
+                var oldHash = ArchiveFileTransfer.Hash(final, CancellationToken.None);
+                var temporary = Path.Combine(parent, ".workflow-result-" + Guid.NewGuid().ToString("N") + ".tmp");
+                var backup = Path.Combine(parent, ".workflow-result-retained-" + Guid.NewGuid().ToString("N") + ".json");
+                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    WriteReport(stream, result, outcome, true, Encoding.UTF8.GetBytes(stored.EmbeddedManifest.Value.GetRawText()));
+                    if (stream.Length > 256L * 1024 * 1024) throw new IOException("Unified archive result exceeds the readable size limit.");
+                    stream.Flush(true);
+                }
+                PhysicalPathSafety.Require(folder, expected);
+                PhysicalPathSafety.Require(final, reportId);
+                if (ArchiveFileTransfer.Hash(final, CancellationToken.None) != oldHash) throw new IOException("Previous report changed.");
+                File.Replace(temporary, final, backup);
+                if (ArchiveFileTransfer.Hash(backup, CancellationToken.None) != oldHash)
+                    throw new IOException("Previous report differed during replacement; backup retained.");
+                stored = ArchiveResultFile.Read(folder);
+                if (stored.RunId != Run || !stored.Completed || stored.ManifestHash != verifiedHash)
+                    throw new IOException("Updated archive result could not be verified.");
+            }
         }
         else
         {
