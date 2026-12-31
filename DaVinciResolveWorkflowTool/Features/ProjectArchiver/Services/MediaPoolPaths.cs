@@ -27,9 +27,17 @@ internal static class MediaPoolPaths
         if (pool.Contains("Sm2MpMedia_id") && audio.IsSupersetOf(new[] { "Sm2MpMedia_id", "Clip" }))
             queries.Add("SELECT CASE WHEN typeof(a.Clip)='blob' AND length(a.Clip)<=1048576 THEN a.Clip END FROM BtAudioInfo a WHERE EXISTS (SELECT 1 FROM Sm2MpMedia m WHERE m.Sm2MpMedia_id=a.Sm2MpMedia_id)");
         else complete = false;
-        if (pool.Contains("Video") && video.IsSupersetOf(new[] { "BtVideoInfo_id", "EmbeddedAudio" }) && audio.IsSupersetOf(new[] { "BtAudioInfo_id", "Clip" }))
+        // Resolve databases expose EmbeddedAudio on either the media row or the
+        // linked video row. Follow every present reference, including dangling
+        // foreign keys, rather than declaring a recognized alternate schema incomplete.
+        bool audioIdentity = audio.IsSupersetOf(new[] { "BtAudioInfo_id", "Clip" });
+        bool embeddedOnMedia = pool.Contains("EmbeddedAudio") && audioIdentity;
+        bool embeddedOnVideo = pool.Contains("Video") && video.IsSupersetOf(new[] { "BtVideoInfo_id", "EmbeddedAudio" }) && audioIdentity;
+        if (embeddedOnMedia)
+            queries.Add("SELECT CASE WHEN typeof(a.Clip)='blob' AND length(a.Clip)<=1048576 THEN a.Clip END FROM Sm2MpMedia m LEFT JOIN BtAudioInfo a ON a.BtAudioInfo_id=m.EmbeddedAudio WHERE m.EmbeddedAudio IS NOT NULL");
+        if (embeddedOnVideo)
             queries.Add("SELECT CASE WHEN typeof(a.Clip)='blob' AND length(a.Clip)<=1048576 THEN a.Clip END FROM Sm2MpMedia m JOIN BtVideoInfo v ON v.BtVideoInfo_id=m.Video LEFT JOIN BtAudioInfo a ON a.BtAudioInfo_id=v.EmbeddedAudio WHERE v.EmbeddedAudio IS NOT NULL");
-        else complete = false;
+        if (!embeddedOnMedia && !embeddedOnVideo) complete = false;
         foreach (var query in queries)
         {
             try
@@ -46,8 +54,13 @@ internal static class MediaPoolPaths
                     var range = Range.Match(name);
                     if (!range.Success)
                     {
-                        if (name.Contains('[') || name.Contains(']') || name.Contains('%')) { complete = false; continue; }
-                        paths.Add(Path.GetFullPath(Path.Combine(directory, name)));
+                        var literal = Path.GetFullPath(Path.Combine(directory, name));
+                        // Brackets and percent signs also occur in ordinary filenames.
+                        // An existing exact file is evidence of a literal name; otherwise
+                        // unsupported sequence notation remains an incomplete inventory.
+                        if ((name.Contains('[') || name.Contains(']') || name.Contains('%')) && !File.Exists(literal))
+                        { complete = false; continue; }
+                        paths.Add(literal);
                         continue;
                     }
                     var startText = range.Groups[2].Value;
