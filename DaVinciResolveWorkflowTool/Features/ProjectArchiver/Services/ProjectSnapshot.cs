@@ -26,7 +26,7 @@ internal static class ProjectSnapshot
         return (file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc);
     }
 
-    public static T Read<T>(string source, CancellationToken token, Func<SqliteConnection, T> query, Action? copiedChunk = null)
+    public static T Read<T>(string source, CancellationToken token, Func<SqliteConnection, T> query, Action? copiedChunk = null, string? expectedSha256 = null)
     {
         if (token.IsCancellationRequested) return default!;
         var before = Inspect(source);
@@ -34,6 +34,7 @@ internal static class ProjectSnapshot
         try
         {
             var copy = directory.NewPath("snapshot.db");
+            string? copiedHash = null;
             using (var input = File.Open(source, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var output = File.Open(copy, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
@@ -58,13 +59,15 @@ internal static class ProjectSnapshot
                 finally
                 {
                     output.Flush();
-                    var hash = Convert.ToHexString(digest.GetHashAndReset());
+                    copiedHash = Convert.ToHexString(digest.GetHashAndReset());
                     output.Dispose();
-                    directory.Record(copy, identity, hash);
+                    directory.Record(copy, identity, copiedHash);
                 }
             }
 
             if (token.IsCancellationRequested) return default!;
+            if (expectedSha256 != null && !string.Equals(expectedSha256, copiedHash, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("The saved project database changed since export. Working folders are unverified.");
             using var db = new SqliteConnection(new SqliteConnectionStringBuilder
             {
                 DataSource = copy, Mode = SqliteOpenMode.ReadOnly, Pooling = false

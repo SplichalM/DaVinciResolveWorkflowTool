@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
+using DaVinciResolveWorkflowTool.Infrastructure.ResolveAdapter;
 using Microsoft.Data.Sqlite;
 using ZstdSharp;
 
@@ -14,14 +15,18 @@ public class ProjectSetupPathsTests
         var text = Encoding.UTF8.GetBytes(value);
         return [(byte)((field << 3 | 2) | 0x80), (byte)((field << 3 | 2) >> 7), (byte)text.Length, .. text];
     }
-    private static byte[] Fixture()
+    private static byte[] Fixture(string gallery = "gallery", string cache = "cache", string proxy = "proxy")
     {
-        byte[] inner = [.. Field(37, "gallery"), .. Field(39, "cache"), .. Field(40, "proxy")];
+        byte[] inner = [.. Field(37, gallery), .. Field(39, cache), .. Field(40, proxy)];
         byte[] nested = new byte[8 + inner.Length];
         BinaryPrimitives.WriteUInt32BigEndian(nested, 2);
         BinaryPrimitives.WriteInt32BigEndian(nested.AsSpan(4), inner.Length);
         inner.CopyTo(nested, 8);
-        byte[] payload = [0xA2, 0x02, (byte)nested.Length, .. nested];
+        var encodedLength = new List<byte>();
+        uint remaining = (uint)nested.Length;
+        while (remaining >= 128) { encodedLength.Add((byte)(remaining | 0x80)); remaining >>= 7; }
+        encodedLength.Add((byte)remaining);
+        byte[] payload = [0xA2, 0x02, .. encodedLength, .. nested];
         using var compressor = new Compressor();
         var compressed = compressor.Wrap(payload).ToArray();
         byte[] envelope = new byte[9 + compressed.Length];
@@ -40,6 +45,39 @@ public class ProjectSetupPathsTests
         envelope.CopyTo(map, 21 + key.Length);
         return map;
     }
+    [TestMethod]
+    public void WorkingFolderFallbackUsesOnlyTheVerifiedSavedDatabaseAndPrefersApi()
+    {
+        var temp = Directory.CreateTempSubdirectory("working-path-proof-");
+        try
+        {
+            var database = Path.Combine(temp.FullName, "Project.db");
+            var cache = Path.Combine(temp.FullName, "cache");
+            var gallery = Path.Combine(temp.FullName, "gallery");
+            var proxy = Path.Combine(temp.FullName, "proxy");
+            var liveGallery = Path.Combine(temp.FullName, "new-gallery");
+            using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString()))
+            {
+                db.Open(); using var cmd = db.CreateCommand();
+                cmd.CommandText = "CREATE TABLE SM_Config(FieldsBlob BLOB); INSERT INTO SM_Config VALUES ($blob)";
+                cmd.Parameters.AddWithValue("$blob", Fixture(gallery, cache, proxy)); cmd.ExecuteNonQuery();
+            }
+            var hash = ArchiveFileTransfer.Hash(database, default);
+            var proof = new ResolveSnapshotSourceProof(hash, hash, hash);
+            var api = new ResolveWorkingPaths(null, liveGallery, null, null, false);
+            var effective = api.WithVerifiedDatabaseFallback(database, proof, default);
+            Assert.AreEqual(cache, effective.Cache);
+            Assert.AreEqual(liveGallery, effective.Gallery);
+            Assert.AreEqual(proxy, effective.Proxy);
+            Assert.IsTrue(effective.ProxyKnown);
+            Assert.IsNull(api.Proxy); // actual API receipt remains unchanged for native removal
+            Assert.ThrowsExactly<IOException>(() => api.WithVerifiedDatabaseFallback(database, null, default));
+            var wrong = new string('A', 64);
+            Assert.ThrowsExactly<IOException>(() => api.WithVerifiedDatabaseFallback(database, new(wrong, wrong, wrong), default));
+        }
+        finally { temp.Delete(true); }
+    }
+
     [TestMethod]
     public void ReadsNamedSetupPathsAndRejectsTruncatedEnvelope()
     {

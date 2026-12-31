@@ -48,7 +48,10 @@ internal static class ProjectSetup
         }
     }
 
-    internal static (string? Gallery, string? Cache, string? Proxy) ReadPaths(SqliteConnection db)
+    internal static (string? Gallery, string? Cache, string? Proxy) ReadPaths(SqliteConnection db) =>
+        TryReadPaths(db) ?? default;
+
+    internal static (string? Gallery, string? Cache, string? Proxy)? TryReadPaths(SqliteConnection db)
     {
         try
         {
@@ -76,7 +79,8 @@ internal static class ProjectSetup
         var bytes = FindField(message, field);
         if (bytes.IsEmpty) return null;
         var value = new UTF8Encoding(false, true).GetString(bytes);
-        return value.Contains('\0') ? null : value;
+        if (value.Contains('\0')) throw new InvalidDataException("Invalid working folder path.");
+        return value;
     }
 
     private static ReadOnlySpan<byte> FindField(ReadOnlySpan<byte> data, uint wanted)

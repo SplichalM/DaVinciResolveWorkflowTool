@@ -626,10 +626,9 @@ class WorkingPathTests(unittest.TestCase):
         self.assertTrue(first["ProxyKnown"])
         self.project.settings["perfCacheClipsLocation"] = str(self.root / "new-cache")
         self.assertNotEqual(module.read_working_paths(self.project), first)
-    def test_missing_or_conflicting_required_settings_rejected(self):
+    def test_missing_setting_is_exposed_for_database_fallback_but_conflict_rejected(self):
         del self.project.settings["perfCacheClipsLocation"]
-        with self.assertRaises(RuntimeError):
-            module.read_working_paths(self.project)
+        self.assertIsNone(module.read_working_paths(self.project)["Cache"])
         self.project.settings["perfCacheClipsLocation"] = str(self.root / "one")
         self.project.settings["cacheClipPath"] = str(self.root / "two")
         with self.assertRaises(RuntimeError):

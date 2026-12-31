@@ -8,15 +8,30 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
+using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
 namespace DaVinciResolveWorkflowTool.Infrastructure.ResolveAdapter;
 
 public sealed record ResolveLibrarySwitch(string Current, string Required);
-internal sealed record ResolveWorkingPaths(string Cache, string Gallery, string? Proxy, string? Optimized, bool ProxyKnown)
+internal sealed record ResolveWorkingPaths(string? Cache, string? Gallery, string? Proxy, string? Optimized, bool ProxyKnown)
 {
+    internal ResolveWorkingPaths WithVerifiedDatabaseFallback(string sourceDatabase, ResolveSnapshotSourceProof? proof, CancellationToken token)
+    {
+        if (!string.IsNullOrWhiteSpace(Cache) && !string.IsNullOrWhiteSpace(Gallery) &&
+            !string.IsNullOrWhiteSpace(Proxy)) return this;
+        var expected = ArchiveMoveSafety.SnapshotDatabaseHash(sourceDatabase, proof)
+            ?? throw new IOException("Cannot verify the saved project database for working folder fallback.");
+        var paths = ProjectSnapshot.Read(sourceDatabase, token, ProjectSetup.TryReadPaths, expectedSha256: expected)
+            ?? throw new IOException("Could not read the saved project working folders.");
+        token.ThrowIfCancellationRequested();
+        static string? Prefer(string? api, string? saved) => string.IsNullOrWhiteSpace(api) ? saved : api;
+        return this with { Cache = Prefer(Cache, paths.Cache), Gallery = Prefer(Gallery, paths.Gallery),
+            Proxy = Prefer(Proxy, paths.Proxy), ProxyKnown = true };
+    }
+
     internal ProjectArchiverDataModel Apply(ProjectArchiverDataModel project, bool includeProxy)
     {
-        if (!Path.IsPathFullyQualified(Cache) || !Path.IsPathFullyQualified(Gallery) ||
+        if (!Path.IsPathFullyQualified(Cache ?? "") || !Path.IsPathFullyQualified(Gallery ?? "") ||
             (Proxy != null && !Path.IsPathFullyQualified(Proxy)) ||
             (Optimized != null && !Path.IsPathFullyQualified(Optimized)))
             throw new IOException("Resolve did not expose verified absolute working folder paths.");
@@ -96,7 +111,10 @@ public sealed class ResolveAdapter : IArchiveResolve
             LibraryPath = libraryPath, SourceFolder = SourceFolder(id), ExpectedDatabase = expectedDatabase }, token);
         RequireDatabase(result);
         var workingPaths = result.WorkingPaths ?? throw new IOException("Resolve did not return working folders.");
+        // Preserve the actual API values for the later native safety recheck. The fallback
+        // is used only for planning/copying, never as proof that an API setter exists.
         expectedWorkingPaths.Add(id, workingPaths);
+        workingPaths = workingPaths.WithVerifiedDatabaseFallback(Path.Combine(SourceFolder(id), "Project.db"), result.SourceProof, token);
         return new(result.Media ?? throw new IOException("Resolve did not list media."),
             result.Proxies ?? throw new IOException("Resolve did not list proxy media."),
             result.ClipBindings ?? throw new IOException("Resolve did not list per-clip media bindings."), workingPaths,
