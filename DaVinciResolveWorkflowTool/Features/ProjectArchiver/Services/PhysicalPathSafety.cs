@@ -142,10 +142,14 @@ internal static class PhysicalPathSafety
             throw new IOException("Nested physical volume: " + path);
     }
 
-    internal static string ResolveReference(string path, out bool linked)
+    internal static string ResolveReference(string path, out bool linked) =>
+        ResolveReference(path, out linked, allowMissing: false, out _);
+
+    private static string ResolveReference(string path, out bool linked, bool allowMissing, out string? missingParent)
     {
         path = Path.GetFullPath(path);
         linked = false;
+        missingParent = null;
         for (int attempt = 0; attempt < 16; attempt++)
         {
             string root = Path.GetPathRoot(path) ?? throw new IOException("Missing path root: " + path);
@@ -154,8 +158,17 @@ internal static class PhysicalPathSafety
             bool replaced = false;
             for (int i = 0; i < parts.Length; i++)
             {
+                var parent = cursor;
                 cursor = Path.Combine(cursor, parts[i]);
-                var attributes = File.GetAttributes(cursor);
+                FileAttributes attributes;
+                try { attributes = File.GetAttributes(cursor); }
+                catch (Exception ex) when (allowMissing && ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    // The first missing component establishes that this particular reference
+                    // has no existing file to delete. Previously traversed links were resolved.
+                    missingParent = parent;
+                    return path;
+                }
                 if ((attributes & FileAttributes.ReparsePoint) == 0) continue;
                 FileSystemInfo entry = (attributes & FileAttributes.Directory) != 0 ? new DirectoryInfo(cursor) : new FileInfo(cursor);
                 if (entry.LinkTarget == null) throw new IOException("Unsupported reparse point: " + cursor);
@@ -220,7 +233,24 @@ internal static class PhysicalPathSafety
         if (ArchiveFileTransfer.Inside(root, path)) return true;
         try
         {
-            var actual = ResolveReference(path, out _);
+            var actual = ResolveReference(path, out var linked, allowMissing: true, out var missingParent);
+            if (ArchiveFileTransfer.Inside(root, actual)) return true;
+            if (missingParent != null)
+            {
+                // Protect an existing alias/ancestor inside the project even if its leaf is
+                // missing. A genuinely absent external reference cannot lose a file in Move.
+                if (!Directory.Exists(missingParent) || !Directory.Exists(root)) return false;
+                try { return PhysicalInside(root, missingParent); }
+                catch (IOException) when (!linked &&
+                    ArchiveFileTransfer.Paths.Equals(missingParent, Path.GetPathRoot(actual)) &&
+                    !ArchiveFileTransfer.Paths.Equals(Path.GetPathRoot(root), Path.GetPathRoot(actual)))
+                {
+                    // A distinct drive root may not support physical file IDs (e.g. an
+                    // offline or removable volume). Only the explicitly absent first path
+                    // component qualifies; accessible files and unresolved links still block.
+                    return false;
+                }
+            }
             return Directory.Exists(root) && PhysicalInside(root, actual);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
