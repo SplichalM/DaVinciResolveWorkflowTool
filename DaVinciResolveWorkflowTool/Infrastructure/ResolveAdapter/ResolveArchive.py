@@ -512,6 +512,28 @@ def lut_file(path):
             return norm(candidate)
     return None
 
+# Exact self-contained Resolve FX display names from Blackmagic's Resolve 20/21
+# effects library. OFX is the interface, not proof of an external installation.
+# Do not generalize to arbitrary OFX, DCTL, OCIO file transforms or custom Fuses.
+BUILTIN_COLOR_EFFECTS = frozenset(name.casefold() for name in (
+    "ACES Transform", "Chromatic Adaptation", "Color Compressor", "Color Space Transform",
+    "Color Stabilizer", "Contrast Pop", "Camera Shake", "Film Damage", "Film Grain",
+    "Film Look Creator", "Flicker Addition", "Halation", "Vignette", "Color Generator",
+    "Aperture Diffraction", "Cinematic Haze", "Glow", "Lens Flare", "Lens Reflections", "Light Rays",
+    "Beauty", "Blemish Removal", "Depth Map", "Face Age Transformer", "Face Refinement", "Face Reshaper", "Relight",
+    "Automatic Dirt Removal", "Chromatic Aberration Removal", "Dead Pixel Fixer", "Noise Reduction", "Patch Replacer",
+    "Sharpen", "Sharpen Edges", "Soften and Sharpen", "UltraSharpen"
+))
+
+def color_plugin_warning(tool, label):
+    value = str(tool).strip()
+    name = re.fullmatch(r"OFX:\s*(.+)", value, re.IGNORECASE)
+    if name and name.group(1).strip().casefold() in BUILTIN_COLOR_EFFECTS:
+        return None
+    if any(marker in value.casefold() for marker in ("ofx", "plugin", "fuse")):
+        return "Color plugin requires target installation: " + label + " / " + value
+    return None
+
 def dependency_inventory(project):
     rows, warnings, extra = fusion_inventory(project)
     # Audio linked to another file is not necessarily a separate Media Pool item.
@@ -543,8 +565,8 @@ def dependency_inventory(project):
             tools = graph.GetToolsInNode(node)
             if isinstance(tools, (list, tuple)):
                 for tool in tools:
-                    if any(marker in str(tool).lower() for marker in ("ofx", "plugin", "fuse")):
-                        warnings.add("Color plugin requires target installation: " + label + " / " + str(tool))
+                    warning = color_plugin_warning(tool, label)
+                    if warning: warnings.add(warning)
             elif tools is not None:
                 warnings.add("Could not verify color node tools: " + label)
     for ti in range(1, count(project.GetTimelineCount(), "timeline count") + 1):
@@ -788,7 +810,12 @@ def import_owned(pm, database, folder, snapshot, name, prior_names, excluded_ids
     verify_temp_project(pm, database, folder, names, name, project_id)
     return project, project_id
 
-def verify_saved_isolation(request, folder, name, project_id, paths, temporary=False):
+SAVED_PATH_ALIASES = {"perfcacheclipslocation": "Cache", "cacheclippath": "Cache", "cachefileslocation": "Cache", "cachefilelocation": "Cache",
+                      "colorgallerystillslocation": "Gallery", "gallerystillspath": "Gallery", "gallerystilllocation": "Gallery", "gallerystillslocation": "Gallery",
+                      "proxymediapath": "Proxy", "proxymedialocation": "Proxy", "proxymediafolder": "Proxy", "perfproxymedialocation": "Proxy"}
+OPTIMIZED_PATH_ALIASES = frozenset(("optimizedmediapath", "optimizedmedialocation", "optimizedmediafolder"))
+
+def saved_working_paths(request, folder, name, project_id, temporary=False, expected_digest=None):
     """Verify the closed project's durable absolute paths using the catalog's read-only parser."""
     if temporary:
         require(re.fullmatch(re.escape(TRANSFER_PREFIX) + r"[0-9a-f]{32}", folder) and os.path.basename(name) == name,
@@ -801,19 +828,29 @@ def verify_saved_isolation(request, folder, name, project_id, paths, temporary=F
         path = os.path.join(request["SourceFolder"], "Project.db")
     require(unlinked_path(path) and os.path.isfile(path), "Saved isolation database unavailable")
     digest = database_digest(path)
+    if expected_digest is not None:
+        require(digest.lower() == expected_digest.lower(), "Original saved database changed before isolation")
     command = json.loads(require(os.environ.get("WORKFLOW_TOOL_PATH_READER"), "Saved working path reader unavailable"))
     require(isinstance(command, list) and all(isinstance(v, str) and v for v in command), "Invalid saved path reader")
     result = subprocess.run(command + ["--read-saved-working-paths", path, project_id, digest], capture_output=True,
                             text=True, encoding="utf-8", timeout=60, check=False)
     require(result.returncode == 0, "Could not verify saved working folders: " + result.stderr.strip())
     saved = json.loads(result.stdout)
-    aliases = {"perfcacheclipslocation": "Cache", "cacheclippath": "Cache", "cachefileslocation": "Cache", "cachefilelocation": "Cache",
-               "colorgallerystillslocation": "Gallery", "gallerystillspath": "Gallery", "gallerystilllocation": "Gallery", "gallerystillslocation": "Gallery",
-               "proxymediapath": "Proxy", "proxymedialocation": "Proxy", "proxymediafolder": "Proxy", "perfproxymedialocation": "Proxy"}
+    require(database_digest(path) == digest, "Saved isolation database changed while verifying")
+    require(isinstance(saved, dict) and set(saved) == {"Cache", "Gallery", "Proxy"}, "Invalid saved working folder proof")
+    return saved
+
+def verify_saved_isolation(request, folder, name, project_id, paths, temporary=False, optimized_proof=None):
+    saved = saved_working_paths(request, folder, name, project_id, temporary)
+    optimized_proof = optimized_proof or {}
+    aliases = SAVED_PATH_ALIASES
     for key, target in paths.items():
         kind = aliases.get(key.lower())
-        require(kind and isinstance(saved.get(kind), str) and os.path.isabs(saved[kind]) and norm(saved[kind]) == target,
-                "Resolve did not persist isolated working folder: " + key)
+        if key.lower() in OPTIMIZED_PATH_ALIASES:
+            require(optimized_proof.get(key) == target, "Resolve did not verify isolated optimized folder after reopen: " + key)
+        else:
+            require(kind and isinstance(saved.get(kind), str) and os.path.isabs(saved[kind]) and norm(saved[kind]) == target,
+                    "Resolve did not persist isolated working folder: " + key)
     # When the API has no proxy-folder setter, unlinking protects clip bindings, but
     # an existing generation folder still cannot be handed to native deletion unisolated.
     if not any(aliases.get(key.lower()) == "Proxy" for key in paths) and saved.get("Proxy"):
@@ -825,7 +862,22 @@ def verify_saved_isolation(request, folder, name, project_id, paths, temporary=F
             pass
         else:
             raise RuntimeError("An existing proxy generation folder could not be isolated")
-    require(database_digest(path) == digest, "Saved isolation database changed while verifying")
+
+def optimized_isolation_proof(project, isolated):
+    proof = {}
+    for key, target in isolated.items():
+        if key.lower() not in OPTIMIZED_PATH_ALIASES:
+            continue
+        value = project.GetSetting(key)
+        require(isinstance(value, str) and os.path.isabs(value) and norm(value) == target,
+                "Resolve did not retain isolated optimized working folder: " + key)
+        proof[key] = norm(value)
+    return proof
+
+
+def normalized_saved_paths(saved):
+    return {key: norm(value) if isinstance(value, str) and os.path.isabs(value) else value for key, value in saved.items()}
+
 
 def clean_import(pm, database, folder, name, project_id, request, owned_names):
     """Delete an identified temporary project only after isolating its effective cache paths."""
@@ -870,7 +922,17 @@ def clean_import(pm, database, folder, name, project_id, request, owned_names):
             require(not any(proxy for _, _, proxy in clips(project)), "Temporary proxy link remained")
             require(pm.CloseProject(project), "Could not close temporary project")
             project = None
-            verify_saved_isolation(request, folder, name, project_id, paths, temporary=True)
+            optimized_proof = {}
+            if any(key.lower() in OPTIMIZED_PATH_ALIASES for key in paths):
+                open_transfer_folder(pm, database, folder)
+                verify_transfer_context(pm, database, folder, owned_names)
+                project = require(pm.LoadProject(name), "Could not reopen temporary optimized folder")
+                verify_temp_project(pm, database, folder, owned_names, name, project_id)
+                optimized_proof = optimized_isolation_proof(project, paths)
+                require(not any(proxy for _, _, proxy in clips(project)), "Temporary proxy link remained")
+                require(pm.CloseProject(project), "Could not close optimized proof project")
+                project = None
+            verify_saved_isolation(request, folder, name, project_id, paths, temporary=True, optimized_proof=optimized_proof)
         else:
             require(pm.CloseProject(project), "Could not close temporary project")
             project = None
@@ -1145,8 +1207,11 @@ def verify_source_database(request):
 def remove_isolated(pm, request):
     """Remove only a verified project, with durable original-setting recovery information."""
     check_current(pm, request)
+    original_saved = None
     if isinstance(pm, GuardedManager):
         verify_source_database(request)
+        original_saved = saved_working_paths(request, "", request["SourceName"], wanted(request),
+                                             expected_digest=request["ExpectedDatabaseHash"])
     project = locate(pm, request)
     if isinstance(pm, GuardedManager):
         expected_paths = require(request.get("ExpectedWorkingPaths"), "Original working folder settings are unverified")
@@ -1172,6 +1237,18 @@ def remove_isolated(pm, request):
             original[key] = project.GetSetting(key)
             require(isinstance(original[key], str), "Cannot preserve original working folder setting")
             isolated[key] = leaf
+    restore_values = dict(original)
+    if original_saved is not None:
+        for key in original:
+            kind = SAVED_PATH_ALIASES.get(key.lower())
+            value = original_saved.get(kind) if kind else None
+            # A relative or empty API getter cannot identify the original physical directory.
+            if isinstance(value, str) and os.path.isabs(value):
+                restore_values[key] = value
+            elif kind in ("Cache", "Gallery"):
+                raise RuntimeError("Original saved working folder is not an absolute path: " + key)
+            elif key.lower() in OPTIMIZED_PATH_ALIASES and not os.path.isabs(original[key]):
+                raise RuntimeError("Original optimized folder cannot be restored unambiguously: " + key)
     for clip, _, proxy in clips(project):
         if proxy:
             clip_id = clip.GetUniqueId()
@@ -1184,6 +1261,7 @@ def remove_isolated(pm, request):
     recovery = {"ProjectId": project_id, "ProjectName": name, "Database": database,
                 "Folder": folder, "SourceFolder": request.get("SourceFolder"),
                 "LibraryPath": request.get("LibraryPath"), "OriginalSettings": original,
+                "OriginalSavedWorkingFolders": original_saved, "RestoreSettingValues": restore_values,
                 "OriginalProxyLinks": links, "Inventory": sorted(names)}
     def record(state):
         tmp = recovery_path + "." + uuid.uuid4().hex + ".tmp"
@@ -1218,7 +1296,8 @@ def remove_isolated(pm, request):
         return p
 
     def verify_restored(p):
-        require(all(p.GetSetting(k) == v for k, v in original.items()),
+        require(all(p.GetSetting(k) == v for k, v in original.items()
+                    if original_saved is None or k.lower() not in SAVED_PATH_ALIASES),
                 "Original working folders could not be verified after restoration")
         observed = {}
         for clip, _, proxy in clips(p):
@@ -1250,7 +1329,14 @@ def remove_isolated(pm, request):
             require(not any(proxy for _, _, proxy in clips(project)), "Original proxy link remained")
             require(pm.CloseProject(project), "Could not close source project")
             project = None
-            verify_saved_isolation(request, folder, name, project_id, isolated)
+            optimized_proof = {}
+            if any(key.lower() in OPTIMIZED_PATH_ALIASES for key in isolated):
+                project = reopen()
+                optimized_proof = optimized_isolation_proof(project, isolated)
+                require(not any(proxy for _, _, proxy in clips(project)), "Original proxy link remained")
+                require(pm.CloseProject(project), "Could not close optimized proof project")
+                project = None
+            verify_saved_isolation(request, folder, name, project_id, isolated, optimized_proof=optimized_proof)
         else:
             require(pm.CloseProject(project), "Could not close source project")
             project = reopen()
@@ -1279,7 +1365,7 @@ def remove_isolated(pm, request):
                 project = verify_current()
             else:
                 project = reopen()
-            for key, value in original.items():
+            for key, value in restore_values.items():
                 verify_current()
                 require(project.SetSetting(key, value), "Could not restore a project setting")
                 guard(pm)
@@ -1301,6 +1387,10 @@ def remove_isolated(pm, request):
             verify_restored(project)
             verify_current()
             require(pm.CloseProject(project), "Could not close verified restored project")
+            if original_saved is not None:
+                restored_saved = saved_working_paths(request, folder, name, project_id)
+                require(normalized_saved_paths(restored_saved) == normalized_saved_paths(original_saved),
+                        "Original durable working folders could not be restored")
             verify_inventory(names)
             record("Restored")
         except Exception as rollback:

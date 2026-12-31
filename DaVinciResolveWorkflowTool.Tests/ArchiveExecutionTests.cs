@@ -594,6 +594,83 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PublishedIncompleteMoveCanRebuildWithoutRecopyingAndSaveNewReport(bool interruptAfterRetention)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        var options = new ArchiveOptions("Moved", "Original project", false, false, false, true);
+        var signature = System.Text.Json.JsonSerializer.Serialize(new { Archive = f.Archive });
+        var resolve = new FakeResolve(f) { DependencyWarnings = ["Color plugin requires target installation: Timeline/clip / OFX: Color Space Transform"] };
+        using (var journal = new ArchiveProgressJournal(db, () => []))
+        {
+            journal.Begin(signature, 1, true);
+            journal.Start("Library"); journal.Done("Library"); journal.Start("Selection"); journal.Done("Selection");
+            var first = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "", options, null, default, false, journal);
+            Assert.IsFalse(first.SourceRemoved);
+            Assert.IsFalse(File.Exists(Path.Combine(first.Folder, ArchiveExecution.IncompleteMarker)));
+            var result = journal.ReadProgress().AsResult(first.Warning);
+            journal.PrepareResult(false, first.Warning);
+            Assert.IsTrue(journal.PersistArchiveResult(result, first.Warning, false, allowStaging: false));
+        }
+        var final = Path.Combine(f.Archive, "Moved");
+        var media = Path.Combine(final, "Materials", "main.mov");
+        var before = PhysicalPathSafety.Read(media).Identity;
+        var originalResult = ArchiveResultFile.Read(final);
+        Assert.IsNotNull(originalResult.EmbeddedManifest);
+        Assert.IsFalse(originalResult.Completed);
+        if (interruptAfterRetention)
+        {
+            using var interrupted = new ArchiveProgressJournal(db, () => []);
+            var published = interrupted.Recover()!;
+            Assert.IsTrue(published.PublishedRebuild);
+            interrupted.Begin(signature, 1, true, published, resume: true);
+            interrupted.Paths(staging: final, destination: final, stagingIdentity: PhysicalPathSafety.Identity(final));
+            var plan = ArchiveFileTransfer.Build(f.Project, f.Work, f.Archive, options, [f.Media, f.External], [f.Proxy], default,
+                verifiedExistingDestination: interrupted.VerifiedExistingDestination(f.Archive));
+            Assert.AreEqual(final, interrupted.VerifiedResumeRoot(plan, f.Archive));
+            interrupted.PreparePublishedResumeMarker(final);
+            interrupted.Start("PlaceArchive"); interrupted.Done("PlaceArchive");
+            interrupted.RetainPreviousRelinkExport(f.Archive, default);
+            Assert.IsFalse(File.Exists(Path.Combine(final, "project.drp")));
+            Assert.IsFalse(File.Exists(Path.Combine(final, ArchiveResultFile.Name)));
+            interrupted.PrepareResult(false, "Interrupted between export retention and relink");
+        }
+        if (interruptAfterRetention)
+        {
+            using var second = new ArchiveProgressJournal(db, () => []);
+            var retry = second.Recover()!;
+            Assert.IsTrue(retry.PublishedRebuild);
+            Assert.IsNotNull(retry.RetainedBackup);
+            second.Begin(signature, 1, true, retry, resume: true);
+            second.PrepareResult(false, "Interrupted again before planning");
+        }
+        using var next = new ArchiveProgressJournal(db, () => []);
+        var prior = next.Recover()!;
+        Assert.IsFalse(prior.Unsafe);
+        Assert.IsTrue(prior.PublishedRebuild);
+        next.Begin(signature, 1, true, prior, resume: true);
+        next.Start("Library"); next.Done("Library"); next.Start("Selection"); next.Done("Selection");
+        resolve.DependencyWarnings = [];
+        var done = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "", options, null, default, false, next);
+        Assert.IsTrue(done.SourceRemoved, done.Warning);
+        Assert.AreEqual(before, PhysicalPathSafety.Read(media).Identity);
+        Assert.IsFalse(File.Exists(Path.Combine(final, ArchiveExecution.IncompleteMarker)));
+        var progress = next.ReadProgress().AsResult(done.Warning);
+        next.PrepareResult(true, "Archive verified. Original moved.");
+        Assert.IsTrue(next.PersistArchiveResult(progress, "Archive verified. Original moved.", true, false));
+        var completed = ArchiveResultFile.Read(final);
+        Assert.IsTrue(completed.Completed);
+        Assert.AreEqual(100, completed.Progress.CompletedPercent);
+        Assert.AreNotEqual(originalResult.RunId, completed.RunId);
+        var backup = Directory.GetDirectories(f.Archive, ".archive-relink-backup-*").Single();
+        Assert.IsTrue(File.Exists(Path.Combine(backup, "project.drp")));
+        Assert.IsTrue(File.Exists(Path.Combine(backup, ArchiveResultFile.Name)));
+    }
+
+    [TestMethod]
     public async Task RecoveryAfterCompletedRelinkReusesVerifiedFilesAndRegeneratesExport()
     {
         if (!OperatingSystem.IsWindows()) return;

@@ -45,6 +45,9 @@
                        Foreground="{DynamicResource SelectionAccentBrush}" Background="{DynamicResource MutedSurfaceBrush}"/>
           <TextBlock Text="{Binding ArchiveProgress}" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" MinHeight="20"/>
         </StackPanel>
+        <ScrollViewer Grid.Row="1" IsVisible="{Binding HasArchiveResultSummary}" MaxHeight="100" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <TextBlock Text="{Binding ArchiveResultSummary}" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="14" TextWrapping="Wrap"/>
+        </ScrollViewer>
         <Border Grid.Row="2" Background="{DynamicResource WindowSurfaceBrush}" BorderBrush="{DynamicResource MetricBorderBrush}" BorderThickness="1"
                 CornerRadius="7" Padding="9,9,4,9">
           <ScrollViewer Name="ArchiveStepsScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">

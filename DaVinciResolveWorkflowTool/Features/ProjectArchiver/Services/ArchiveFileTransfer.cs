@@ -533,6 +533,13 @@ internal static class ArchiveFileTransfer
         }
         long done = 0;
         int lastPercent = -1;
+        string? lastPhase = null;
+        void Report(string phase)
+        {
+            var percent = (int)(plan.Bytes == 0 ? 100 : done * 100d / plan.Bytes);
+            if (percent != lastPercent || lastPhase != phase)
+            { lastPercent = percent; lastPhase = phase; progress?.Invoke($"{phase} - {percent}%"); }
+        }
         foreach (var file in plan.Files)
         {
             token.ThrowIfCancellationRequested();
@@ -573,6 +580,7 @@ internal static class ArchiveFileTransfer
                         if (prefix > file.Length) throw new IOException("Interrupted file is larger than its source; retained: " + target);
                         var existingBuffer = new byte[buffer.Length];
                         long remainingPrefix = prefix;
+                        Report("Verifying existing files");
                         while (remainingPrefix > 0)
                         {
                             int count = (int)Math.Min(buffer.Length, remainingPrefix);
@@ -582,8 +590,9 @@ internal static class ArchiveFileTransfer
                                 throw new IOException("Interrupted file is incomplete or changed; retained without overwriting: " + target);
                             hash.AppendData(buffer, 0, count);
                             remainingPrefix -= count;
+                            done += count;
+                            Report("Verifying existing files");
                         }
-                        done += prefix;
                     }
                     int read;
                     while ((read = input.Read(buffer)) != 0)
@@ -591,8 +600,7 @@ internal static class ArchiveFileTransfer
                         output.Write(buffer, 0, read);
                         hash.AppendData(buffer, 0, read);
                         done += read;
-                        var percent = (int)(plan.Bytes == 0 ? 100 : done * 100d / plan.Bytes);
-                        if (percent != lastPercent) { lastPercent = percent; progress?.Invoke($"Copying - {percent}%"); }
+                        Report("Copying");
                     }
                     output.Flush(true);
                     PhysicalPathSafety.Require(file.Source, file.Identity);
