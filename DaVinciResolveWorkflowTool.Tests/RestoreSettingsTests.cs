@@ -106,6 +106,70 @@ public class RestoreSettingsTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task EndFailedLibraryLookupClearsRecoveryWithSameResolveSession(bool legacy)
+    {
+        var temp = Directory.CreateTempSubdirectory("lookup-recovery-test-");
+        try
+        {
+            var journalPath = Path.Combine(temp.FullName, "progress.db");
+            const string error = "The Settings folder does not identify a unique registered Resolve disk library";
+            using (var journal = new ArchiveProgressJournal(journalPath, () => ["same-resolve"]))
+            {
+                journal.Begin("synthetic", 1, true);
+                if (legacy) journal.Start("Library"); else journal.StartLibraryCheck();
+                journal.PrepareResult(false, error);
+            }
+            // Legacy releases may already have marked the read-only failure as requiring review.
+            if (legacy)
+            {
+                using var connection = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = journalPath, Pooling = false }.ToString());
+                connection.Open(); using var cmd = connection.CreateCommand();
+                cmd.CommandText = "UPDATE runs SET requiresReview=1; UPDATE steps SET state='Pending' WHERE name='Library';";
+                cmd.ExecuteNonQuery();
+            }
+            var settings = new SettingsService(new DatabaseAdapter(Path.Combine(temp.FullName, "settings.db")));
+            var model = new ProjectArchiverViewModel(settings) { JournalFactory = () => new ArchiveProgressJournal(journalPath, () => ["same-resolve"]) };
+            await model.EnterArchiverAsync(() => true);
+            Assert.IsTrue(model.StartupRecoveryVisible);
+            await model.EndStartupAsync();
+            Assert.IsTrue(model.ArchiveResultVisible);
+            model.CloseArchiveResult();
+            Assert.IsFalse(model.ArchiveResultVisible);
+            model.Dispose();
+            using var next = new ArchiveProgressJournal(journalPath, () => ["same-resolve"]);
+            Assert.IsNull(next.Recover(prepare: false));
+            next.Begin("another project", 1, false);
+            next.AcknowledgeEndedArchive();
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [TestMethod]
+    public void ConfirmedLibrarySwitchRemainsBlockedWhileNativeSessionIsUnverified()
+    {
+        var temp = Directory.CreateTempSubdirectory("switch-recovery-test-");
+        try
+        {
+            var journalPath = Path.Combine(temp.FullName, "progress.db");
+            using (var journal = new ArchiveProgressJournal(journalPath, () => ["same-resolve"]))
+            {
+                journal.Begin("synthetic", 1, true);
+                journal.StartLibraryCheck(); journal.RecordLibrarySwitchRequest();
+            }
+            using var reopened = new ArchiveProgressJournal(journalPath, () => ["same-resolve"]);
+            var prior = reopened.Recover()!;
+            Assert.IsTrue(prior.Unsafe);
+            Assert.IsTrue(prior.NativeSessionStillRunning);
+            Assert.IsTrue(reopened.Recover(prepare: false)!.NativeSessionStillRunning);
+            reopened.OpenInterruptedResult(prior.Id);
+            Assert.ThrowsExactly<IOException>(() => reopened.AcknowledgeEndedArchive());
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [TestMethod]
     public async Task StartupRecoveryBlocksUnsafeNativeRunAndPreservesItOnInspection()
     {
         var temp = Directory.CreateTempSubdirectory("startup-native-test-");

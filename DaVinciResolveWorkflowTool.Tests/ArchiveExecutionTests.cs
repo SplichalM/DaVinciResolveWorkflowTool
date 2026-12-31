@@ -525,7 +525,14 @@ public sealed class ArchiveExecutionTests
         Assert.AreEqual("Saved new name", archived.ArchivedResolveName);
         Assert.AreEqual(string.Empty, archived.CardFolderLabel);
         byte[] reportBytes = File.ReadAllBytes(reportFile);
-        model.CloseArchiveResult(); model.ToggleDetails(archived);
+        model.CloseArchiveResult();
+        using (var next = new ArchiveProgressJournal(journalPath, () => []))
+        {
+            Assert.IsNull(next.Recover(prepare: false));
+            next.Begin("another project", 1, false);
+            next.AcknowledgeEndedArchive();
+        }
+        model.ToggleDetails(archived);
         await model.OpenArchivedResultAsync(archived);
         Assert.IsTrue(model.ArchiveResultVisible);
         Assert.IsTrue(model.CanExportArchiveResult);

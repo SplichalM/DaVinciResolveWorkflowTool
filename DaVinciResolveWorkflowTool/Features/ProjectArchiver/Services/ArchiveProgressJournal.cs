@@ -13,8 +13,6 @@ namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 public sealed record ArchiveRecovery(string Id, string Request, string? Staging, string? Destination, string? Scratch,
     string? Quarantine, string? StagingIdentity, bool Unsafe, bool NativeSessionStillRunning, string Details, string State = "Review", string? Outcome = null);
 
-public enum ArchiveRecoveryChoice { Cancel, Resume, StartNew }
-
 internal sealed record ArchiveChecksumReceipt(string Path, long? ExpectedLength, long? ActualLength,
     string? ExpectedSha256, string? ActualSha256, bool Verified, string? Detail = null);
 
@@ -258,13 +256,28 @@ internal sealed class ArchiveProgressJournal : IDisposable
             string? Get(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
             staging = Get(2); destination = Get(3); scratch = Get(4); quarantine = Get(5); error = Get(6); stagingIdentity = Get(7); recordedSessions = Get(8); state = Get(9);
         }
+        // A library lookup is read-only. Only a confirmed switch can mutate Resolve.
+        bool lookupOnly = Scalar("SELECT count(*) FROM events WHERE runId=$id AND step='Library' AND state='ReadOnlyCheck'", ("$id", existing)) != 0 &&
+            Scalar("SELECT count(*) FROM events WHERE runId=$id AND step='Library' AND state='SwitchRequested'", ("$id", existing)) == 0;
+        // Older versions journaled the read-only lookup as a native action. Recognize the
+        // exact pre-switch registry rejection and nothing else, even after a review reset.
+        bool legacyLookupRejected = error == "The Settings folder does not identify a unique registered Resolve disk library" &&
+            staging == null && destination == null && scratch == null && quarantine == null &&
+            Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name<>'Library' AND state NOT IN ('Pending','Skipped')", ("$id", existing)) == 0 &&
+            Scalar("SELECT count(*) FROM events WHERE runId=$id AND step='Library' AND state='SwitchRequested'", ("$id", existing)) == 0;
+        bool unsafeLibrary = !lookupOnly && !legacyLookupRejected &&
+            Scalar("""
+                SELECT count(*) FROM events AS started WHERE runId=$id AND step='Library' AND state='Running'
+                AND NOT EXISTS (SELECT 1 FROM events AS ended WHERE ended.runId=started.runId AND ended.step='Library'
+                    AND ended.sequence>started.sequence AND ended.state IN ('Complete','Skipped'))
+                """, ("$id", existing)) != 0;
         // Persist the pre-recovery observations before resetting volatile checks.
-        bool unsafeRun = Scalar("""
+        bool unsafeRun = unsafeLibrary || Scalar("""
             SELECT count(*) FROM steps WHERE runId=$id AND
-            ((name='Library' AND state IN ('Running','Unverified','Failed')) OR (kind='Irreversible' AND state NOT IN ('Pending','Skipped')) OR
+            ((kind='Irreversible' AND state NOT IN ('Pending','Skipped')) OR
              (kind IN ('Native','Mutation') AND name<>'PlaceArchive' AND state IN ('Running','Unverified','Failed')) OR
              (name IN ('Publish','RelinkProjects') AND state='Complete'))
-            """, ("$id", existing)) != 0 || Scalar("SELECT requiresReview FROM runs WHERE id=$id", ("$id", existing)) != 0;
+            """, ("$id", existing)) != 0 || (!legacyLookupRejected && Scalar("SELECT requiresReview FROM runs WHERE id=$id", ("$id", existing)) != 0);
         // A directory rename is recoverable only when one exact physical folder still exists,
         // with the original identity and incomplete marker. Never overwrite another destination.
         if (!unsafeRun && Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name='PlaceArchive' AND state<>'Pending'", ("$id", existing)) != 0)
@@ -286,7 +299,12 @@ internal sealed class ArchiveProgressJournal : IDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
             { unsafeRun = true; }
         }
-        bool sameNative = unsafeRun && recordedSessions != null &&
+        // A completed native call or a file-system-only failure does not require restarting Resolve.
+        bool unresolvedNative = unsafeLibrary || Scalar("""
+            SELECT count(*) FROM steps WHERE runId=$id AND name IN ('Snapshots','RelinkProjects','ManualRelink','RemoveProjects')
+            AND state IN ('Running','Unverified','Failed')
+            """, ("$id", existing)) != 0;
+        bool sameNative = unresolvedNative && recordedSessions != null &&
             (JsonSerializer.Deserialize<string[]>(recordedSessions) ?? []).Intersect(nativeSessions(), StringComparer.Ordinal).Any();
         var details = new StringBuilder($"Interrupted archive {existing}\nRequest: {request}\nStaging: {staging}\nDestination: {destination}\nScratch: {scratch}\nQuarantine: {quarantine}\n{error}\n");
         if (sameNative) details.AppendLine("The original Resolve process is still running. Save and restart Resolve before recovery.");
@@ -432,6 +450,19 @@ internal sealed class ArchiveProgressJournal : IDisposable
             throw new IOException("Previous incomplete archive contains unexpected files or directories; it was retained.");
         PhysicalPathSafety.Require(ResumeStaging, expected);
         return ResumeStaging;
+    }
+
+    internal void StartLibraryCheck()
+    {
+        Event("Library", "ReadOnlyCheck");
+        Start("Library");
+    }
+
+    internal void RecordLibrarySwitchRequest()
+    {
+        Flush();
+        Execute("UPDATE runs SET nativeSessions=$sessions WHERE id=$id", ("$sessions", JsonSerializer.Serialize(nativeSessions())), ("$id", Run));
+        Event("Library", "SwitchRequested");
     }
 
     internal void Start(string step, long? target = null, string? detail = null)
