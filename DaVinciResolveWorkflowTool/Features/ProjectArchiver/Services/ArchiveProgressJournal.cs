@@ -11,7 +11,7 @@ using Microsoft.Data.Sqlite;
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
 public sealed record ArchiveRecovery(string Id, string Request, string? Staging, string? Destination, string? Scratch,
-    string? Quarantine, string? StagingIdentity, bool Unsafe, bool NativeSessionStillRunning, string Details, string State = "Review", string? Outcome = null, bool ReuseAfterRelink = false);
+    string? Quarantine, string? StagingIdentity, bool Unsafe, bool NativeSessionStillRunning, string Details, string State = "Review", string? Outcome = null, bool ReuseAfterRelink = false, string? RelinkSourceRun = null);
 
 internal sealed record ArchiveChecksumReceipt(string Path, long? ExpectedLength, long? ActualLength,
     string? ExpectedSha256, string? ActualSha256, bool Verified, string? Detail = null);
@@ -286,6 +286,31 @@ internal sealed class ArchiveProgressJournal : IDisposable
             Scalar("SELECT count(*) FROM steps WHERE runId=$id AND kind='Irreversible' AND state NOT IN ('Pending','Skipped')", ("$id", existing)) == 0 &&
             Scalar("SELECT count(*) FROM files WHERE runId=$id", ("$id", existing)) > 0 &&
             Scalar("SELECT count(*) FROM files WHERE runId=$id AND (state<>'Copied' OR sha256 IS NULL OR length(sha256)<>64)", ("$id", existing)) == 0;
+        string? relinkSourceRun = reuseAfterRelink ? existing : null;
+        // If a recovery attempt itself stopped before transferring anything, its previous
+        // acknowledged relink remains the authoritative source of verified file receipts.
+        // Match exact immutable request and physical staging identity, and reject any
+        // past publication/deletion or explicitly ended ancestor (including older journals).
+        if (relinkSourceRun == null && OperatingSystem.IsWindows() && staging != null && stagingIdentity != null &&
+            !unsafeLibrary && quarantine == null &&
+            Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name IN ('CopyFiles','PlaceArchive','RelinkProjects','Publish') AND state<>'Pending'", ("$id", existing)) == 0 &&
+            Scalar("SELECT count(*) FROM steps WHERE runId=$id AND kind='Irreversible' AND state NOT IN ('Pending','Skipped')", ("$id", existing)) == 0)
+        {
+            using var candidate = Command("""
+                SELECT r.id FROM runs r WHERE r.id<>$id AND r.state='Acknowledged' AND r.request=$request
+                AND r.stagingIdentity=$identity AND r.destination=$staging AND r.quarantine IS NULL
+                AND NOT EXISTS (SELECT 1 FROM events e WHERE e.runId=r.id AND e.step='Run' AND e.state='Ended')
+                AND EXISTS (SELECT 1 FROM steps s WHERE s.runId=r.id AND s.name='RelinkProjects' AND s.state='Complete' AND s.targetCount=1 AND s.currentCount=1)
+                AND EXISTS (SELECT 1 FROM events e WHERE e.runId=r.id AND e.step='VerifyFinalFiles' AND e.state='Complete')
+                AND EXISTS (SELECT 1 FROM steps s WHERE s.runId=r.id AND s.name='Manifest' AND s.state IN ('Running','Unverified','Failed'))
+                AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.runId=r.id AND ((s.name='Publish' AND s.state<>'Pending') OR (s.kind='Irreversible' AND s.state NOT IN ('Pending','Skipped'))))
+                AND EXISTS (SELECT 1 FROM files f WHERE f.runId=r.id)
+                AND NOT EXISTS (SELECT 1 FROM files f WHERE f.runId=r.id AND (f.state<>'Copied' OR f.sha256 IS NULL OR length(f.sha256)<>64))
+                ORDER BY r.startedUtc DESC LIMIT 2
+                """, ("$id", existing), ("$request", request), ("$identity", stagingIdentity), ("$staging", staging));
+            using var rows = candidate.ExecuteReader();
+            if (rows.Read()) { var candidateId = rows.GetString(0); if (!rows.Read()) relinkSourceRun = candidateId; }
+        }
         // Persist the pre-recovery observations before resetting volatile checks.
         bool unsafeRun = unsafeLibrary || Scalar("""
             SELECT count(*) FROM steps WHERE runId=$id AND
@@ -342,7 +367,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             }
             finally { batch = null; }
         }
-        return new(existing, request!, staging, destination, scratch, quarantine, stagingIdentity, unsafeRun, sameNative, details.ToString(), state ?? "Review", error, reuseAfterRelink && !unsafeRun);
+        return new(existing, request!, staging, destination, scratch, quarantine, stagingIdentity, unsafeRun, sameNative, details.ToString(), state ?? "Review", error, relinkSourceRun != null && !unsafeRun, !unsafeRun ? relinkSourceRun : null);
     }
 
     internal void CheckIntegrity()
@@ -407,7 +432,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
                     throw new IOException("Recovery record changed.");
             ResumeStaging = resume ? prior!.Staging : null;
             resumeIdentity = resume ? prior!.StagingIdentity : null;
-            resumeRelinkRun = resume && prior!.ReuseAfterRelink ? prior.Id : null;
+            resumeRelinkRun = resume && prior!.ReuseAfterRelink ? prior.RelinkSourceRun ?? prior.Id : null;
             previousDrp = null; previousResult = null; previousHashes = null;
             Execute("INSERT INTO runs(id,request,startedUtc,state,staging,stagingIdentity) VALUES($id,$request,$time,'Running',$staging,$identity)",
                 ("$id", Run), ("$request", request), ("$time", Now), ("$staging", ResumeStaging), ("$identity", resumeIdentity));
@@ -421,6 +446,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
                     ("$id", Run), ("$ordinal", i), ("$name", step.Key), ("$kind", step.Kind), ("$target", target), ("$state", skipped ? "Skipped" : "Pending"));
             }
             Event("Run", "Started");
+            if (resumeRelinkRun != null) Event("Recovery", "ReusingVerifiedRelink", resumeRelinkRun);
             tx.Commit();
         }
         finally { batch = null; }
@@ -482,7 +508,12 @@ internal sealed class ArchiveProgressJournal : IDisposable
                     previousHashes.Add(relative, reader.GetString(4));
                 }
             }
-            if (previousHashes.Count != plan.Files.Length) throw new IOException("Previously verified archive file list changed.");
+            // A newly discovered file can be copied from the fresh verified source inventory.
+            // Every previously verified file must still match its original receipt and bytes;
+            // an extra existing target without such a receipt is never silently adopted.
+            foreach (var addition in plan.Files.Where(f => !previousHashes.ContainsKey(f.Relative)))
+                if (actual.ContainsKey(addition.Relative))
+                    throw new IOException("New file already exists without a verified receipt; retained: " + addition.Relative);
             if (actual.TryGetValue(ArchiveResultFile.Name, out var resultEntry))
             {
                 if (resultEntry.Directory) throw new IOException("Previous result is not a regular file.");
@@ -637,7 +668,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
 
     internal void Copied(ArchiveFile file, string sha256)
     {
-        if (previousHashes != null && (!previousHashes.TryGetValue(file.Relative, out var expected) || expected != sha256))
+        if (previousHashes != null && previousHashes.TryGetValue(file.Relative, out var expected) && expected != sha256)
             throw new IOException("Previously verified file content changed; existing data was retained: " + file.Relative);
         // Batch receipts for tiny files; a crash can lose the last batch, which must be reverified.
         batch ??= connection.BeginTransaction();
