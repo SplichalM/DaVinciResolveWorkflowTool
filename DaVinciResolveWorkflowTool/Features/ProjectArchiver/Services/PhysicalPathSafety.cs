@@ -56,6 +56,18 @@ internal static class PhysicalPathSafety
     private static IOException NativeError(string path, string action) =>
         new($"Cannot {action}: {path}. {new Win32Exception(Marshal.GetLastWin32Error()).Message}");
 
+    // .NET System.IO handles extended paths itself. Native Win32 calls do not necessarily
+    // inherit that support from the process manifest, so normalize once at the native boundary.
+    // Keep ordinary paths in plans, reports and the Resolve API; never alter their filenames.
+    internal static string NativePath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal))
+            return full;
+        if (full.StartsWith(@"\\", StringComparison.Ordinal)) return @"\\?\UNC\" + full[2..];
+        return @"\\?\" + full;
+    }
+
     private static SafeFileHandle Open(string path, uint access, uint share, bool link = false)
     {
         if (!OperatingSystem.IsWindows()) throw new IOException("Verified physical Move is not supported on this operating system.");
@@ -65,8 +77,8 @@ internal static class PhysicalPathSafety
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0) throw new IOException("Expected a filesystem link: " + path);
         }
         else ArchiveFileTransfer.Check(path);
-        var handle = CreateFileW(Path.GetFullPath(path), access, share, IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
-        if (handle.IsInvalid) { handle.Dispose(); throw NativeError(path, "open a verified filesystem handle"); }
+        var handle = CreateFileW(NativePath(path), access, share, IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
+        if (handle.IsInvalid) { var error = NativeError(path, "open a verified filesystem handle"); handle.Dispose(); throw error; }
         return handle;
     }
 
