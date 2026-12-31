@@ -167,6 +167,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
                 LinkedSources = plan.LinkedSources,
                 LinkedArchivePaths = plan.LinkedArchivePaths,
                 SourceFilePaths = plan.Files.Select(f => new { Source = f.Source, Archive = f.Relative }).ToArray(),
+                RetainedPreviousFiles = run?.RetainedPreviousFiles ?? [],
                 ManualMedia = plan.ManualMedia.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 FusionFiles = plan.Fusion.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 SupplementalFiles = plan.Supplemental.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
@@ -186,6 +187,13 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
             var manifestReceipt = ArchiveMoveSafety.WriteManifest(manifestPath, manifest);
             var archiveHashes = manifest.Files.ToDictionary(f => Path.Combine(plan.Destination, f.Path), f => f.SHA256, Paths);
             var archiveLengths = manifest.Files.ToDictionary(f => Path.Combine(plan.Destination, f.Path), f => f.Length, Paths);
+            foreach (var retained in manifest.RetainedPreviousFiles)
+            {
+                var retainedPath = Path.Combine(plan.Destination, retained.Path);
+                if (!archiveHashes.TryGetValue(retainedPath, out var hash) || hash != retained.SHA256 ||
+                    !archiveLengths.TryGetValue(retainedPath, out var length) || length != retained.Length)
+                    throw new IOException("Retained previous archive file changed: " + retained.Path);
+            }
             if (plan.Files.Any(f => !archiveHashes.TryGetValue(Path.Combine(plan.Destination, f.Relative), out var hash) || hash != hashes[f.Source]) ||
                 !archiveHashes.TryGetValue(drp, out var savedDrpHash) || savedDrpHash != drpHash)
                 throw new IOException("Incomplete archive manifest or DRP checksum: " + drp);

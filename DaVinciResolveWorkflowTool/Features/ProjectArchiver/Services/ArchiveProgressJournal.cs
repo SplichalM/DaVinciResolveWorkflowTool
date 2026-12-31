@@ -520,6 +520,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             retainedBackupIdentity = resumePublished ? prior!.RetainedBackupIdentity : null;
             resumeAttemptId = resume && prior!.ReuseAfterRelink && prior.RelinkSourceRun != null && prior.RelinkSourceRun != prior.Id ? prior.Id : null;
             previousDrp = null; previousResult = null; previousHashes = null; previousGenerated = null;
+            retainedPreviousFiles.Clear();
             Execute("INSERT INTO runs(id,request,startedUtc,state,staging,stagingIdentity) VALUES($id,$request,$time,'Running',$staging,$identity)",
                 ("$id", Run), ("$request", request), ("$time", Now), ("$staging", ResumeStaging), ("$identity", resumeIdentity));
             for (int i = 0; i < Steps.Length; ++i)
@@ -645,6 +646,13 @@ internal sealed class ArchiveProgressJournal : IDisposable
         Event("Recovery", "PublishedArchiveRebuildStarted", resumeRelinkRun);
     }
 
+    // A verified, previously published transfer may be a superset of the fresh plan.
+    // Carry retired paths forward as historical archive content, never as current source
+    // receipts. Bind their exact bytes to the old and new manifests, even on another retry.
+    internal sealed record RetainedArchiveFile(string Source, string Path, long Length, string SHA256);
+    private Dictionary<string, RetainedArchiveFile> retainedPreviousFiles = new(ArchiveFileTransfer.Paths);
+    internal RetainedArchiveFile[] RetainedPreviousFiles => retainedPreviousFiles.Values.OrderBy(x => x.Path, ArchiveFileTransfer.Paths).ToArray();
+
     internal string? VerifiedResumeRoot(ArchivePlan plan, string archiveRoot)
     {
         if (ResumeStaging == null) return null;
@@ -683,22 +691,64 @@ internal sealed class ArchiveProgressJournal : IDisposable
                 foreach (var dir in publishedDirs) directories.Add(dir);
             }
             previousHashes = new(ArchiveFileTransfer.Paths);
+            retainedPreviousFiles.Clear();
+            var expectedFiles = plan.Files.ToDictionary(f => f.Relative, ArchiveFileTransfer.Paths);
+            void RetainPrevious(RetainedArchiveFile entry)
+            {
+                if (publishedFiles == null || !publishedFiles.TryGetValue(entry.Path, out var saved) ||
+                    saved.Length != entry.Length || saved.Hash != entry.SHA256 ||
+                    directories.Contains(entry.Path) || !actual.TryGetValue(entry.Path, out var actualEntry) ||
+                    actualEntry.Directory || actualEntry.Length != entry.Length || entry.SHA256.Length != 64 ||
+                    !Path.IsPathFullyQualified(entry.Source))
+                    throw new IOException("Previous archive file receipt is invalid; retained: " + entry.Path);
+                var target = RecoveryFile(ResumeStaging, retainedBackup, entry.Path);
+                if (!ArchiveFileTransfer.Paths.Equals(target, ContainedRecoveryFile(ResumeStaging, entry.Path)) ||
+                    ArchiveFileTransfer.Hash(target, CancellationToken.None) != entry.SHA256)
+                    throw new IOException("Previous archive file no longer matches its verified bytes; retained: " + entry.Path);
+                if (expectedFiles.TryGetValue(entry.Path, out var currentFile))
+                {
+                    if (!ArchiveFileTransfer.Paths.Equals(currentFile.Source, entry.Source) || currentFile.Length != entry.Length)
+                        throw new IOException("Previous archive path conflicts with the current plan; retained: " + entry.Path);
+                    previousHashes.Add(entry.Path, entry.SHA256);
+                }
+                else
+                {
+                    retainedPreviousFiles.Add(entry.Path, entry);
+                    files.Add(entry.Path); // Keep the historical bytes inside the archive, not in scratch.
+                }
+            }
+            if (publishedFiles != null)
+            {
+                var oldManifest = ReadPublishedRecoveryReport(resumeRelinkRun, ResumeStaging, retainedBackup).EmbeddedManifest!.Value;
+                if (oldManifest.TryGetProperty("RetainedPreviousFiles", out var historical))
+                    foreach (var e in historical.EnumerateArray())
+                        RetainPrevious(e.Deserialize<RetainedArchiveFile>() ?? throw new IOException("Invalid historical archive receipt."));
+            }
             using (var command = Command("SELECT source,relativePath,length,sourceIdentity,sha256 FROM files WHERE runId=$id AND state='Copied'", ("$id", resumeRelinkRun)))
             using (var reader = command.ExecuteReader())
             {
-                var expectedFiles = plan.Files.ToDictionary(f => f.Relative, ArchiveFileTransfer.Paths);
                 while (reader.Read())
                 {
                     var relative = reader.GetString(1);
-                    if (!expectedFiles.TryGetValue(relative, out var file) || !ArchiveFileTransfer.Paths.Equals(file.Source, reader.GetString(0)) ||
-                        file.Length != reader.GetInt64(2) || reader.IsDBNull(3) || JsonSerializer.Serialize(file.Identity) != reader.GetString(3) ||
+                    var source = reader.GetString(0);
+                    var length = reader.GetInt64(2);
+                    if (!expectedFiles.TryGetValue(relative, out var file) && publishedFiles != null &&
+                        !reader.IsDBNull(3) && !reader.IsDBNull(4))
+                    {
+                        RetainPrevious(new RetainedArchiveFile(source, relative, length, reader.GetString(4)));
+                        continue;
+                    }
+                    if (file == null || !ArchiveFileTransfer.Paths.Equals(file.Source, source) ||
+                        file.Length != length || reader.IsDBNull(3) || JsonSerializer.Serialize(file.Identity) != reader.GetString(3) ||
                         reader.IsDBNull(4) || reader.GetString(4).Length != 64 || !actual.TryGetValue(relative, out var item) || item.Directory || item.Length != file.Length)
-                        throw new IOException("Previously verified archive plan changed; existing data was retained.");
+                        throw new IOException("Previously verified archive plan changed; existing data was retained: " + relative);
                     if (publishedFiles != null && (!publishedFiles.TryGetValue(relative, out var saved) || saved.Length != file.Length || saved.Hash != reader.GetString(4)))
                         throw new IOException("Previous copied file receipt differs from the published manifest: " + relative);
                     previousHashes.Add(relative, reader.GetString(4));
                 }
             }
+            foreach (var retained in retainedPreviousFiles.Values)
+                Event("Recovery", "PreviousArchiveFileRetained", retained.Path);
             // A newly discovered file can be copied from the fresh verified source inventory.
             // Every previously verified file must still match its original receipt and bytes;
             // an extra existing target without such a receipt is never silently adopted.

@@ -215,6 +215,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<strin
                 LinkedSources = plan.LinkedSources,
                 LinkedArchivePaths = plan.LinkedArchivePaths,
                 SourceFilePaths = plan.Files.Select(f => new { Source = f.Source, Archive = f.Relative }).ToArray(),
+                RetainedPreviousFiles = run?.RetainedPreviousFiles ?? [],
                 ManualMedia = plan.ManualMedia.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
                 DependencyWarnings = items.SelectMany(i => (i.Live.DependencyWarnings ?? []).Select(w => i.Name + ": " + w)).Distinct().ToArray(),
                 FusionFiles = plan.Fusion.ToDictionary(p => p.Key, p => Path.GetRelativePath(plan.Destination, p.Value), Paths),
@@ -226,7 +227,9 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<strin
             };
             // Manifest must contain every planned file and each independently verified export.
             var entries = manifest.Files.ToDictionary(f => f.Path, Paths);
-            if (plan.Files.Any(f => !entries.TryGetValue(f.Relative, out var e) || e.SHA256 != hashes[f.Source]) ||
+            if (manifest.RetainedPreviousFiles.Any(r => !entries.TryGetValue(r.Path, out var saved) ||
+                    saved.SHA256 != r.SHA256 || saved.Length != r.Length) ||
+                plan.Files.Any(f => !entries.TryGetValue(f.Relative, out var e) || e.SHA256 != hashes[f.Source]) ||
                 exports.Any(e => !entries.TryGetValue(e.ProjectFile, out var f) || f.SHA256 != e.SHA256))
                 throw new IOException("Incomplete archive manifest.");
             var manifestPath = Path.Combine(plan.Destination, ArchiveExecution.Manifest);
