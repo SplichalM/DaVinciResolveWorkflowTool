@@ -70,7 +70,7 @@
           </ScrollViewer>
         </Border>
         <Grid Grid.Row="3" ColumnDefinitions="*,Auto" ColumnSpacing="12">
-          <TextBlock Classes="muted" IsVisible="{Binding ShowArchiveActivity}" Text="Cancel retains copied data. A running Resolve operation stops at the next safe point."
+          <TextBlock Classes="muted" IsVisible="{Binding ShowArchiveActivity}" Text="Cancel finishes the current file or safe Resolve operation and keeps copied data."
                      TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12"/>
           <Button Grid.Column="1" IsVisible="{Binding ShowArchiveActivity}" Content="{Binding ArchiveCancelLabel}" IsEnabled="{Binding CanCancelArchive}" Click="CancelClicked"
                   Classes="primary archiveMomentary" MinWidth="112" HorizontalAlignment="Right"/>

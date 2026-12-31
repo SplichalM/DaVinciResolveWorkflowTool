@@ -57,12 +57,12 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
             ArchiveSpace.Require(scratch.FullName, ArchiveSpace.Reserve, readCapacity);
             preserveScratch = true;
             var live = await resolve.SnapshotAsync(project.Name, project.Id, snapshot, token);
-            scratch.RecordExport(snapshot, token);
+            scratch.RecordExport(snapshot, CancellationToken.None);
             preserveScratch = false;
             ValidateDrp(snapshot);
             run?.Advance("Snapshots", project.Id);
-            run?.Start("SourceInventory");
             token.ThrowIfCancellationRequested();
+            run?.Start("SourceInventory");
             if (options.Move) originalState = SourceState(root, token, allowLinks: true);
             string? database = checkLibrary ? Path.Combine(project.ProjectFileFolder, "Project.db") : null;
             var dbHash = options.Move && database != null ? ArchiveFileTransfer.Hash(database, token) : null;
@@ -86,6 +86,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
             ArchiveSpace.RequireCombined(archiveRoot, plan.Bytes - alreadyCopied, scratch.FullName,
                 new FileInfo(snapshot).Length, readCapacity);
             run?.Done("Capacity");
+            token.ThrowIfCancellationRequested();
             run?.Start("Staging");
             staging = resumed ?? Path.Combine(archiveRoot, ".archive-" + Guid.NewGuid().ToString("N"));
             run?.Paths(staging: staging, destination: plan.Destination);
@@ -96,9 +97,11 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
             }
             run?.Paths(stagingIdentity: PhysicalPathSafety.Identity(staging));
             run?.Done("Staging");
+            token.ThrowIfCancellationRequested();
             run?.Start("CopyFiles");
             var hashes = ArchiveFileTransfer.Copy(plan, staging, progress, token, run, resumed != null);
             run?.Done("CopyFiles");
+            token.ThrowIfCancellationRequested();
             run?.Start("VerifyCopiedFiles");
             progress?.Invoke("Verifying SHA-256 checksums");
             ArchiveFileTransfer.Verify(plan, staging, hashes, false, token, () => run?.Verified("VerifyCopiedFiles"), receipt => run?.RecordChecksum("VerifyCopiedFiles", receipt));
@@ -113,6 +116,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
             PhysicalPathSafety.Require(plan.Destination, stagingIdentity);
             staging = plan.Destination;
             run?.Done("PlaceArchive");
+            token.ThrowIfCancellationRequested();
             run?.Start("RelinkProjects");
             var drp = Path.Combine(plan.Destination, ArchiveNames.Available(plan.Destination, "project.drp", true));
             var liveMedia = live.Media.Select(Path.GetFullPath).Distinct(Paths).ToDictionary(p => p, p => plan.Media[p], Paths);
@@ -133,6 +137,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
             run?.Advance("RelinkProjects", project.Id);
             foreach (var mapping in manualMedia)
                 run?.Advance("ManualRelink", mapping.Key + " -> " + mapping.Value);
+            token.ThrowIfCancellationRequested();
             run?.Start("VerifyProjectNames");
             var actualName = ReadDrpName(drp);
             if (string.Equals(options.ResolveName, actualName, StringComparison.Ordinal))
@@ -146,6 +151,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
             run?.Start("VerifyFinalFiles");
             ArchiveFileTransfer.Verify(plan, plan.Destination, hashes, false, token, () => run?.Verified("VerifyFinalFiles"), receipt => run?.RecordChecksum("VerifyFinalFiles", receipt));
             run?.Done("VerifyFinalFiles");
+            token.ThrowIfCancellationRequested();
             run?.Start("Manifest");
             var drpHash = ArchiveFileTransfer.Hash(drp, token);
             var copied = plan.Files.ToDictionary(f => f.Relative, f => hashes[f.Source], Paths);
@@ -182,6 +188,7 @@ internal sealed class ArchiveExecution(IArchiveResolve resolve, Func<string, DaV
             archiveHashes.Add(manifestPath, manifestReceipt.Hash);
             archiveLengths.Add(manifestPath, manifestReceipt.Length);
             run?.Done("Manifest");
+            token.ThrowIfCancellationRequested();
             run?.Start("Publish");
             progress?.Invoke("Checking final archive manifest");
             plan.VerifyLinks();

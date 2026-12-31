@@ -375,6 +375,61 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public async Task CancelWhileCopyingFinishesCurrentFileAndRecordsOnlyThatFile()
+    {
+        using var f = new Fixture();
+        var firstFile = Path.Combine(f.Root, "000-first.bin");
+        File.WriteAllBytes(firstFile, new byte[3 * 1024 * 1024]);
+        using var cancel = new CancellationTokenSource();
+        using var journal = new ArchiveProgressJournal(Path.Combine(f.Archive, "test-progress.db"));
+        journal.Begin("synthetic", 1, false);
+        journal.Start("Library"); journal.Done("Library");
+        journal.Start("Selection"); journal.Done("Selection");
+        var resolve = new FakeResolve(f);
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => new ArchiveExecution(resolve).ExecuteAsync(f.Project,
+            f.Work, f.Archive, "", new("Moved", "Original project", false, false, false, false),
+            phase => { if (phase.StartsWith("Copying - ", StringComparison.Ordinal)) cancel.Cancel(); }, cancel.Token, false, journal));
+        var copyStep = journal.ReadProgress().Steps.Single(s => s.Key == "CopyFiles");
+        Assert.AreEqual(1L, copyStep.Current);
+        Assert.IsNull(resolve.Linked);
+        Assert.IsFalse(resolve.Removed);
+        var staging = Directory.GetDirectories(f.Archive, ".archive-*").Single();
+        var copied = Path.Combine(staging, "000-first.bin");
+        Assert.AreEqual(new FileInfo(firstFile).Length, new FileInfo(copied).Length);
+        Assert.AreEqual(ArchiveFileTransfer.Hash(firstFile, default), ArchiveFileTransfer.Hash(copied, default));
+        Assert.IsFalse(File.Exists(Path.Combine(staging, "Materials", "main.mov")));
+        Assert.IsTrue(File.Exists(f.Media));
+        Assert.IsTrue(File.Exists(Path.Combine(staging, ArchiveExecution.IncompleteMarker)));
+    }
+
+    [TestMethod]
+    public async Task UserCancellationDoesNotKillNativeHelperBeforeItsResult()
+    {
+        using var cancel = new CancellationTokenSource();
+        var info = OperatingSystem.IsWindows()
+            ? new System.Diagnostics.ProcessStartInfo("powershell.exe")
+            : new System.Diagnostics.ProcessStartInfo("/bin/sh");
+        info.UseShellExecute = false; info.CreateNoWindow = true;
+        info.RedirectStandardInput = true; info.RedirectStandardOutput = true; info.RedirectStandardError = true;
+        if (OperatingSystem.IsWindows())
+        {
+            info.ArgumentList.Add("-NoProfile"); info.ArgumentList.Add("-NonInteractive"); info.ArgumentList.Add("-Command");
+            info.ArgumentList.Add("$null = [Console]::ReadLine(); Write-Output 'ARCHIVE_PROGRESS:ManualRelink'; Start-Sleep -Milliseconds 250; Write-Output 'ARCHIVE_RESULT:finished'");
+        }
+        else
+        {
+            info.ArgumentList.Add("-c");
+            info.ArgumentList.Add("read request; printf 'ARCHIVE_PROGRESS:ManualRelink\\n'; sleep 0.25; printf 'ARCHIVE_RESULT:finished\\n'");
+        }
+        var (output, _) = await ResolveAdapter.RunProcessAsync(info, "synthetic", cancel.Token, cancel.Cancel, TimeSpan.FromSeconds(15));
+        Assert.IsTrue(cancel.IsCancellationRequested);
+        StringAssert.Contains(output, "ARCHIVE_RESULT:finished");
+        // Pre-cancelled work never launches another process, even with an invalid executable.
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => ResolveAdapter.RunProcessAsync(
+            new System.Diagnostics.ProcessStartInfo("does-not-exist"), "", cancel.Token, null, TimeSpan.FromSeconds(1)));
+    }
+
+    [TestMethod]
     public async Task CancelAfterNativeDeletionRetainsOriginalWorkingFiles()
     {
         if (!OperatingSystem.IsWindows()) return;

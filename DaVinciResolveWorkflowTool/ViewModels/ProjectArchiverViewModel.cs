@@ -237,7 +237,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         ArchiveStopping = true;
         NotifyRunControls();
         archiveExecution?.Cancel();
-        SetArchiveProgress("Stopping safely. Copied data will be retained.");
+        SetArchiveProgress("Stopping after the current file or safe Resolve operation. Copied data will be retained.");
     }
     internal sealed record ArchiveConfirmation(string Signature, (string Label, string Value)[][] Sections, string Warning, bool Move)
     {

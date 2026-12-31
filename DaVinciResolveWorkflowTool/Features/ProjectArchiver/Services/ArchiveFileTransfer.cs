@@ -510,10 +510,15 @@ internal static class ArchiveFileTransfer
     }
     internal static Dictionary<string, string> Copy(ArchivePlan plan, string staging, Action<string>? progress, CancellationToken token, ArchiveProgressJournal? journal = null, bool resume = false)
     {
+        token.ThrowIfCancellationRequested();
         plan.VerifyLinks();
         var hashes = new Dictionary<string, string>(Paths);
         var stagingIdentity = PhysicalPathSafety.Identity(staging);
-        foreach (var path in plan.Directories) Directory.CreateDirectory(Path.Combine(staging, path));
+        foreach (var path in plan.Directories)
+        {
+            token.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(Path.Combine(staging, path));
+        }
         long done = 0;
         int lastPercent = -1;
         foreach (var file in plan.Files)
@@ -558,7 +563,6 @@ internal static class ArchiveFileTransfer
                         long remainingPrefix = prefix;
                         while (remainingPrefix > 0)
                         {
-                            token.ThrowIfCancellationRequested();
                             int count = (int)Math.Min(buffer.Length, remainingPrefix);
                             input.ReadExactly(buffer.AsSpan(0, count));
                             output.ReadExactly(existingBuffer.AsSpan(0, count));
@@ -572,7 +576,6 @@ internal static class ArchiveFileTransfer
                     int read;
                     while ((read = input.Read(buffer)) != 0)
                     {
-                        token.ThrowIfCancellationRequested();
                         output.Write(buffer, 0, read);
                         hash.AppendData(buffer, 0, read);
                         done += read;
@@ -591,7 +594,8 @@ internal static class ArchiveFileTransfer
             catch (Exception ex) when (ArchiveSpace.IsFull(ex))
             { throw new ArchiveSpaceException(ArchiveSpace.Explain(ex, target, Math.Max(0, plan.Bytes - done)), ex); }
             journal?.Copied(file, hashes[file.Source]);
-            // Report at most once per percentage point, including large source files.
+            // A cancellation request is observed before the next file, after flushing this complete receipt.
+            // If this was the last file, the caller records completion before stopping.
         }
         plan.VerifyLinks();
         return hashes;
@@ -614,7 +618,7 @@ internal static class ArchiveFileTransfer
                 {
                     if (!File.Exists(path)) { error = "Missing file: " + label; issues.Add(error); return; }
                     actualLength = new FileInfo(path).Length;
-                    actualHash = Hash(path, token);
+                    actualHash = Hash(path, CancellationToken.None);
                     if (actualLength != file.Length || actualHash != hashes[file.Source])
                     {
                         error = $"File mismatch: {label}\\nExpected: {file.Length} bytes, SHA-256 {hashes[file.Source]}\\nActual: {actualLength} bytes, SHA-256 {actualHash}";
@@ -625,8 +629,7 @@ internal static class ArchiveFileTransfer
                 { error = $"Cannot verify {label}: {ex.Message}"; issues.Add(error); }
                 finally
                 {
-                    if (!token.IsCancellationRequested)
-                        receipt?.Invoke(new(path, file.Length, actualLength, hashes[file.Source], actualHash, error == null && actualHash != null, error));
+                    receipt?.Invoke(new(path, file.Length, actualLength, hashes[file.Source], actualHash, error == null && actualHash != null, error));
                 }
             }
             int before = issues.Count;

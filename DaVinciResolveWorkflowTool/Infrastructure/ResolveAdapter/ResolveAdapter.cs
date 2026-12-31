@@ -171,6 +171,7 @@ public sealed class ResolveAdapter : IArchiveResolve
 
     private static async Task<Response> RunAsync(object request, CancellationToken token, Action? manualStarted = null)
     {
+        token.ThrowIfCancellationRequested();
         var script = Path.Combine(AppContext.BaseDirectory, "ResolveArchive.py");
         if (!File.Exists(script)) throw new IOException("Resolve integration script is missing.");
         var python = Environment.GetEnvironmentVariable("DAVINCI_RESOLVE_PYTHON");
@@ -195,32 +196,37 @@ public sealed class ResolveAdapter : IArchiveResolve
         info.Environment["RESOLVE_SCRIPT_LIB"] = library;
         info.Environment["PYTHONPATH"] = Path.Combine(api, "Modules") + Path.PathSeparator + (Environment.GetEnvironmentVariable("PYTHONPATH") ?? "");
         info.Environment["PYTHONIOENCODING"] = "utf-8";
+        var (output, error) = await RunProcessAsync(info, JsonSerializer.Serialize(request), token, manualStarted, TimeSpan.FromMinutes(15));
+        var line = output.Split('\n').LastOrDefault(s => s.StartsWith("ARCHIVE_RESULT:", StringComparison.Ordinal));
+        if (line == null) throw new IOException("Resolve scripting failed: " + error.Trim());
+        var response = JsonSerializer.Deserialize<Response>(line["ARCHIVE_RESULT:".Length..].Trim());
+        if (response?.Success != true) throw new IOException(response?.Error ?? "Invalid Resolve response.");
+        return response;
+    }
+
+    internal static async Task<(string Output, string Error)> RunProcessAsync(ProcessStartInfo info, string request,
+        CancellationToken cancellation, Action? manualStarted, TimeSpan limit)
+    {
+        // User cancellation is checked before invoking Resolve, never by killing an active native request.
+        // The caller records the response/cleanup receipts, then observes the request at the next boundary.
+        cancellation.ThrowIfCancellationRequested();
         using var process = Process.Start(info) ?? throw new IOException("Python could not start.");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromMinutes(15));
+        using var timeout = new CancellationTokenSource(limit);
         try
         {
             var stdout = ReadOutputAsync(process.StandardOutput, manualStarted, timeout.Token);
             var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
-            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
+            await process.StandardInput.WriteLineAsync(request.AsMemory(), timeout.Token);
             process.StandardInput.Close();
             await process.WaitForExitAsync(timeout.Token);
-            var output = await stdout;
-            var error = await stderr;
-            var line = output.Split('\n').LastOrDefault(s => s.StartsWith("ARCHIVE_RESULT:", StringComparison.Ordinal));
-            if (line == null) throw new IOException("Resolve scripting failed: " + error.Trim());
-            var response = JsonSerializer.Deserialize<Response>(line["ARCHIVE_RESULT:".Length..].Trim());
-            if (response?.Success != true) throw new IOException(response?.Error ?? "Invalid Resolve response.");
-            return response;
+            return (await stdout, await stderr);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
-            // Killing the local script cannot guarantee cancellation of an already-started Resolve operation.
-            // Archive execution will not remove source data unless all prior stages returned success.
+            // Only the watchdog stops our helper; Resolve itself is never terminated. A timed-out
+            // native result is unknown, even if the Python subprocess has now exited.
             if (!process.HasExited) { process.Kill(true); await process.WaitForExitAsync(); }
-            if (!token.IsCancellationRequested)
-                throw new IOException("Resolve scripting timed out. Native results are unverified; inspect recovery before retrying.");
-            throw;
+            throw new IOException("Resolve scripting timed out. Native results are unverified; inspect recovery before retrying.");
         }
     }
 }
