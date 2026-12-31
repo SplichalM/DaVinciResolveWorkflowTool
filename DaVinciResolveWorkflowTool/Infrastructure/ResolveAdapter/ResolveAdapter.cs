@@ -216,6 +216,9 @@ public sealed class ResolveAdapter : IArchiveResolve
         info.Environment["RESOLVE_SCRIPT_LIB"] = library;
         info.Environment["PYTHONPATH"] = Path.Combine(api, "Modules") + Path.PathSeparator + (Environment.GetEnvironmentVariable("PYTHONPATH") ?? "");
         info.Environment["PYTHONIOENCODING"] = "utf-8";
+        var executable = Path.Combine(AppContext.BaseDirectory, "DaVinciResolveWorkflowTool" + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        var reader = File.Exists(executable) ? new[] { executable } : new[] { "dotnet", typeof(ResolveAdapter).Assembly.Location };
+        info.Environment["WORKFLOW_TOOL_PATH_READER"] = JsonSerializer.Serialize(reader);
         var (output, error) = await RunProcessAsync(info, JsonSerializer.Serialize(request), token, manualStarted, TimeSpan.FromMinutes(15));
         var line = output.Split('\n').LastOrDefault(s => s.StartsWith("ARCHIVE_RESULT:", StringComparison.Ordinal));
         if (line == null) throw new IOException("Resolve scripting failed: " + error.Trim());

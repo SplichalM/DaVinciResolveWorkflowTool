@@ -71,8 +71,12 @@ public sealed class ProjectArchiverService
                             var result = ProjectSnapshot.Read(entry.FullName, token,
                                 db => Load(db, work, token, includeUnmapped), copiedChunk);
                             if (result.Incomplete) warnings++;
-                            if (result.Project != null) projects.Add(result.Project with
-                                { ProjectFileFolder = folder });
+                            if (result.Project != null)
+                            {
+                                var project = result.Project with { ProjectFileFolder = folder };
+                                if (IsProvenPrivateTransfer(project, library)) project.DisposeThumbnails();
+                                else projects.Add(project);
+                            }
                         }
                         catch (Exception e) when (IsFileError(e) || e is SqliteException or InvalidDataException)
                         { warnings++; }
@@ -91,6 +95,33 @@ public sealed class ProjectArchiverService
         var counts = projects.SelectMany(p => p.Roots).CountBy(x => x, Paths).ToDictionary(Paths);
         return (projects.Select(p => p with { Shared = p.Roots.Any(root => counts[root] > 1) })
             .ToArray(), warnings);
+    }
+
+    // A real user project must never disappear just because its name resembles a temporary
+    // project. Require the reserved, root-level transfer container AND both independently
+    // stored working paths inside the same verified disposable cleanup directory.
+    internal static bool IsProvenPrivateTransfer(Project project, string library)
+    {
+        try
+        {
+            var relative = Path.GetRelativePath(library, project.ProjectFileFolder).Split(Path.DirectorySeparatorChar);
+            if (relative.Length != 5 || !Paths.Equals(relative[0], "Users") || !Paths.Equals(relative[2], "Projects") ||
+                !System.Text.RegularExpressions.Regex.IsMatch(relative[3], @"^__WorkflowTool_ArchiveTransfer_[0-9a-f]{32}$")) return false;
+            if (project.OfflineCachePath is not string cache || project.OfflineGalleryPath is not string gallery ||
+                !Path.IsPathFullyQualified(cache) || !Path.IsPathFullyQualified(gallery)) return false;
+            cache = Path.GetFullPath(cache); gallery = Path.GetFullPath(gallery);
+            var cleanup = Path.GetDirectoryName(cache);
+            if (cleanup == null || !Paths.Equals(cleanup, Path.GetDirectoryName(gallery)) ||
+                !Paths.Equals(Path.GetFileName(cache), "CacheClip") || !Paths.Equals(Path.GetFileName(gallery), "Gallery") ||
+                !Path.GetFileName(cleanup).StartsWith("cleanup-", StringComparison.Ordinal)) return false;
+            var scratch = Path.GetDirectoryName(cleanup);
+            if (scratch == null || !(Path.GetFileName(scratch).StartsWith("resolve-archive-", StringComparison.Ordinal) ||
+                Path.GetFileName(scratch).StartsWith("resolve-shared-archive-", StringComparison.Ordinal)) ||
+                !Paths.Equals(Path.GetDirectoryName(scratch), Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())))) return false;
+            ArchiveFileTransfer.Check(cache); ArchiveFileTransfer.Check(gallery);
+            return Directory.Exists(cache) && Directory.Exists(gallery);
+        }
+        catch (Exception ex) when (IsFileError(ex)) { return false; }
     }
 
     public static IEnumerable<IGrouping<string, Project>> SizeGroups(IEnumerable<Project> projects) =>
