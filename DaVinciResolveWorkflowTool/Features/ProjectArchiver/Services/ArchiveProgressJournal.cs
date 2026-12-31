@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Security.Cryptography;
+using System.Threading;
 using Microsoft.Data.Sqlite;
 
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
@@ -74,6 +76,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
     private SqliteTransaction? batch;
     private int batchCount;
     private string? id;
+    private string? savedReportFolder;
     private long lastProgressTimestamp;
     internal Action<ArchiveRunProgress>? ProgressChanged { get; set; }
     internal string? ResumeStaging { get; private set; }
@@ -360,6 +363,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
         if (Scalar("SELECT count(*) FROM runs WHERE state <> 'Acknowledged'") != (prior == null ? 0 : 1))
             throw new IOException("An interrupted archive requires review before continuing.");
         id = Guid.NewGuid().ToString("N");
+        savedReportFolder = null;
         using var tx = connection.BeginTransaction();
         batch = tx;
         try
@@ -585,27 +589,126 @@ internal sealed class ArchiveProgressJournal : IDisposable
         if (expected != null && !expected.Directory) throw new IOException("Invalid archive result folder identity.");
         PhysicalPathSafety.Require(folder, expected);
         var final = Path.Combine(folder, ArchiveResultFile.Name);
+        var manifestPath = Path.Combine(folder, ArchiveExecution.Manifest);
+        string? verifiedHash;
+        using (var receipt = Command("""SELECT actualSha256 FROM checksums WHERE runId=$id AND stage='Publish' AND path=$path AND verified=1 AND actualSha256=expectedSha256 ORDER BY sequence DESC LIMIT 1""",
+            ("$id", Run), ("$path", manifestPath)))
+            verifiedHash = receipt.ExecuteScalar() as string;
+        // The intermediate manifest is still required for the existing publish and Move leases.
+        // Compact it only after publication and after the unified report has been durably saved.
+        PhysicalIdentity? manifestIdentity = null;
+        byte[]? manifest = null;
+        if (verifiedHash != null && File.Exists(manifestPath))
+        {
+            ArchiveFileTransfer.Check(manifestPath);
+            manifestIdentity = PhysicalPathSafety.Identity(manifestPath);
+            using var input = File.Open(manifestPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (input.Length > 256L * 1024 * 1024) throw new IOException("Archive manifest exceeds report size limit.");
+            manifest = new byte[checked((int)input.Length)];
+            input.ReadExactly(manifest);
+            if (Convert.ToHexString(SHA256.HashData(manifest)) != verifiedHash)
+                throw new IOException("Intermediate manifest checksum changed. Original manifest retained.");
+        }
+        StoredArchiveResult stored;
         if (ArchiveNames.ExistsPortable(folder, ArchiveResultFile.Name))
         {
-            if (File.Exists(final) && ArchiveResultFile.Read(folder).RunId == Run) return true;
-            throw new IOException("An existing archive result was not overwritten.");
+            if (!File.Exists(final)) throw new IOException("An existing archive result was not overwritten.");
+            stored = ArchiveResultFile.Read(folder);
+            if (stored.RunId != Run) throw new IOException("An existing archive result was not overwritten.");
         }
-        var temporary = Path.Combine(parent, ".workflow-result-" + Guid.NewGuid().ToString("N") + ".tmp");
-        using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        else
         {
-            ExportReport(stream, result, outcome, success); stream.Flush(true);
+            if (success && manifest == null) throw new IOException("Verified manifest is unavailable; journal retained.");
+            var temporary = Path.Combine(parent, ".workflow-result-" + Guid.NewGuid().ToString("N") + ".tmp");
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                WriteReport(stream, result, outcome, success, manifest);
+                if (stream.Length > 256L * 1024 * 1024) throw new IOException("Unified archive result exceeds the readable size limit.");
+                stream.Flush(true);
+            }
+            PhysicalPathSafety.Require(folder, expected);
+            File.Move(temporary, final); // Never overwrite unknown archive content.
+            stored = ArchiveResultFile.Read(folder);
+            if (stored.RunId != Run) throw new IOException("Saved archive result identity changed.");
         }
-        PhysicalPathSafety.Require(folder, expected);
-        File.Move(temporary, final); // Never overwrite unknown archive content.
+        // Keep the new report protected against concurrent writes/deletion while retiring the old manifest.
+        using var reportLease = File.Open(final, FileMode.Open, FileAccess.Read, FileShare.Read);
+        stored = ArchiveResultFile.Read(folder);
+        if (stored.RunId != Run) throw new IOException("Saved archive result identity changed.");
+        if (stored.SchemaVersion == 2 && stored.EmbeddedManifest != null)
+        {
+            if (verifiedHash == null || stored.ManifestHash != verifiedHash)
+                throw new IOException("Saved archive manifest differs from the original verified receipt.");
+            ArchiveResultFile.ValidateManifest(folder, CancellationToken.None, stored);
+            if (manifest != null)
+            {
+                PhysicalPathSafety.Require(folder, expected);
+                if (OperatingSystem.IsWindows())
+                    PhysicalPathSafety.DeleteFile(manifestPath, manifestIdentity ?? throw new IOException("Manifest identity unavailable."), verifiedHash, CancellationToken.None);
+                else
+                {
+                    // Copy-only platforms: only the reserved, verified, app-created intermediate file.
+                    ArchiveFileTransfer.Check(manifestPath);
+                    if (ArchiveFileTransfer.Hash(manifestPath, CancellationToken.None) != verifiedHash)
+                        throw new IOException("Intermediate manifest changed before cleanup.");
+                    File.Delete(manifestPath);
+                }
+            }
+        }
+        else if (success && stored.SchemaVersion == 2)
+            throw new IOException("Saved archive result has no embedded manifest.");
+        savedReportFolder = folder;
         return true;
     }
 
     internal void ExportReport(Stream output, ArchiveRunProgress result, string? outcome, bool success)
     {
+        // A saved report is exactly what the live result view exports, including its manifest.
+        if (savedReportFolder != null)
+        {
+            var saved = ArchiveResultFile.Read(savedReportFolder, includeBytes: true);
+            if (saved.RunId != Run || saved.Bytes == null) throw new IOException("Saved archive result changed.");
+            output.Write(saved.Bytes);
+            return;
+        }
+        // If saving the report did not finish, export the journal anyway. Include the
+        // intermediate manifest only when its original Publish receipt still matches.
+        Flush();
+        byte[]? manifest = null;
+        try
+        {
+            using var destination = Command("SELECT destination FROM runs WHERE id=$id", ("$id", Run));
+            if (destination.ExecuteScalar() is string folder)
+            {
+                var path = Path.Combine(folder, ArchiveExecution.Manifest);
+                using var receipt = Command("""SELECT actualSha256 FROM checksums WHERE runId=$id AND stage='Publish' AND path=$path AND verified=1 AND actualSha256=expectedSha256 ORDER BY sequence DESC LIMIT 1""",
+                    ("$id", Run), ("$path", path));
+                if (receipt.ExecuteScalar() is string hash && File.Exists(path))
+                {
+                    ArchiveFileTransfer.Check(path);
+                    using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    if (input.Length <= 256L * 1024 * 1024)
+                    {
+                        var bytes = new byte[checked((int)input.Length)];
+                        input.ReadExactly(bytes);
+                        if (Convert.ToHexString(SHA256.HashData(bytes)) == hash) manifest = bytes;
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        WriteReport(output, result, outcome, success, manifest);
+    }
+
+    private void WriteReport(Stream output, ArchiveRunProgress result, string? outcome, bool success, byte[]? manifest)
+    {
         Flush();
         using var writer = new Utf8JsonWriter(output, new JsonWriterOptions { Indented = true });
         writer.WriteStartObject();
-        writer.WriteNumber("schemaVersion", 1);
+        writer.WriteNumber("schemaVersion", 2);
+        writer.WritePropertyName("archiveManifest");
+        if (manifest == null) writer.WriteNullValue();
+        else writer.WriteRawValue(manifest, skipInputValidation: false);
         writer.WriteString("archiveTool", ArchiveResultFile.Tool);
         writer.WriteString("generatedUtc", Now);
         writer.WriteBoolean("archiveCompleted", success);

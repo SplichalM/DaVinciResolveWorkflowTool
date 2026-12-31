@@ -38,7 +38,7 @@ public static class ArchivedProjects
                     { incomplete = true; warnings++; }
                     try
                     {
-                        var evidence = ArchiveResultFile.ValidateManifest(entry.FullName, token, report?.ManifestHash);
+                        var evidence = ArchiveResultFile.ValidateManifest(entry.FullName, token, report);
                         resolveName = string.Join(", ", evidence.Names); drps = evidence.Files; dependencies |= evidence.Dependencies;
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or System.Collections.Generic.KeyNotFoundException or NotSupportedException or XmlException)

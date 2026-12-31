@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text;
+using System.Security.Cryptography;
 using System.Threading;
 using DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 
@@ -17,7 +19,8 @@ internal sealed record ArchivedProjectDetails(string Id, string Name, DateTime? 
         p.TimelinePaths, p.MediaPoolPaths, p.TimelinePathsComplete, p.MediaPoolComplete);
 }
 internal sealed record StoredArchiveResult(ArchiveRunProgress Progress, bool Completed, string? Outcome,
-    string Source, string Names, ArchivedProjectDetails[] Details, byte[]? Bytes, string RunId, string? ManifestHash);
+    string Source, string Names, ArchivedProjectDetails[] Details, byte[]? Bytes, string RunId, string? ManifestHash,
+    int SchemaVersion, JsonElement? EmbeddedManifest);
 
 internal static class ArchiveResultFile
 {
@@ -34,8 +37,11 @@ internal static class ArchiveResultFile
         if (includeBytes) { bytes = new byte[checked((int)stream.Length)]; stream.ReadExactly(bytes); stream.Position = 0; }
         using var document = JsonDocument.Parse(stream);
         var root = document.RootElement;
-        if (root.GetProperty("archiveTool").GetString() != Tool || root.GetProperty("schemaVersion").GetInt32() != 1)
+        var schema = root.GetProperty("schemaVersion").GetInt32();
+        if (root.GetProperty("archiveTool").GetString() != Tool || schema is not (1 or 2))
             throw new IOException("Unrecognized archive result format.");
+        JsonElement? embedded = schema == 2 && root.TryGetProperty("archiveManifest", out var manifest) && manifest.ValueKind == JsonValueKind.Object
+            ? manifest.Clone() : null;
         var steps = root.GetProperty("steps").Deserialize<ArchiveStepProgress[]>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         if (steps == null || steps.Length == 0 || steps.Any(s => s == null) || steps.Select(s => s.Key).Distinct().Count() != steps.Length ||
             steps.Any(s => string.IsNullOrEmpty(s.Key) || s.Current < 0 || s.Target < 0 || s.Current > s.Target ||
@@ -67,7 +73,7 @@ internal static class ArchiveResultFile
             if (actual != null && actual.Length == 64 && actual.All(Uri.IsHexDigit) && actual == receipt.GetProperty("expectedSha256").GetString()) manifestHash = actual;
         }
         return new(progress, root.GetProperty("archiveCompleted").GetBoolean(), root.GetProperty("outcome").GetString(), source, names, details, bytes,
-            run.GetProperty("id").GetString() ?? throw new IOException("Archive result run identity is missing."), manifestHash);
+            run.GetProperty("id").GetString() ?? throw new IOException("Archive result run identity is missing."), manifestHash, schema, embedded);
     }
 
     private static string Inside(string folder, string relative)
@@ -81,15 +87,28 @@ internal static class ArchiveResultFile
 
     // Catalog refresh checks manifest structure, lengths, all referenced paths and actual DRP hashes.
     // Media contents are not repeatedly read in full during catalog refresh.
-    internal static (string[] Names, string[] Files, bool Dependencies) ValidateManifest(string folder, CancellationToken token, string? expectedManifestHash = null)
+    internal static (string[] Names, string[] Files, bool Dependencies) ValidateManifest(string folder, CancellationToken token, StoredArchiveResult? report)
     {
+        if (report?.SchemaVersion == 2)
+        {
+            var embedded = report.EmbeddedManifest ?? throw new IOException("Embedded archive manifest is unavailable.");
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(embedded.GetRawText())));
+            if (report.ManifestHash == null || hash != report.ManifestHash)
+                throw new IOException("Embedded archive manifest differs from the verified checksum.");
+            return ValidateManifestContents(folder, token, embedded);
+        }
+        // Older packages still use the separate manifest; never rewrite them on read.
         var manifest = Path.Combine(folder, ArchiveExecution.Manifest);
         ArchiveFileTransfer.Check(manifest);
-        if (expectedManifestHash != null && ArchiveFileTransfer.Hash(manifest, token) != expectedManifestHash)
+        if (report?.ManifestHash is string expectedManifestHash && ArchiveFileTransfer.Hash(manifest, token) != expectedManifestHash)
             throw new IOException("Archive manifest differs from the original verified report.");
         using var stream = File.OpenRead(manifest);
         using var doc = JsonDocument.Parse(stream);
-        var root = doc.RootElement;
+        return ValidateManifestContents(folder, token, doc.RootElement);
+    }
+
+    private static (string[] Names, string[] Files, bool Dependencies) ValidateManifestContents(string folder, CancellationToken token, JsonElement root)
+    {
         if (root.GetProperty("Version").GetInt32() is not (1 or 2)) throw new IOException("Unsupported archive manifest.");
         var files = new Dictionary<string, string>(ArchiveFileTransfer.Paths);
         foreach (var e in root.GetProperty("Files").EnumerateArray())
