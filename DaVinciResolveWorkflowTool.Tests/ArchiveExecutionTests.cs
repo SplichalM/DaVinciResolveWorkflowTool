@@ -825,6 +825,34 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public async Task LongWindowsPathsSurviveVerifiedArchiveAndMove()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var relative = Path.Combine("Documents", new string('a', 100), new string('b', 100), new string('c', 70), "long.txt");
+        var source = Path.Combine(f.Root, relative);
+        Fixture.Put(source, "verified long path data");
+        Assert.IsTrue(source.Length > 260);
+        var native = PhysicalPathSafety.NativePath(source);
+        Assert.AreEqual(@"\\?\" + source, native);
+        Assert.AreEqual(native, PhysicalPathSafety.NativePath(native));
+        Assert.AreEqual(PhysicalPathSafety.Read(source).Identity, PhysicalPathSafety.Read(native).Identity);
+        var hash = ArchiveFileTransfer.Hash(source, default);
+        var resolve = new FakeResolve(f);
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "",
+            new("Moved", "Original project", false, false, false, true), null, default, false);
+        Assert.IsTrue(result.SourceRemoved, result.Warning);
+        var archived = Path.Combine(result.Folder, relative);
+        Assert.IsTrue(archived.Length > 260);
+        Assert.AreEqual(hash, ArchiveFileTransfer.Hash(archived, default));
+        Assert.IsFalse(File.Exists(source));
+        Assert.IsTrue(File.Exists(f.External));
+        using var manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(result.Folder, ArchiveExecution.Manifest)));
+        Assert.IsTrue(manifest.RootElement.GetProperty("Files").EnumerateArray().Any(x =>
+            x.GetProperty("Path").GetString() == relative && x.GetProperty("SHA256").GetString() == hash));
+    }
+
+    [TestMethod]
     public void VerifiedJunctionHandleRemovesOnlyTheSyntheticLink()
     {
         if (!OperatingSystem.IsWindows()) return;

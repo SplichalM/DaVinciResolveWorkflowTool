@@ -43,7 +43,7 @@
         <StackPanel Grid.Row="1" IsVisible="{Binding ShowArchiveActivity}" Spacing="7">
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding ArchivePercent}" Height="9"
                        Foreground="{DynamicResource SelectionAccentBrush}" Background="{DynamicResource MutedSurfaceBrush}"/>
-          <TextBlock Text="{Binding ArchiveProgress}" Classes="muted" TextWrapping="Wrap" MinHeight="20"/>
+          <TextBlock Text="{Binding ArchiveProgress}" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" MinHeight="20"/>
         </StackPanel>
         <Border Grid.Row="2" Background="{DynamicResource WindowSurfaceBrush}" BorderBrush="{DynamicResource MetricBorderBrush}" BorderThickness="1"
                 CornerRadius="7" Padding="9,9,4,9">
