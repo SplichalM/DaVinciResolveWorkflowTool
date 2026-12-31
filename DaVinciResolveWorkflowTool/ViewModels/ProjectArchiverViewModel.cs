@@ -280,10 +280,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
              ("External media", "Included where supported"), ("Filename collisions", "Original names retained; paths recorded")]];
         var retained = options.Move ? chosen.SelectMany(ArchiveFileTransfer.RetainedWorkingMedia).Distinct().ToArray() : [];
         var warning = !options.Move ? "Copy keeps all original projects and files." :
-            "Move removes original projects only after verification.\n" +
-            (ShowSharedRetentionWarning ? "Shared project folder: Retained" : "Project folder: Removed only if safely verified") +
-            "\nExternal sources: Retained" +
-            (retained.Length == 0 ? "" : " (" + string.Join(", ", retained) + ")");
+            (ShowSharedRetentionWarning ? "Move removes selected projects only after verification. Shared folder and external sources are retained." :
+                "Move removes originals only after verification. External sources are retained.") +
+            (retained.Length == 0 ? "" : " External folders: " + string.Join(", ", retained) + ".");
         return new(ArchiveRequestSignature(settings.ProjectFolder, settings.ArchiveFolder, settings.ResolveProjectFilesFolder, options, chosen, group),
             sections, warning, options.Move);
     }
