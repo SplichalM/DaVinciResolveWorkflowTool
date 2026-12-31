@@ -620,6 +620,17 @@ public sealed class ArchiveExecutionTests
         Directory.CreateDirectory(Path.Combine(final, "Capture"));
         Directory.CreateDirectory(Path.Combine(final, "Gallery"));
         Assert.IsFalse(resolve.Removed);
+        // A recovery itself may stop before it begins transferring. Its ancestor's
+        // receipts must survive, even when the new inventory has added files.
+        using (var retry = new ArchiveProgressJournal(db, () => []))
+        {
+            var original = retry.Recover()!;
+            retry.Begin(signature, 1, true, original, resume: true);
+            retry.Start("Library"); retry.Done("Library"); retry.Start("Selection"); retry.Done("Selection");
+            retry.PrepareResult(false, "Retry stopped before copying");
+        }
+        var newFile = Path.Combine(f.Root, "Documents", "added.txt");
+        Fixture.Put(newFile, "new file discovered after prior verification");
         using var next = new ArchiveProgressJournal(db, () => []);
         var prior = next.Recover()!;
         Assert.IsFalse(prior.Unsafe);
@@ -628,6 +639,7 @@ public sealed class ArchiveExecutionTests
         next.Start("Library"); next.Done("Library"); next.Start("Selection"); next.Done("Selection");
         var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "", options, null, default, false, next);
         Assert.IsTrue(result.SourceRemoved, result.Warning);
+        Assert.AreEqual("new file discovered after prior verification", File.ReadAllText(Path.Combine(final, "Documents", "added.txt")));
         Assert.AreEqual(before, PhysicalPathSafety.Read(Path.Combine(final, "Materials", "main.mov")).Identity);
         Assert.IsTrue(File.Exists(Path.Combine(final, "project.drp")));
         Assert.HasCount(1, Directory.GetFiles(final, "*.drp"));
