@@ -102,6 +102,37 @@ public sealed class ProjectCatalogTests
     }
 
     [TestMethod]
+    public void MissingExternalReferencesDoNotBlockAnIndependentProjectMove()
+    {
+        File.WriteAllText(Clip, "synthetic");
+        var first = Fixture("First", Clip); Pool(first, Clip);
+        var other = Path.Combine(Work, "Other", "b.mov");
+        Directory.CreateDirectory(Path.GetDirectoryName(other)!); File.WriteAllText(other, "synthetic");
+        var missing = Path.Combine(temp.FullName, "Removed media", "missing.mov");
+        var second = Fixture("Second", other, missing);
+        Execute(second, "UPDATE SM_Project SET SM_Project_id='p2'"); Pool(second, other, missing);
+        var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
+        ArchiveExecution.CheckShared(projects.Single(p => p.Name == "First"), Work, Library, default);
+        Assert.IsFalse(PhysicalPathSafety.ReferenceMayUseRoot(Root, missing));
+        Assert.IsTrue(PhysicalPathSafety.ReferenceMayUseRoot(Root, Path.Combine(Root, "missing.mov")));
+        Assert.ThrowsExactly<FileNotFoundException>(() => PhysicalPathSafety.ResolveReference(missing, out _));
+    }
+
+    [TestMethod]
+    public void ExistingAndMissingReferencesThroughAnAliasIntoProjectStayProtected()
+    {
+        File.WriteAllText(Clip, "synthetic");
+        var alias = Path.Combine(temp.FullName, "alias");
+        ArchiveExecutionTests.CreateJunction(alias, Root);
+        try
+        {
+            Assert.IsTrue(PhysicalPathSafety.ReferenceMayUseRoot(Root, Path.Combine(alias, "raw", "a.mov")));
+            Assert.IsTrue(PhysicalPathSafety.ReferenceMayUseRoot(Root, Path.Combine(alias, "raw", "missing.mov")));
+        }
+        finally { Directory.Delete(alias); }
+    }
+
+    [TestMethod]
     public void IncompletePoolIsNoneButVerifiedEmptyPoolIsZero()
     {
         var db = Fixture("Edit", Clip);
