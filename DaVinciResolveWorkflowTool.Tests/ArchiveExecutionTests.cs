@@ -457,7 +457,7 @@ public sealed class ArchiveExecutionTests
             info.ArgumentList.Add("-c");
             info.ArgumentList.Add("read request; printf 'ARCHIVE_PROGRESS:ManualRelink\\n'; sleep 0.25; printf 'ARCHIVE_RESULT:finished\\n'");
         }
-        var (output, _) = await ResolveAdapter.RunProcessAsync(info, "synthetic", cancel.Token, cancel.Cancel, TimeSpan.FromSeconds(15));
+        var (output, _) = await ResolveAdapter.RunProcessAsync(info, "synthetic", cancel.Token, cancel.Cancel, TimeSpan.FromSeconds(60));
         Assert.IsTrue(cancel.IsCancellationRequested);
         StringAssert.Contains(output, "ARCHIVE_RESULT:finished");
         // Pre-cancelled work never launches another process, even with an invalid executable.

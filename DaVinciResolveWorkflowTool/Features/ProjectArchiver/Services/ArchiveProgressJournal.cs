@@ -295,7 +295,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
         // A published single-project Move can be rebuilt from verified copied data only
         // before any destructive operation. A new snapshot and relink are mandatory.
         bool publishedRebuild = OperatingSystem.IsWindows() && staging != null && destination != null &&
-            ArchiveFileTransfer.Paths.Equals(staging, destination) && stagingIdentity != null && quarantine == null && !unsafeLibrary &&
+            stagingIdentity != null && quarantine == null && !unsafeLibrary &&
             Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name='RelinkProjects' AND state='Complete' AND targetCount=1 AND currentCount=1", ("$id", existing)) == 1 &&
             Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name IN ('Manifest','Publish') AND state='Complete'", ("$id", existing)) == 2 &&
             Scalar("SELECT count(*) FROM events WHERE runId=$id AND step='VerifyFinalFiles' AND state='Complete'", ("$id", existing)) == 1 &&
@@ -308,7 +308,12 @@ internal sealed class ArchiveProgressJournal : IDisposable
             try
             {
                 var expected = JsonSerializer.Deserialize<PhysicalIdentity>(stagingIdentity!) ?? throw new IOException("Published folder identity unavailable.");
-                if (!expected.Directory || File.Exists(Path.Combine(destination!, ArchiveExecution.IncompleteMarker))) throw new IOException("Published folder state changed.");
+                // The journal may still store the pre-rename staging name. Only the exact
+                // destination with the persisted physical identity may be used, and a second
+                // surviving staging folder makes the state ambiguous.
+                if (!expected.Directory || File.Exists(Path.Combine(destination!, ArchiveExecution.IncompleteMarker)) ||
+                    (!ArchiveFileTransfer.Paths.Equals(staging!, destination!) && (Directory.Exists(staging!) || File.Exists(staging!))))
+                    throw new IOException("Published folder state changed.");
                 PhysicalPathSafety.Require(destination!, expected);
                 _ = ReadPublishedRecoveryReport(existing, destination!);
             }
