@@ -42,5 +42,6 @@ public sealed class SettingsService(DatabaseAdapter database)
         command.Parameters.AddWithValue("$key", key);
         command.Parameters.AddWithValue("$value", value);
         command.ExecuteNonQuery();
+        database.UpdateBackup(connection);
     }
 }

@@ -94,7 +94,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<strin
             var plan = ArchiveFileTransfer.Build(effectiveChosen[0], work, archive, options, media, proxies, token,
                 effectiveMembers, effectiveChosen,
                 items.SelectMany(i => i.Live.FusionBindings ?? []).Select(b => b.Source),
-                items.SelectMany(i => i.Live.SupplementalFiles ?? []), checkLibrary ? library : null);
+                items.SelectMany(i => i.Live.SupplementalFiles ?? []), checkLibrary ? library : null, run?.VerifiedExistingDestination(archiveRoot));
             var excludedHashes = options.Move ? ArchiveMoveSafety.HashExcluded(plan, original!, token) : null;
             run?.PlanFiles(plan);
             run?.Done("Plan");
@@ -130,7 +130,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<strin
             PhysicalPathSafety.Require(archiveRoot, originalArchiveRootIdentity);
             var stagingIdentity = PhysicalPathSafety.Identity(staging);
             run?.Start("PlaceArchive");
-            Directory.Move(staging, plan.Destination);
+            if (!Paths.Equals(staging, plan.Destination)) Directory.Move(staging, plan.Destination);
             PhysicalPathSafety.Require(plan.Destination, stagingIdentity);
             staging = plan.Destination;
             run?.Done("PlaceArchive");

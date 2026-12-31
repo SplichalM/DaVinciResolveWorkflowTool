@@ -15,7 +15,7 @@
     <Style Selector="Button.archiveMomentary:pressed /template/ Border#TopEdge, Button.primary.archiveMomentary:pressed /template/ Border#TopEdge"><Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/></Style>
   </UserControl.Styles>
   <Grid Background="{DynamicResource WindowSurfaceBrush}" Margin="24">
-    <Border BorderBrush="{DynamicResource MetricBorderBrush}" Background="{DynamicResource MetricSurfaceBrush}"
+    <Border IsVisible="{Binding !StartupRecoveryVisible}" BorderBrush="{DynamicResource MetricBorderBrush}" Background="{DynamicResource MetricSurfaceBrush}"
             BorderThickness="1" CornerRadius="10" MaxWidth="790" Padding="24"
             HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
       <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="15">
@@ -87,6 +87,22 @@
           </StackPanel>
         </Grid>
       </Grid>
+    </Border>
+    <Border IsVisible="{Binding StartupRecoveryVisible}" BorderBrush="{DynamicResource MetricBorderBrush}"
+            Background="{DynamicResource MetricSurfaceBrush}" BorderThickness="1" CornerRadius="10" MaxWidth="790"
+            HorizontalAlignment="Stretch" VerticalAlignment="Center" Padding="24">
+      <StackPanel Spacing="16">
+        <TextBlock Classes="heading" FontSize="26" Text="{Binding StartupRecoveryTitle}"/>
+        <TextBlock FontSize="24" Text="{Binding StartupRecoveryProjects}" TextWrapping="Wrap"/>
+        <TextBlock Classes="muted" FontSize="15" Text="{Binding StartupRecoveryPaths}" TextWrapping="Wrap"/>
+        <Border Height="1" Background="{DynamicResource PanelDividerBrush}"/>
+        <TextBlock FontSize="15" Text="{Binding StartupRecoveryMessage}" TextWrapping="Wrap"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="9">
+          <Button Content="End Archive" Classes="primary archiveMomentary" IsVisible="{Binding !CanDismissStartupError}" IsEnabled="{Binding CanEndStartup}" Click="EndStartupClicked"/>
+          <Button Content="Continue" Classes="primary archiveMomentary" IsVisible="{Binding !CanDismissStartupError}" IsEnabled="{Binding CanResumeStartup}" Click="ResumeStartupClicked"/>
+          <Button Content="Close" Classes="archiveMomentary" IsVisible="{Binding CanDismissStartupError}" Click="DismissStartupClicked"/>
+        </StackPanel>
+      </StackPanel>
     </Border>
   </Grid>
 </UserControl>

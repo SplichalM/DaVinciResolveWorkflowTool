@@ -133,7 +133,7 @@ internal static class ArchiveFileTransfer
               PhysicalPathSafety.PhysicalInside(PhysicalPathSafety.ResolveReference(path, out _), root))));
 
     internal static ArchivePlan Build(Project project, string work, string archive, ArchiveOptions options,
-        IEnumerable<string> mediaPaths, IEnumerable<string> proxyPaths, CancellationToken token, Project[]? sharedMembers = null, Project[]? selectedMembers = null, IEnumerable<string>? fusionPaths = null, IEnumerable<string>? supplementalPaths = null, string? protectedLibrary = null)
+        IEnumerable<string> mediaPaths, IEnumerable<string> proxyPaths, CancellationToken token, Project[]? sharedMembers = null, Project[]? selectedMembers = null, IEnumerable<string>? fusionPaths = null, IEnumerable<string>? supplementalPaths = null, string? protectedLibrary = null, string? verifiedExistingDestination = null)
     {
         if (project.IsArchived || project.Roots.Length != 1) throw new IOException("Select a project with one verified working folder.");
         if (!Path.IsPathFullyQualified(work) || !Path.IsPathFullyQualified(archive)) throw new IOException("Set both project folders first.");
@@ -151,7 +151,9 @@ internal static class ArchiveFileTransfer
         if (ProjectVolume.Read(root).HasNestedMount(root) || ProjectVolume.Read(archive).HasNestedMount(archive))
             throw new IOException("Nested mounted volumes are not supported.");
         var final = Path.Combine(archive, Name(options.FolderName));
-        if (ArchiveNames.ExistsPortable(archive, Path.GetFileName(final))) throw new IOException("The destination already exists. Choose another name.");
+        if (ArchiveNames.ExistsPortable(archive, Path.GetFileName(final)) &&
+            (verifiedExistingDestination == null || !Paths.Equals(final, verifiedExistingDestination)))
+            throw new IOException("The destination already exists. Choose another name.");
         var sources = new Dictionary<string, ArchiveFile>(Paths);
         var physicalSources = new Dictionary<PhysicalIdentity, ArchiveFile>();
         var links = new Dictionary<string, string>(Paths);

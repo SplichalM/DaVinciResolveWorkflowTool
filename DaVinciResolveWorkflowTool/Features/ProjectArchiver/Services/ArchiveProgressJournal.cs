@@ -9,7 +9,7 @@ using Microsoft.Data.Sqlite;
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
 public sealed record ArchiveRecovery(string Id, string Request, string? Staging, string? Destination, string? Scratch,
-    string? Quarantine, string? StagingIdentity, bool Unsafe, bool NativeSessionStillRunning, string Details);
+    string? Quarantine, string? StagingIdentity, bool Unsafe, bool NativeSessionStillRunning, string Details, string State = "Review", string? Outcome = null);
 
 public enum ArchiveRecoveryChoice { Cancel, Resume, StartNew }
 
@@ -238,41 +238,51 @@ internal sealed class ArchiveProgressJournal : IDisposable
 
     internal bool CanResumeCurrent()
     {
-        Flush();
-        // Keep the durable raw step statuses intact for the recovery interlock.
-        // Automatic continuation is restricted to before publication and irreversible work.
-        return Scalar("""
-            SELECT count(*) FROM steps WHERE runId=$id AND
-            ((name='Library' AND state IN ('Running','Unverified','Failed')) OR
-             (kind='Irreversible' AND state NOT IN ('Pending','Skipped')) OR
-             (kind IN ('Native','Mutation') AND state IN ('Running','Unverified','Failed')) OR
-             (name IN ('PlaceArchive','Publish','RelinkProjects') AND state='Complete'))
-            """, ("$id", Run)) == 0 &&
-            Scalar("SELECT requiresReview FROM runs WHERE id=$id", ("$id", Run)) == 0 &&
-            Scalar(OperatingSystem.IsWindows()
-                ? "SELECT count(*) FROM runs WHERE id=$id AND (staging IS NULL OR stagingIdentity IS NOT NULL)"
-                : "SELECT count(*) FROM runs WHERE id=$id AND staging IS NULL", ("$id", Run)) == 1;
+        var prior = Recover(prepare: false);
+        return prior != null && prior.Id == Run && !prior.Unsafe && !prior.NativeSessionStillRunning &&
+            (prior.Staging == null || (OperatingSystem.IsWindows() && prior.StagingIdentity != null));
     }
 
-    internal ArchiveRecovery? Recover()
+    internal ArchiveRecovery? Recover(bool prepare = true)
     {
         Flush();
-        string? existing, request, staging, destination, scratch, quarantine, error, stagingIdentity, recordedSessions;
-        using (var command = Command("SELECT id,request,staging,destination,scratch,quarantine,error,stagingIdentity,nativeSessions FROM runs WHERE state <> 'Acknowledged' ORDER BY startedUtc LIMIT 1"))
+        string? existing, request, staging, destination, scratch, quarantine, error, stagingIdentity, recordedSessions, state;
+        using (var command = Command("SELECT id,request,staging,destination,scratch,quarantine,error,stagingIdentity,nativeSessions,state FROM runs WHERE state <> 'Acknowledged' ORDER BY startedUtc LIMIT 1"))
         using (var reader = command.ExecuteReader())
         {
             if (!reader.Read()) return null;
             existing = reader.GetString(0); request = reader.GetString(1);
             string? Get(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
-            staging = Get(2); destination = Get(3); scratch = Get(4); quarantine = Get(5); error = Get(6); stagingIdentity = Get(7); recordedSessions = Get(8);
+            staging = Get(2); destination = Get(3); scratch = Get(4); quarantine = Get(5); error = Get(6); stagingIdentity = Get(7); recordedSessions = Get(8); state = Get(9);
         }
         // Persist the pre-recovery observations before resetting volatile checks.
         bool unsafeRun = Scalar("""
             SELECT count(*) FROM steps WHERE runId=$id AND
             ((name='Library' AND state IN ('Running','Unverified','Failed')) OR (kind='Irreversible' AND state NOT IN ('Pending','Skipped')) OR
-             (kind IN ('Native','Mutation') AND state IN ('Running','Unverified','Failed')) OR
-             (name IN ('PlaceArchive','Publish','RelinkProjects') AND state='Complete'))
+             (kind IN ('Native','Mutation') AND name<>'PlaceArchive' AND state IN ('Running','Unverified','Failed')) OR
+             (name IN ('Publish','RelinkProjects') AND state='Complete'))
             """, ("$id", existing)) != 0 || Scalar("SELECT requiresReview FROM runs WHERE id=$id", ("$id", existing)) != 0;
+        // A directory rename is recoverable only when one exact physical folder still exists,
+        // with the original identity and incomplete marker. Never overwrite another destination.
+        if (!unsafeRun && Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name='PlaceArchive' AND state<>'Pending'", ("$id", existing)) != 0)
+        {
+            try
+            {
+                if (!OperatingSystem.IsWindows() || staging == null || destination == null || stagingIdentity == null)
+                    throw new IOException("Placement identity unavailable.");
+                var expected = JsonSerializer.Deserialize<PhysicalIdentity>(stagingIdentity) ?? throw new IOException("Placement identity unavailable.");
+                if (!expected.Directory) throw new IOException("Placement identity is not a directory.");
+                var candidates = new[] { staging, destination }.Distinct(ArchiveFileTransfer.Paths).Where(Directory.Exists).ToArray();
+                if (candidates.Length != 1) throw new IOException("Ambiguous placed archive.");
+                PhysicalPathSafety.Require(candidates[0], expected);
+                var incomplete = Path.Combine(candidates[0], ArchiveExecution.IncompleteMarker);
+                ArchiveFileTransfer.Check(incomplete);
+                if (!File.Exists(incomplete) || new FileInfo(incomplete).Length != 0) throw new IOException("Incomplete marker unavailable.");
+                staging = candidates[0];
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+            { unsafeRun = true; }
+        }
         bool sameNative = unsafeRun && recordedSessions != null &&
             (JsonSerializer.Deserialize<string[]>(recordedSessions) ?? []).Intersect(nativeSessions(), StringComparer.Ordinal).Any();
         var details = new StringBuilder($"Interrupted archive {existing}\nRequest: {request}\nStaging: {staging}\nDestination: {destination}\nScratch: {scratch}\nQuarantine: {quarantine}\n{error}\n");
@@ -280,12 +290,65 @@ internal sealed class ArchiveProgressJournal : IDisposable
         using (var command = Command("SELECT name,currentCount,targetCount,state,detail FROM steps WHERE runId=$id ORDER BY ordinal", ("$id", existing)))
         using (var reader = command.ExecuteReader())
             while (reader.Read()) details.AppendLine($"{reader.GetString(0)}: {reader.GetInt64(1)}/{(reader.IsDBNull(2) ? "?" : reader.GetInt64(2).ToString())} {reader.GetString(3)} {(reader.IsDBNull(4) ? "" : reader.GetString(4))}");
-        Execute("INSERT INTO events(runId,timeUtc,step,state,detail) VALUES($id,$time,'Recovery','Observed',$detail)",
-            ("$id", existing), ("$time", Now), ("$detail", details.ToString()));
-        Execute("UPDATE runs SET state='Review',requiresReview=$unsafe WHERE id=$id", ("$id", existing), ("$unsafe", unsafeRun ? 1 : 0));
-        Execute("UPDATE steps SET state='Unverified' WHERE runId=$id AND state='Running'", ("$id", existing));
-        Execute("UPDATE steps SET currentCount=0,state='Pending' WHERE runId=$id AND kind='Control' AND state<>'Skipped'", ("$id", existing));
-        return new(existing, request!, staging, destination, scratch, quarantine, stagingIdentity, unsafeRun, sameNative, details.ToString());
+        if (prepare)
+        {
+            using var transaction = connection.BeginTransaction();
+            batch = transaction;
+            try
+            {
+                Execute("INSERT INTO events(runId,timeUtc,step,state,detail) VALUES($id,$time,'Recovery','Observed',$detail)",
+                    ("$id", existing), ("$time", Now), ("$detail", details.ToString()));
+                Execute("UPDATE runs SET state='Review',requiresReview=$unsafe WHERE id=$id", ("$id", existing), ("$unsafe", unsafeRun ? 1 : 0));
+                Execute("UPDATE steps SET state='Unverified' WHERE runId=$id AND state='Running'", ("$id", existing));
+                Execute("UPDATE steps SET currentCount=0,state='Pending' WHERE runId=$id AND kind='Control' AND state<>'Skipped'", ("$id", existing));
+                transaction.Commit();
+            }
+            finally { batch = null; }
+        }
+        return new(existing, request!, staging, destination, scratch, quarantine, stagingIdentity, unsafeRun, sameNative, details.ToString(), state ?? "Review", error);
+    }
+
+    internal void CheckIntegrity()
+    {
+        using (var command = Command("PRAGMA quick_check"))
+        using (var reader = command.ExecuteReader())
+        {
+            if (!reader.Read() || reader.GetString(0) != "ok" || reader.Read())
+                throw new IOException("Archive progress database integrity check failed. No archive data was changed.");
+        }
+        using (var command = Command("PRAGMA foreign_key_check"))
+        using (var reader = command.ExecuteReader())
+            if (reader.Read()) throw new IOException("Archive progress database has inconsistent records.");
+        if (Scalar("SELECT count(*) FROM runs WHERE state <> 'Acknowledged'") > 1)
+            throw new IOException("Multiple unreviewed archive records found; no automatic recovery is safe.");
+    }
+
+    internal ArchiveRunProgress OpenInterruptedResult(string expectedId)
+    {
+        if (id != null) throw new IOException("An archive journal is already open.");
+        var prior = Recover(prepare: false);
+        if (prior == null || prior.Id != expectedId) throw new IOException("The interrupted archive record changed.");
+        id = prior.Id;
+        return ReadProgress();
+    }
+
+    internal void AcknowledgeEndedArchive()
+    {
+        // Explicit End Archive is a decision to retain partial files and end the run, not to delete them.
+        Flush();
+        var prior = Recover(prepare: false);
+        if (prior == null || prior.Id != Run || prior.NativeSessionStillRunning)
+            throw new IOException("Resolve may still be executing the interrupted request. Restart Resolve before acknowledging it.");
+        using var transaction = connection.BeginTransaction();
+        batch = transaction;
+        try
+        {
+            Execute("UPDATE runs SET state='Acknowledged' WHERE id=$id", ("$id", Run));
+            Event("Run", "Ended", "User ended the interrupted archive; all existing files were retained.");
+            transaction.Commit();
+        }
+        finally { batch = null; }
+        id = null;
     }
 
     internal void Begin(string request, int projects, bool move, ArchiveRecovery? prior = null, bool resume = false)
@@ -331,12 +394,23 @@ internal sealed class ArchiveProgressJournal : IDisposable
             ("$s", staging), ("$d", destination), ("$t", scratch), ("$q", quarantine), ("$identity", stagingIdentity == null ? null : JsonSerializer.Serialize(stagingIdentity)), ("$id", Run));
     }
 
+    internal string? VerifiedExistingDestination(string archiveRoot)
+    {
+        if (ResumeStaging == null || Path.GetFileName(ResumeStaging).StartsWith(".archive-", StringComparison.Ordinal)) return null;
+        if (!OperatingSystem.IsWindows() || resumeIdentity == null || !ArchiveFileTransfer.Paths.Equals(Path.GetDirectoryName(ResumeStaging), archiveRoot))
+            throw new IOException("Cannot verify the placed archive path.");
+        var expected = JsonSerializer.Deserialize<PhysicalIdentity>(resumeIdentity);
+        if (expected == null || !expected.Directory) throw new IOException("Placed archive identity unavailable.");
+        PhysicalPathSafety.Require(ResumeStaging, expected);
+        return ResumeStaging;
+    }
+
     internal string? VerifiedResumeRoot(ArchivePlan plan, string archiveRoot)
     {
         if (ResumeStaging == null) return null;
         if (!OperatingSystem.IsWindows() || resumeIdentity == null ||
             !ArchiveFileTransfer.Paths.Equals(Path.GetDirectoryName(ResumeStaging), archiveRoot) ||
-            !Path.GetFileName(ResumeStaging).StartsWith(".archive-", StringComparison.Ordinal))
+            (!Path.GetFileName(ResumeStaging).StartsWith(".archive-", StringComparison.Ordinal) && !ArchiveFileTransfer.Paths.Equals(ResumeStaging, plan.Destination)))
             throw new IOException("Cannot verify the previous staging folder. Start a new archive, leaving the old copy unchanged.");
         var expected = JsonSerializer.Deserialize<PhysicalIdentity>(resumeIdentity);
         if (expected == null || !expected.Directory) throw new IOException("Missing staging identity.");

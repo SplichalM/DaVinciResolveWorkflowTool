@@ -430,6 +430,83 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public async Task StartupContinueReconstructsSavedOptionsAndResumesVerifiedFiles()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var library = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(f.Work)!, "library")).FullName;
+        var oldProject = f.Project with { ProjectFileFolder = library };
+        var options = new ArchiveOptions("Saved archive", "Saved new name", false, false, false, false);
+        var signature = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Work = f.Work, Library = library, Archive = f.Archive, Options = options,
+            Projects = new[] { new { oldProject.Id, oldProject.Name, oldProject.ProjectFileFolder, oldProject.Roots } }, Group = Array.Empty<string>()
+        });
+        var journalPath = Path.Combine(Path.GetDirectoryName(f.Work)!, "progress.db");
+        using var cancel = new CancellationTokenSource();
+        var resolve = new FakeResolve(f) { WorkingPaths = new ResolveWorkingPaths(Path.Combine(f.Root, "CacheClip"), Path.Combine(f.Root, "Gallery"), null, null, true) };
+        using (var journal = new ArchiveProgressJournal(journalPath, () => []))
+        {
+            journal.Begin(signature, 1, false);
+            journal.Start("Library"); journal.Done("Library"); journal.Start("Selection"); journal.Done("Selection");
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => new ArchiveExecution(resolve).ExecuteAsync(oldProject,
+                f.Work, f.Archive, library, options, phase => { if (phase == "Verifying SHA-256 checksums") cancel.Cancel(); }, cancel.Token, true, journal));
+        }
+        var staging = Directory.GetDirectories(f.Archive, ".archive-*").Single();
+        var copiedBefore = PhysicalPathSafety.Identity(Path.Combine(staging, "Materials", "main.mov"));
+        var settings = new DaVinciResolveWorkflowTool.Features.Settings.Services.SettingsService(new DaVinciResolveWorkflowTool.Infrastructure.DatabaseAdapter.DatabaseAdapter(Path.Combine(Path.GetDirectoryName(f.Work)!, "settings.db")))
+            { ProjectFolder = f.Work, ArchiveFolder = f.Archive, ResolveProjectFilesFolder = library };
+        var model = new DaVinciResolveWorkflowTool.ViewModels.ProjectArchiverViewModel(settings)
+        {
+            JournalFactory = () => new ArchiveProgressJournal(journalPath, () => []),
+            RecoveryCatalog = (_, _) => [oldProject], ArchiveResolveFactory = (_, _) => resolve,
+            PrepareArchiveLibrary = (_, _, _) => Task.FromResult(true)
+        };
+        await model.EnterArchiverAsync(() => true);
+        Assert.IsTrue(model.CanResumeStartup);
+        await model.ResumeStartupAsync(null, error => throw new AssertFailedException(error));
+        Assert.IsTrue(model.ArchiveResultVisible);
+        Assert.AreEqual(100, model.ArchiveCompletedPercent);
+        Assert.AreEqual("Saved new name", resolve.ExportedName);
+        var result = Path.Combine(f.Archive, "Saved archive");
+        Assert.AreEqual(copiedBefore, PhysicalPathSafety.Identity(Path.Combine(result, "Materials", "main.mov")));
+        Assert.IsTrue(File.Exists(f.Media)); Assert.IsFalse(resolve.Removed);
+        model.CloseArchiveResult(); model.Dispose();
+    }
+
+    [TestMethod]
+    public async Task RecoveryAfterPlacementReusesOnlyVerifiedPhysicalDestination()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        var options = new ArchiveOptions("Moved", "Original project", false, false, false, false);
+        var resolve = new FakeResolve(f);
+        using var cancel = new CancellationTokenSource();
+        using (var journal = new ArchiveProgressJournal(db, () => []))
+        {
+            journal.Begin("synthetic", 1, false);
+            journal.Start("Library"); journal.Done("Library"); journal.Start("Selection"); journal.Done("Selection");
+            journal.ProgressChanged = progress => { if (progress.Steps.Single(s => s.Key == "PlaceArchive").Complete) cancel.Cancel(); };
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => new ArchiveExecution(resolve).ExecuteAsync(f.Project,
+                f.Work, f.Archive, "", options, null, cancel.Token, false, journal));
+        }
+        var final = Path.Combine(f.Archive, "Moved");
+        var before = PhysicalPathSafety.Identity(Path.Combine(final, "Materials", "main.mov"));
+        using var next = new ArchiveProgressJournal(db, () => []);
+        var prior = next.Recover()!;
+        Assert.IsFalse(prior.Unsafe);
+        Assert.AreEqual(final, prior.Staging);
+        next.Begin("synthetic", 1, false, prior, resume: true);
+        next.Start("Library"); next.Done("Library"); next.Start("Selection"); next.Done("Selection");
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "", options, null, default, false, next);
+        Assert.AreEqual(final, result.Folder);
+        Assert.AreEqual(before, PhysicalPathSafety.Identity(Path.Combine(final, "Materials", "main.mov")));
+        Assert.IsFalse(File.Exists(Path.Combine(final, ArchiveExecution.IncompleteMarker)));
+        Assert.IsTrue(File.Exists(f.Media)); Assert.IsFalse(resolve.Removed);
+    }
+
+    [TestMethod]
     public async Task CancelAfterNativeDeletionRetainsOriginalWorkingFiles()
     {
         if (!OperatingSystem.IsWindows()) return;

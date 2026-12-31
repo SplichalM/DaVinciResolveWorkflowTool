@@ -21,6 +21,13 @@ public partial class ArchiveProgressPanel : UserControl
             await model.ContinueArchiveAsync(ConfirmLibrarySwitchAsync, ShowResumeErrorAsync);
     }
 
+    private async void ResumeStartupClicked(object? sender, RoutedEventArgs e)
+    { if (DataContext is ProjectArchiverViewModel model) await model.ResumeStartupAsync(ConfirmLibrarySwitchAsync, ShowResumeErrorAsync); }
+    private async void EndStartupClicked(object? sender, RoutedEventArgs e)
+    { if (DataContext is ProjectArchiverViewModel model) await model.EndStartupAsync(); }
+    private void DismissStartupClicked(object? sender, RoutedEventArgs e)
+    { if (DataContext is ProjectArchiverViewModel model) model.DismissStartupError(); }
+
     // Reuse the same library-switch confirmation rules as a new archive.
     private async System.Threading.Tasks.Task<bool> ConfirmLibrarySwitchAsync(Infrastructure.ResolveAdapter.ResolveLibrarySwitch change)
     {

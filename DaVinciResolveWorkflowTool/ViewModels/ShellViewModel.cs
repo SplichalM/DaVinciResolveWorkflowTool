@@ -16,9 +16,9 @@ public sealed class ShellViewModel(SettingsService? service = null) : INotifyPro
         get => selectedIndex;
         set
         {
-            if (value is < 0 or > 2 || value == selectedIndex) return;
+            if (value is < 0 or > 2 || value == selectedIndex || ProjectArchiver.ShowArchiveScreen) return;
             selectedIndex = value;
-            if (value == 1) _ = ProjectArchiver.RefreshAsync();
+            if (value == 1) _ = ProjectArchiver.EnterArchiverAsync(() => SelectedIndex == 1);
             else ProjectArchiver.Cancel();
             OnPropertyChanged();
         }

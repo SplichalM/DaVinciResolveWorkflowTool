@@ -77,7 +77,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     private CancellationTokenSource? archiveExecution;
     public bool ArchiveRunning => archiveExecution != null;
     public bool ArchiveResultVisible { get; private set; }
-    public bool ShowArchiveScreen => ArchiveRunning || ArchiveResultVisible;
+    public bool ShowArchiveScreen => ArchiveRunning || ArchiveResultVisible || StartupRecoveryVisible;
     public bool ShowArchiveActivity => ArchiveRunning && !ArchiveResultVisible;
     public int ArchiveCompletedPercent { get; private set; }
     public string ArchiveCompletedLabel => $"Completed {ArchiveCompletedPercent}%";
@@ -92,9 +92,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public bool HasArchiveExportError => ArchiveExportError.Length > 0;
     public bool CanExportArchiveResult => ArchiveResultVisible && !ArchiveExporting && resultJournal != null && resultProgress != null;
     public bool CanCloseArchiveResult => ArchiveResultVisible && !ArchiveRunning && !ArchiveExporting;
-    public bool ShowResumeArchive => ArchiveResultVisible && !resultSuccess;
+    public bool ShowResumeArchive => ArchiveResultVisible && !resultSuccess && !endInterruptedResult;
     public bool CanContinueAfterArchive => CanCloseArchiveResult && ShowResumeArchive && resultCanResume && resultJournal != null &&
-        selected is { IsActive: true } && ShowArchiveSettings;
+        (resultFromStartup || (selected is { IsActive: true } && ShowArchiveSettings));
     public string ArchiveResumeHint => !resultCanResume
         ? "Review the interrupted archive before starting again."
         : resultOutcome != null && ArchiveSpace.IsFull(new System.IO.IOException(resultOutcome))
@@ -123,27 +123,195 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     {
         var journal = resultJournal;
         if (journal == null) return;
-        try { journal.Finish(resultSuccess, resultOutcome); }
+        try
+        {
+            if (endInterruptedResult) journal.AcknowledgeEndedArchive();
+            else journal.Finish(resultSuccess, resultOutcome);
+        }
         finally { journal.Dispose(); resultJournal = null; }
     }
 
     public void CloseArchiveResult()
     {
         if (!CanCloseArchiveResult) return;
+        bool refresh = endInterruptedResult || (resultFromStartup && resultSuccess);
         try { CloseResultJournal(); }
         catch (Exception ex) { SetArchiveExportError("Recovery record retained. " + ex.Message); }
         resultProgress = null;
+        endInterruptedResult = false;
+        startupCheck = null;
         ArchiveResultVisible = false;
         NotifyRunControls();
         NotifyValues(nameof(CanArchive));
+        if (refresh) _ = RefreshAsync();
     }
     public async Task ContinueArchiveAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch,
         Func<string, Task>? showArchiveError)
     {
         if (!CanContinueAfterArchive) return;
         // The original run remains durable until the safe recovery path acknowledges it.
+        var resumedFromStartup = resultFromStartup;
         CloseArchiveResult();
-        await ArchiveProjectAsync(confirmLibrarySwitch, showArchiveError, resumeRequested: true);
+        if (resumedFromStartup)
+        {
+            await EnterArchiverAsync(() => true);
+            if (CanResumeStartup) await ResumeStartupAsync(confirmLibrarySwitch, showArchiveError);
+        }
+        else await ArchiveProjectAsync(confirmLibrarySwitch, showArchiveError, resumeRequested: true);
+    }
+
+    private sealed record SavedProject(string Id, string Name, string ProjectFileFolder, string[] Roots);
+    private sealed record SavedArchive(string Work, string Library, string Archive, ArchiveOptions Options, SavedProject[] Projects, string[] Group);
+    private sealed record StartupInspection(ArchiveRecovery? Recovery, string? Error);
+    internal Func<ArchiveProgressJournal> JournalFactory { get; set; } = ArchiveProgressJournal.OpenLocal;
+    internal Func<string, Project[], Infrastructure.ResolveAdapter.IArchiveResolve> ArchiveResolveFactory { get; set; } = (library, projects) => new Infrastructure.ResolveAdapter.ResolveAdapter(library, projects);
+    internal Func<Infrastructure.ResolveAdapter.IArchiveResolve, Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>?, CancellationToken, Task<bool>> PrepareArchiveLibrary { get; set; } =
+        (adapter, confirm, token) => ((Infrastructure.ResolveAdapter.ResolveAdapter)adapter).PrepareArchiveLibraryAsync(confirm, token);
+    internal Func<string, string, Project[]> RecoveryCatalog { get; set; } = (library, work) => new ProjectArchiverService().Scan(library, work).Projects;
+    private Task<StartupInspection>? startupCheck;
+    private ArchiveRecovery? startupRecovery;
+    private SavedArchive? savedArchive;
+    private bool endInterruptedResult, resultFromStartup;
+    public bool StartupRecoveryVisible { get; private set; }
+    public bool StartupRecoveryBusy { get; private set; }
+    public string StartupRecoveryTitle => startupRecovery == null ? "Archive database unavailable" : "Interrupted Archive";
+    public string StartupRecoveryMessage { get; private set; } = "";
+    public string StartupRecoveryProjects => savedArchive == null ? "" : string.Join(", ", savedArchive.Projects.Select(p => p.Name));
+    public string StartupRecoveryPaths => savedArchive == null ? "" :
+        "Project Folder: " + string.Join(", ", savedArchive.Projects.SelectMany(p => p.Roots).Distinct()) + "\nArchive Folder: " + System.IO.Path.Combine(savedArchive.Archive, savedArchive.Options.FolderName);
+    public bool CanResumeStartup => StartupRecoveryVisible && !StartupRecoveryBusy && startupRecovery is { Unsafe: false, NativeSessionStillRunning: false } prior &&
+        savedArchive != null && (prior.Staging == null || (OperatingSystem.IsWindows() && prior.StagingIdentity != null));
+    public bool CanEndStartup => StartupRecoveryVisible && !StartupRecoveryBusy && startupRecovery != null;
+    public bool CanDismissStartupError => StartupRecoveryVisible && !StartupRecoveryBusy && startupRecovery == null;
+    private string? startupDatabaseError;
+
+    public void BeginStartupCheck() => startupCheck ??= Task.Run(() =>
+    {
+        try
+        {
+            using var journal = JournalFactory();
+            journal.CheckIntegrity();
+            return new StartupInspection(journal.Recover(prepare: false), null);
+        }
+        catch (Exception ex) { return new StartupInspection(null, ex.Message); }
+    });
+
+    public async Task EnterArchiverAsync(Func<bool> stillSelected)
+    {
+        if (ShowArchiveScreen) return;
+        BeginStartupCheck();
+        var inspection = await startupCheck!;
+        if (!stillSelected() || ShowArchiveScreen) return;
+        startupDatabaseError = inspection.Error;
+        startupRecovery = inspection.Recovery;
+        if (startupRecovery == null && inspection.Error == null) { await RefreshAsync(); return; }
+        savedArchive = null;
+        if (startupRecovery != null)
+        {
+            try
+            {
+                savedArchive = System.Text.Json.JsonSerializer.Deserialize<SavedArchive>(startupRecovery.Request);
+                if (savedArchive == null || savedArchive.Options == null || savedArchive.Projects is not { Length: > 0 } || savedArchive.Group == null ||
+                    savedArchive.Projects.Any(p => p.Roots is not { Length: 1 } || string.IsNullOrEmpty(p.Id) || string.IsNullOrEmpty(p.Name)) ||
+                    savedArchive.Projects.Select(p => p.Id).Distinct().Count() != savedArchive.Projects.Length ||
+                    savedArchive.Group.Distinct().Count() != savedArchive.Group.Length ||
+                    !System.IO.Path.IsPathFullyQualified(savedArchive.Work) || !System.IO.Path.IsPathFullyQualified(savedArchive.Archive) || !System.IO.Path.IsPathFullyQualified(savedArchive.Library) ||
+                    ArchiveFileTransfer.Name(savedArchive.Options.FolderName) != savedArchive.Options.FolderName)
+                    throw new System.IO.IOException("Saved request is incomplete or invalid.");
+            }
+            catch (Exception) { savedArchive = null; }
+        }
+        StartupRecoveryMessage = inspection.Error != null ? inspection.Error + "\nArchive actions are blocked until the database can be checked." :
+            startupRecovery!.NativeSessionStillRunning ? "Resolve may still be executing the previous request. Save and restart Resolve before recovery." :
+            startupRecovery.Unsafe ? "A native or irreversible step needs manual review. Automatic continuation is blocked." :
+            savedArchive == null ? "The saved request could not be verified. You can still review its result." :
+            "An archive was interrupted. Verify and continue, or end the archive and review the result.";
+        StartupRecoveryVisible = true;
+        NotifyStartupRecovery();
+        if (startupRecovery?.State == "Result") await EndStartupAsync(completed: true);
+    }
+
+    private void NotifyStartupRecovery() => NotifyValues(nameof(StartupRecoveryVisible), nameof(StartupRecoveryBusy), nameof(StartupRecoveryTitle),
+        nameof(StartupRecoveryMessage), nameof(StartupRecoveryProjects), nameof(StartupRecoveryPaths), nameof(CanResumeStartup), nameof(CanEndStartup),
+        nameof(CanDismissStartupError), nameof(ShowArchiveScreen), nameof(CanArchive));
+
+    public void DismissStartupError()
+    {
+        if (!CanDismissStartupError) return;
+        StartupRecoveryVisible = false;
+        NotifyStartupRecovery();
+        _ = RefreshAsync();
+    }
+
+    public async Task EndStartupAsync(bool completed = false)
+    {
+        if (!CanEndStartup) return;
+        var prior = startupRecovery!;
+        StartupRecoveryBusy = true; NotifyStartupRecovery();
+        ArchiveProgressJournal? journal = null;
+        try
+        {
+            journal = JournalFactory(); journal.CheckIntegrity();
+            var progress = journal.OpenInterruptedResult(prior.Id);
+            completed = completed && prior.State == "Result" && progress.Steps.All(s => s.Complete || s.Skipped || s.State == "Warning");
+            resultProgress = progress.AsResult(prior.Outcome ?? "Archive interrupted; existing files retained.");
+            resultSuccess = completed;
+            endInterruptedResult = !completed;
+            resultFromStartup = true;
+            resultCanResume = false;
+            resultOutcome = prior.Outcome ?? "Archive ended; existing files retained.";
+            ArchiveRunName = savedArchive == null ? "Interrupted archive" : string.Join(", ", savedArchive.Projects.Select(p => p.Name));
+            ArchiveProjectFolder = savedArchive == null ? "Unknown" : string.Join(", ", savedArchive.Projects.SelectMany(p => p.Roots).Distinct());
+            ArchiveDestinationFolder = prior.Destination ?? prior.Staging ?? (savedArchive == null ? "Unknown" : System.IO.Path.Combine(savedArchive.Archive, savedArchive.Options.FolderName));
+            resultJournal = journal; journal = null;
+            ArchiveCompletedPercent = resultProgress.CompletedPercent;
+            SetRunProgress(resultProgress);
+            ArchiveResultVisible = true;
+            StartupRecoveryVisible = false;
+            startupRecovery = null;
+            NotifyRunControls();
+        }
+        catch (Exception ex) { StartupRecoveryMessage = ex.Message; }
+        finally { journal?.Dispose(); StartupRecoveryBusy = false; NotifyStartupRecovery(); }
+        await Task.CompletedTask;
+    }
+
+    public async Task ResumeStartupAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch,
+        Func<string, Task>? showArchiveError)
+    {
+        if (!CanResumeStartup || settings == null) return;
+        var prior = startupRecovery!; var saved = savedArchive!;
+        StartupRecoveryBusy = true; NotifyStartupRecovery();
+        Project[] catalog = [];
+        try
+        {
+            if (settings.ProjectFolder != saved.Work || settings.ResolveProjectFilesFolder != saved.Library || settings.ArchiveFolder != saved.Archive)
+                throw new System.IO.IOException("The saved folder settings changed. Restore the original settings before continuing.");
+            catalog = await Task.Run(() => RecoveryCatalog(saved.Library, saved.Work));
+            Project Match(SavedProject savedProject) => catalog.SingleOrDefault(p => p.Id == savedProject.Id && p.Name == savedProject.Name &&
+                p.ProjectFileFolder == savedProject.ProjectFileFolder && p.Roots.SequenceEqual(savedProject.Roots) && p.MediaPoolComplete && !p.IsArchived)
+                ?? throw new System.IO.IOException("The original project could not be verified: " + savedProject.Name);
+            var chosen = saved.Projects.Select(Match).ToArray();
+            var group = saved.Group.Select(id => catalog.Single(p => p.Id == id && p.Roots.SequenceEqual(chosen[0].Roots))).ToArray();
+            var actualGroup = catalog.Where(p => p.Roots.SequenceEqual(chosen[0].Roots)).Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+            if (group.Length > 0 ? !actualGroup.SetEquals(saved.Group) : actualGroup.Count != 1)
+                throw new System.IO.IOException("Shared project membership changed. Existing data was retained.");
+            var signature = ArchiveRequestSignature(saved.Work, saved.Archive, saved.Library, saved.Options, chosen, group);
+            if (signature != prior.Request) throw new System.IO.IOException("The original archive request could not be verified.");
+            using (var journal = JournalFactory())
+            {
+                journal.CheckIntegrity(); var current = journal.Recover(prepare: false);
+                if (current == null || current.Id != prior.Id || current.Unsafe || current.NativeSessionStillRunning)
+                    throw new System.IO.IOException("The interrupted archive state changed. No archive was started.");
+            }
+            ClosePanel(); DisposeUncachedVisible(); Projects = catalog; catalog = [];
+            ShowPanel(chosen[0], false);
+            StartupRecoveryVisible = false; startupRecovery = null; StartupRecoveryBusy = false; NotifyStartupRecovery();
+            await ExecuteArchiveAsync(chosen[0], chosen, group, saved.Options, saved.Work, saved.Archive, saved.Library, signature,
+                confirmLibrarySwitch, showArchiveError, null, resumeRequested: true, fromStartup: true);
+        }
+        catch (Exception ex) { StartupRecoveryMessage = ex.Message; }
+        finally { DisposeCatalog(catalog); StartupRecoveryBusy = false; NotifyStartupRecovery(); }
     }
 
     public sealed class ProgressRow(ArchiveStepProgress value) : INotifyPropertyChanged
@@ -221,7 +389,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         nameof(ArchiveResultVisible), nameof(ShowArchiveScreen), nameof(ShowArchiveActivity), nameof(ArchiveCompletedPercent), nameof(ArchiveCompletedLabel), nameof(ArchiveIncompleteLabel),
         nameof(ArchiveExporting), nameof(CanExportArchiveResult), nameof(CanContinueAfterArchive),
         nameof(CanCloseArchiveResult), nameof(ShowResumeArchive), nameof(ArchiveResumeHint));
-    public bool CanArchive => ShowArchiveSettings && !ArchiveCapacityBlocked && !ShowArchiveScreen && settings != null && selected?.Roots.Length == 1 &&
+    public bool CanArchive => startupDatabaseError == null && ShowArchiveSettings && !ArchiveCapacityBlocked && !ShowArchiveScreen && settings != null && selected?.Roots.Length == 1 &&
         (!ShowSharedProjectSettings || (SelectedSharedProjects.Length > 0 && SharedProjectChoices.Length > 1 &&
             SharedProjectChoices.All(c => c.Project.Roots.Length == 1)));
     public string ArchiveProgress { get; private set; } = "";
@@ -308,6 +476,18 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         var library = settings.ResolveProjectFilesFolder;
         var signature = ArchiveRequestSignature(work, destination, library, options, chosen, group);
         if (!resumeRequested && confirmedRequest != signature) return;
+        await ExecuteArchiveAsync(project, chosen, group, options, work, destination, library, signature,
+            confirmLibrarySwitch, showArchiveError, chooseRecovery, resumeRequested);
+    }
+
+    private async Task ExecuteArchiveAsync(Project project, Project[] chosen, Project[] group, ArchiveOptions options,
+        string work, string destination, string library, string signature,
+        Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch, Func<string, Task>? showArchiveError,
+        Func<ArchiveRecovery, bool, Task<ArchiveRecoveryChoice>>? chooseRecovery, bool resumeRequested, bool fromStartup = false)
+    {
+        if (ArchiveRunning || settings == null || startupDatabaseError != null) return;
+        resultFromStartup = fromStartup;
+        endInterruptedResult = false;
         using var request = new CancellationTokenSource();
         archiveExecution = request;
         ArchiveStopping = false;
@@ -328,7 +508,8 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         resultCanResume = false;
         try
         {
-            run = ArchiveProgressJournal.OpenLocal();
+            run = JournalFactory();
+            run.CheckIntegrity();
             var stepProgress = new Progress<ArchiveRunProgress>(value => { if (ReferenceEquals(archiveExecution, request) && !ArchiveResultVisible) SetRunProgress(value); });
             run.ProgressChanged = ((IProgress<ArchiveRunProgress>)stepProgress).Report;
 
@@ -363,9 +544,9 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             startedRun = true;
             hadRun = true;
             run.Start("Library");
-            var adapter = new Infrastructure.ResolveAdapter.ResolveAdapter(library, chosen);
+            var adapter = ArchiveResolveFactory(library, chosen);
             SetArchiveProgress("Checking Resolve project library");
-            if (!await adapter.PrepareArchiveLibraryAsync(confirmLibrarySwitch, request.Token))
+            if (!await PrepareArchiveLibrary(adapter, confirmLibrarySwitch, request.Token))
             {
                 outcomeMessage = "Archive cancelled. Original retained.";
                 run.Skip("Library", "Library switch declined; no switch attempted");
@@ -450,6 +631,11 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             archiveFinished = false;
             NotifyRunControls();
             SetArchiveProgress(outcomeMessage ?? "Archive stopped.");
+        }
+        if (fromStartup && !hadRun)
+        {
+            startupCheck = null;
+            await EnterArchiverAsync(() => true);
         }
     }
     public bool MoveArchive { get; private set; }
