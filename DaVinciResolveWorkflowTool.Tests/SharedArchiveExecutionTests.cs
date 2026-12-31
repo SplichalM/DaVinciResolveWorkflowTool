@@ -140,10 +140,48 @@ public sealed class SharedArchiveExecutionTests
         var report = ArchiveResultFile.Read(outcome.Folder, includeBytes: true);
         Assert.HasCount(3, report.Details);
         Assert.IsNotNull(report.ManifestHash);
-        var original = File.ReadAllText(Path.Combine(outcome.Folder, ArchiveExecution.Manifest));
-        File.AppendAllText(Path.Combine(outcome.Folder, ArchiveExecution.Manifest), " ");
+        Assert.AreEqual(2, report.SchemaVersion);
+        Assert.IsNotNull(report.EmbeddedManifest);
+        var manifestPath = Path.Combine(outcome.Folder, ArchiveExecution.Manifest);
+        var reportPath = Path.Combine(outcome.Folder, ArchiveResultFile.Name);
+        Assert.IsFalse(File.Exists(manifestPath));
+        using var exported = new MemoryStream();
+        journal.ExportReport(exported, progress, null, true);
+        CollectionAssert.AreEqual(report.Bytes!, exported.ToArray());
+        var original = File.ReadAllText(reportPath);
+        var rawManifest = report.EmbeddedManifest.Value.GetRawText();
+        // Alter just the embedded manifest; its original Publish receipt must detect the change.
+        var tampered = rawManifest.Replace("\"Version\": 2", "\"Version\": 1");
+        Assert.AreNotEqual(rawManifest, tampered);
+        File.WriteAllText(reportPath, original.Replace(rawManifest, tampered));
         Assert.IsTrue(ArchivedProjects.Scan(f.Archive).Projects.Single().ArchiveIncomplete);
-        File.WriteAllText(Path.Combine(outcome.Folder, ArchiveExecution.Manifest), original);
+        File.WriteAllText(reportPath, original);
+        Assert.IsTrue(journal.PersistArchiveResult(progress, null, true, false, outcome.Folder));
+        Assert.IsFalse(File.Exists(manifestPath));
+        // A crash between saving the unified report and deleting the intermediate manifest is recoverable.
+        File.WriteAllText(manifestPath, rawManifest);
+        Assert.IsTrue(journal.PersistArchiveResult(progress, null, true, false, outcome.Folder));
+        Assert.IsFalse(File.Exists(manifestPath));
+        CollectionAssert.AreEqual(report.Bytes!, File.ReadAllBytes(reportPath));
+        // A changed intermediate file is never silently removed.
+        File.WriteAllText(manifestPath, rawManifest + " ");
+        Assert.ThrowsExactly<IOException>(() => journal.PersistArchiveResult(progress, null, true, false, outcome.Folder));
+        Assert.IsTrue(File.Exists(manifestPath));
+        File.WriteAllText(manifestPath, rawManifest);
+        Assert.IsTrue(journal.PersistArchiveResult(progress, null, true, false, outcome.Folder));
+        Assert.IsFalse(File.Exists(manifestPath));
+        // Older packages are still readable with their original separate manifest.
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(original)!.AsObject();
+        legacy["schemaVersion"] = 1;
+        legacy.Remove("archiveManifest");
+        File.WriteAllText(reportPath, legacy.ToJsonString());
+        File.WriteAllText(manifestPath, rawManifest);
+        Assert.IsFalse(ArchivedProjects.Scan(f.Archive).Projects.Single().ArchiveIncomplete);
+        File.AppendAllText(manifestPath, " ");
+        Assert.IsTrue(ArchivedProjects.Scan(f.Archive).Projects.Single().ArchiveIncomplete);
+        // Return to the consolidated package for the DRP damage check.
+        File.Delete(manifestPath);
+        File.WriteAllText(reportPath, original);
         var drp = Directory.GetFiles(outcome.Folder, "*.drp").Last();
         var bytes = File.ReadAllBytes(drp); bytes[bytes.Length / 2] ^= 1; File.WriteAllBytes(drp, bytes);
         Assert.IsTrue(ArchivedProjects.Scan(f.Archive).Projects.Single().ArchiveIncomplete);

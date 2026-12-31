@@ -509,6 +509,15 @@ public sealed class ArchiveExecutionTests
         Assert.IsTrue(File.Exists(f.Media)); Assert.IsFalse(resolve.Removed);
         var reportFile = Path.Combine(result, ArchiveResultFile.Name);
         Assert.IsTrue(File.Exists(reportFile));
+        Assert.IsFalse(File.Exists(Path.Combine(result, ArchiveExecution.Manifest)));
+        var storedReport = ArchiveResultFile.Read(result, includeBytes: true);
+        Assert.AreEqual(2, storedReport.SchemaVersion);
+        Assert.IsNotNull(storedReport.EmbeddedManifest);
+        using (var liveExport = new MemoryStream())
+        {
+            await model.ExportArchiveResultAsync(liveExport);
+            CollectionAssert.AreEqual(storedReport.Bytes!, liveExport.ToArray());
+        }
         var archived = ArchivedProjects.Scan(f.Archive).Projects.Single();
         Assert.IsTrue(archived.ArchiveResultAvailable);
         Assert.IsFalse(archived.ExternalArchive);
