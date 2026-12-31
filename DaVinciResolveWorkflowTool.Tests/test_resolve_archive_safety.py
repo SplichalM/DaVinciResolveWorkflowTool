@@ -821,6 +821,42 @@ class LibraryGuardTests(unittest.TestCase):
         self.request = {"LibraryPath": str(self.speed), "SourceFolder": str(source), "Id": SOURCE_ID,
                         "SourceName": "temporary", "ExpectedDatabase": None}
 
+    def select_registered_root_child(self):
+        projects = self.speed / "Resolve Projects"
+        source = projects / "Users" / "guest" / "Projects" / "Nested" / "Original"
+        source.mkdir(parents=True)
+        (source / "Project.db").write_bytes(b"synthetic database")
+        self.request.update(LibraryPath=str(projects), SourceFolder=str(source))
+        return projects
+
+    def test_catalog_resolve_projects_directory_maps_to_registered_root(self):
+        projects = self.select_registered_root_child()
+        self.assertEqual(module.registered_database(str(projects)), self.expected)
+        self.assertEqual(module.source_route(self.request), ["Nested"])
+        self.pm.database = self.expected
+        status = module.check_library(self.pm, self.request)
+        self.assertFalse(status["SwitchRequired"])
+        guarded = module.GuardedManager(self.pm, self.request)
+        self.assertEqual(guarded.GetCurrentDatabase(), self.expected)
+        self.assertEqual(self.switches, [])
+
+    def test_arbitrary_child_of_registered_library_is_not_a_library(self):
+        child = self.speed / "Unrelated"
+        (child / "Users").mkdir(parents=True)
+        with self.assertRaises(RuntimeError):
+            module.registered_database(str(child))
+
+    def test_ambiguous_root_and_child_registrations_are_rejected(self):
+        projects = self.select_registered_root_child()
+        with self.registry.open("a", encoding="utf-8") as registry:
+            value = str(projects)
+            if projects.drive:
+                value = value.replace(":", "", 1)
+            registry.write("Duplicate:" + value + ":*:::DISK\n")
+        with self.assertRaises(RuntimeError):
+            module.check_library(self.pm, self.request)
+        self.assertEqual(self.switches, [])
+
     def test_read_only_preflight_reports_switch_without_changing_anything(self):
         status = module.check_library(self.pm, self.request)
         self.assertTrue(status["SwitchRequired"])

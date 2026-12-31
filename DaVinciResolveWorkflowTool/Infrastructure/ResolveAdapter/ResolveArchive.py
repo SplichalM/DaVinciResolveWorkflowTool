@@ -178,7 +178,15 @@ def registered_database(library):
             entries.append((name, kind, path))
     def matches(path):
         try:
-            return os.path.isabs(path) and os.path.isdir(path) and os.path.samefile(path, library)
+            if not os.path.isabs(path) or not os.path.isdir(path):
+                return False
+            if os.path.samefile(path, library):
+                return True
+            # Resolve registers the library root; the catalog selects its direct
+            # Resolve Projects directory (the directory containing Users).
+            projects = os.path.join(path, "Resolve Projects")
+            return (os.path.isdir(projects) and os.path.samefile(projects, library)
+                    and os.path.isdir(os.path.join(library, "Users")))
         except OSError:
             return False
     matched = [name for name, kind, path in entries if kind.upper() == "DISK" and matches(path)]
