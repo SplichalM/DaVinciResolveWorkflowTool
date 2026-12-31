@@ -1199,7 +1199,13 @@ internal sealed class ArchiveProgressJournal : IDisposable
                     var path = Path.Combine(root, e.Key);
                     if (!copied.TryGetValue(path, out var saved) || saved.Identity != e.Value.Identity || saved.Length != e.Value.Length ||
                         !archiveHashes.TryGetValue(ContainedRecoveryFile(folder, saved.Relative), out var hash) || hash != saved.Hash ||
-                        Scalar("SELECT count(*) FROM checksums WHERE runId=$id AND stage='SourceLeaseRecheck' AND path=$path AND verified=1 AND actualSha256=$hash AND expectedSha256=$hash", ("$id", Run), ("$path", saved.Source), ("$hash", saved.Hash)) == 0)
+                        // Windows Recheck proves identity, length and metadata under the read lease;
+                        // it intentionally does not store a second digest. Require both the original
+                        // full-hash receipt and the later successful lease recheck.
+                        Scalar("SELECT count(*) FROM checksums WHERE runId=$id AND stage='MovePreflight' AND path=$path AND verified=1 AND actualSha256=$hash AND expectedSha256=$hash AND actualLength=$length",
+                            ("$id", Run), ("$path", saved.Source), ("$hash", saved.Hash), ("$length", saved.Length)) == 0 ||
+                        Scalar("SELECT count(*) FROM checksums WHERE runId=$id AND stage='SourceLeaseRecheck' AND path=$path AND verified=1 AND expectedSha256=$hash AND actualLength=$length AND expectedLength=$length AND (actualSha256=$hash OR (actualSha256 IS NULL AND detail='Read-only lease metadata verified; checksum not recomputed'))",
+                            ("$id", Run), ("$path", saved.Source), ("$hash", saved.Hash), ("$length", saved.Length)) == 0)
                         throw new IOException("Source file does not match the old verified receipt: " + e.Key);
                     sourceHashes.Add(path, saved.Hash);
                 }
