@@ -481,6 +481,9 @@ internal static class ArchiveFileTransfer
             .Select(p => p.Key).ToHashSet(Paths);
         var manualMedia = media.Where(p => duplicateNames.Contains(p.Key) || relocated.Contains(p.Value))
             .ToDictionary(p => p.Key, p => p.Value, Paths);
+        if (sources.Values.Any(f => string.Equals(f.Relative, ArchiveResultFile.Name, StringComparison.OrdinalIgnoreCase)) ||
+            directories.Any(d => string.Equals(d, ArchiveResultFile.Name, StringComparison.OrdinalIgnoreCase)))
+            throw new IOException("Source contains the reserved archive result name. Original data was retained.");
         long bytes = sources.Values.Distinct().Aggregate(0L, (sum, entry) => checked(sum + entry.Length));
         return new(root, final, sources.Values.Distinct().OrderBy(x => x.Relative, StringComparer.Ordinal).ToArray(),
             directories.OrderBy(x => x.Length).ToArray(), media, proxies, bytes, finalCacheFolder, finalProxyFolder)

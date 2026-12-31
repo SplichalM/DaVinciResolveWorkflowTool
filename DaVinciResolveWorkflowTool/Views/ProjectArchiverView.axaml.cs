@@ -104,6 +104,13 @@ public partial class ProjectArchiverView : UserControl
             model.SelectCard(project);
     }
 
+    private async void ArchiveResultClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (DataContext is not ViewModels.ProjectArchiverViewModel model || model.SelectedProject is not { IsArchived: true } project) return;
+        try { await model.OpenArchivedResultAsync(project); }
+        catch (Exception ex) { await ShowArchiveDetailsAsync("Archive result unavailable", "The archive result could not be read. Existing files were retained.", ex.Message); }
+    }
+
     private void CloseClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (DataContext is ViewModels.ProjectArchiverViewModel model) model.ClosePanel();

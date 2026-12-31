@@ -30,6 +30,14 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
 
     public bool IsArchived { get; init; }
     public bool HasUnverifiedDependencies { get; init; }
+    public bool ArchiveReportPresent { get; init; }
+    public bool ArchiveResultAvailable { get; init; }
+    public bool ArchiveIncomplete { get; init; }
+    public bool ExternalArchive => IsArchived && !ArchiveReportPresent;
+    public bool ArchiveCardWarning => IsArchived ? ExternalArchive || ArchiveIncomplete || HasUnverifiedDependencies : HasUnverifiedDependencies;
+    public string ArchiveDetailNotice => ExternalArchive ? "Not archived with Workflow Tool" :
+        !ArchiveResultAvailable ? "Archive result is damaged or unavailable" : ArchiveIncomplete ? "Incomplete archive. Review Archive Result." : "";
+    public bool ShowArchiveDetailNotice => IsArchived && ArchiveDetailNotice.Length != 0;
     public string? ArchivedResolveName { get; init; }
     public string? ResolveProjectName => IsArchived ? ArchivedResolveName : Name;
     public bool IsActive => !IsArchived;
@@ -62,7 +70,7 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
         PropertyChanged?.Invoke(this, new(nameof(CanOpen)));
     }
 
-    public string CardFolderLabel => HasUnverifiedDependencies ? "Dependencies" : Shared ? "Shared" : string.Empty;
+    public string CardFolderLabel => IsArchived ? (ExternalArchive ? "External Archive" : ArchiveIncomplete ? "Incomplete Archive" : HasUnverifiedDependencies ? "Dependencies" : string.Empty) : HasUnverifiedDependencies ? "Dependencies" : Shared ? "Shared" : string.Empty;
 
     public string ProjectFileFolder { get; init; } = string.Empty;
     public string? OfflineCachePath { get; init; }

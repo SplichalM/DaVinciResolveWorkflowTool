@@ -119,6 +119,38 @@ public sealed class SharedArchiveExecutionTests
     }
 
     [TestMethod]
+    public async Task StoredSharedArchiveReportRequiresEveryExportAndOriginalManifest()
+    {
+        using var f = new Fixture();
+        var options = new ArchiveOptions("Group", "Ignored", false, false, false, false);
+        var request = JsonSerializer.Serialize(new { Work = f.Work, Archive = f.Archive, Library = "synthetic", Options = options,
+            Projects = f.Projects.Select(p => new { p.Id, p.Name, p.ProjectFileFolder, p.Roots }).ToArray(), Group = f.Projects.Select(p => p.Id).ToArray() });
+        using var journal = new ArchiveProgressJournal(Path.Combine(f.Archive, "test-progress.db"));
+        journal.Begin(request, f.Projects.Length, false); journal.SaveCatalogDetails(f.Projects);
+        journal.Start("Library"); journal.Done("Library"); journal.Start("Selection"); journal.Done("Selection");
+        var outcome = await new SharedArchiveExecution(new FakeResolve(f)).ExecuteAsync(f.Projects, f.Projects, f.Work, f.Archive, "", options, null, default, false, journal);
+        var progress = journal.ReadProgress().AsResult(outcome.Warning);
+        journal.PrepareResult(true, null);
+        Assert.IsTrue(journal.PersistArchiveResult(progress, null, true, false, outcome.Folder));
+        var card = ArchivedProjects.Scan(f.Archive).Projects.Single();
+        Assert.IsFalse(card.ArchiveIncomplete);
+        Assert.IsTrue(card.ArchiveResultAvailable);
+        Assert.AreEqual("Project 1, Project 2, Project 3", card.ArchivedResolveName);
+        Assert.AreEqual(string.Empty, card.CardFolderLabel);
+        var report = ArchiveResultFile.Read(outcome.Folder, includeBytes: true);
+        Assert.HasCount(3, report.Details);
+        Assert.IsNotNull(report.ManifestHash);
+        var original = File.ReadAllText(Path.Combine(outcome.Folder, ArchiveExecution.Manifest));
+        File.AppendAllText(Path.Combine(outcome.Folder, ArchiveExecution.Manifest), " ");
+        Assert.IsTrue(ArchivedProjects.Scan(f.Archive).Projects.Single().ArchiveIncomplete);
+        File.WriteAllText(Path.Combine(outcome.Folder, ArchiveExecution.Manifest), original);
+        var drp = Directory.GetFiles(outcome.Folder, "*.drp").Last();
+        var bytes = File.ReadAllBytes(drp); bytes[bytes.Length / 2] ^= 1; File.WriteAllBytes(drp, bytes);
+        Assert.IsTrue(ArchivedProjects.Scan(f.Archive).Projects.Single().ArchiveIncomplete);
+        Assert.IsTrue(File.Exists(f.Media));
+    }
+
+    [TestMethod]
     public async Task SharedMoveDeletesOnlyLocalJunctionAndKeepsExternalFolder()
     {
         if (!OperatingSystem.IsWindows()) return;

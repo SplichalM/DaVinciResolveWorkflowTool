@@ -23,13 +23,52 @@ public static class ArchivedProjects
             {
                 if (token.IsCancellationRequested) return ([], 0);
                 if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) { warnings++; continue; }
-                if (entry is not DirectoryInfo || entry.Name.StartsWith(".archive-", StringComparison.OrdinalIgnoreCase) ||
-                    File.Exists(Path.Combine(entry.FullName, ArchiveExecution.IncompleteMarker))) continue;
-                projects.Add(new ProjectArchiverDataModel(entry.Name, string.Empty, [entry.FullName], 0, 0, null, null)
-                { IsArchived = true, ArchivedResolveName = ReadResolveName(entry.FullName), HasUnverifiedDependencies = HasDependencyWarning(entry.FullName) });
+                if (entry is not DirectoryInfo) continue;
+                bool present = File.Exists(Path.Combine(entry.FullName, ArchiveResultFile.Name)) || Directory.Exists(Path.Combine(entry.FullName, ArchiveResultFile.Name));
+                bool marker = File.Exists(Path.Combine(entry.FullName, ArchiveExecution.IncompleteMarker)) || Directory.Exists(Path.Combine(entry.FullName, ArchiveExecution.IncompleteMarker));
+                if (!present && (entry.Name.StartsWith(".archive-", StringComparison.OrdinalIgnoreCase) || marker)) continue;
+                StoredArchiveResult? report = null;
+                bool incomplete = marker, dependencies = HasDependencyWarning(entry.FullName);
+                string? resolveName = ReadResolveName(entry.FullName);
+                string[] drps = [];
+                if (present)
+                {
+                    try { report = ArchiveResultFile.Read(entry.FullName); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or System.Collections.Generic.KeyNotFoundException or NotSupportedException)
+                    { incomplete = true; warnings++; }
+                    try
+                    {
+                        var evidence = ArchiveResultFile.ValidateManifest(entry.FullName, token, report?.ManifestHash);
+                        resolveName = string.Join(", ", evidence.Names); drps = evidence.Files; dependencies |= evidence.Dependencies;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or System.Collections.Generic.KeyNotFoundException or NotSupportedException or XmlException)
+                    { incomplete = true; warnings++; }
+                    incomplete |= report == null || !report.Completed || report.Progress.CompletedPercent != 100 || report.ManifestHash == null;
+                }
+                var details = report?.Details ?? [];
+                if (drps.Length == 0)
+                {
+                    try { drps = ((DirectoryInfo)entry).EnumerateFiles().Where(f => f.Extension.Equals(".drp", StringComparison.OrdinalIgnoreCase) && (f.Attributes & FileAttributes.ReparsePoint) == 0).Select(f => f.FullName).ToArray(); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { warnings++; }
+                }
+                var name = entry.Name.StartsWith(".archive-", StringComparison.OrdinalIgnoreCase) && report != null ? report.Names : entry.Name;
+                projects.Add(new ProjectArchiverDataModel(name, string.Join(", ", details.Select(d => d.Id)), [entry.FullName],
+                    details.Sum(d => d.MediaCount), details.Sum(d => d.ExternalCount),
+                    details.Length != 0 && details.All(d => d.Timelines.HasValue) ? details.Sum(d => d.Timelines) : null,
+                    details.Length == 1 ? details[0].Modified : null)
+                {
+                    IsArchived = true, ArchivedResolveName = resolveName ?? report?.Names, HasUnverifiedDependencies = dependencies,
+                    ArchiveReportPresent = present, ArchiveResultAvailable = report != null, ArchiveIncomplete = incomplete,
+                    ProjectFileFolder = string.Join("\n", drps), Created = details.Length == 1 ? details[0].Created : null,
+                    Resolutions = details.SelectMany(d => d.Resolutions).Distinct().ToArray(), Rates = details.SelectMany(d => d.Rates).Distinct().ToArray(),
+                    MonitoringBits = details.Length != 0 && details.Select(d => d.MonitoringBits).Distinct().Count() == 1 ? details[0].MonitoringBits : null,
+                    TimelinePaths = details.SelectMany(d => d.TimelinePaths).Distinct().ToArray(), MediaPoolPaths = details.SelectMany(d => d.MediaPoolPaths).Distinct().ToArray(),
+                    TimelinePathsComplete = details.Length != 0 && details.All(d => d.TimelinePathsComplete), MediaPoolComplete = details.Length != 0 && details.All(d => d.MediaPoolComplete)
+                });
             }
             return (projects.ToArray(), warnings);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return ([], 0); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         { return ([], 1); }
     }

@@ -146,7 +146,7 @@
                   <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="4">
                     <TextBlock Classes="muted" Text="{Binding ResolutionLabel}" TextWrapping="Wrap"/>
                     <TextBlock Grid.Row="1" Classes="muted" Text="{Binding FpsLabel}" TextWrapping="Wrap"/>
-                    <TextBlock Grid.Column="1" Classes="micro sharedLabel" Classes.external="{Binding HasUnverifiedDependencies}" Text="{Binding CardFolderLabel}"
+                    <TextBlock Grid.Column="1" Classes="micro sharedLabel" Classes.external="{Binding ArchiveCardWarning}" Text="{Binding CardFolderLabel}"
                                HorizontalAlignment="Right"/>
                     <TextBlock Grid.Column="1" Grid.Row="1" Text="{Binding Size}" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Normal" FontSize="15"
@@ -276,11 +276,31 @@
           </StackPanel>
           <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
             <Grid DataContext="{Binding SelectedProject}">
-            <StackPanel IsVisible="{Binding IsArchived}" Spacing="8" Margin="0,0,8,0">
+            <StackPanel IsVisible="{Binding IsArchived}" Spacing="4" Margin="0,0,8,0">
+              <Button Content="Archive Result" IsVisible="{Binding ArchiveResultAvailable}" Click="ArchiveResultClicked" HorizontalAlignment="Left"/>
+              <TextBlock IsVisible="{Binding ShowArchiveDetailNotice}" Text="{Binding ArchiveDetailNotice}" Foreground="{DynamicResource SelectionAccentBrush}" TextWrapping="Wrap"/>
+              <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
-              <TextBlock IsVisible="{Binding HasUnverifiedDependencies}" Foreground="{DynamicResource SelectionAccentBrush}" Text="Unverified dependencies. Review DependencyWarnings in .archive-checksums.json before restoring." TextWrapping="Wrap"/>
-              <TextBlock Classes="muted" Text="Archive folder"/>
-              <ItemsControl ItemsSource="{Binding Roots}"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+              <TextBlock Text="{Binding ArchivedResolveName}" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding Id}" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding CreatedLabel}" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding ModifiedLabel}" TextWrapping="Wrap"/>
+              <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
+              <TextBlock Text="{Binding TimelineLabel}"/>
+              <TextBlock Text="{Binding TimelinePathLabel}"/>
+              <TextBlock Text="{Binding UniqueMediaPathLabel}"/>
+              <TextBlock Text="{Binding ExternalPathLabel}"/>
+              <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
+              <TextBlock Classes="muted" Text="{Binding ResolutionDetail}" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding FpsDetail}" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding MonitoringLabel}" TextWrapping="Wrap"/>
+              <TextBlock IsVisible="{Binding HasUnverifiedDependencies}" Foreground="{DynamicResource SelectionAccentBrush}" Text="Unverified dependencies" TextWrapping="Wrap"/>
+              <Border Classes="metric" Margin="0,6,0,0"><StackPanel Spacing="4">
+                <TextBlock Classes="muted" Text="Project File(s)"/>
+                <TextBlock Text="{Binding ProjectFileFolder}" TextWrapping="Wrap"/>
+                <TextBlock Classes="muted" Text="Archive folder"/>
+                <ItemsControl ItemsSource="{Binding Roots}"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+              </StackPanel></Border>
             </StackPanel>
             <StackPanel IsVisible="{Binding IsActive}" Spacing="4" Margin="0,0,8,0">
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>

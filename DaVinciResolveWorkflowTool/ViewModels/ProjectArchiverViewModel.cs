@@ -84,15 +84,18 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public string ArchiveIncompleteLabel => $"Incomplete {100 - ArchiveCompletedPercent}%";
     private ArchiveProgressJournal? resultJournal;
     private ArchiveRunProgress? resultProgress;
+    private StoredArchiveResult? storedResult;
+    public string StoredArchiveNotice { get; private set; } = "";
+    public bool HasStoredArchiveNotice => StoredArchiveNotice.Length != 0;
     private bool resultSuccess;
     private string? resultOutcome;
     private bool resultCanResume;
     public bool ArchiveExporting { get; private set; }
     public string ArchiveExportError { get; private set; } = "";
     public bool HasArchiveExportError => ArchiveExportError.Length > 0;
-    public bool CanExportArchiveResult => ArchiveResultVisible && !ArchiveExporting && resultJournal != null && resultProgress != null;
+    public bool CanExportArchiveResult => ArchiveResultVisible && !ArchiveExporting && (resultJournal != null || storedResult?.Bytes != null) && resultProgress != null;
     public bool CanCloseArchiveResult => ArchiveResultVisible && !ArchiveRunning && !ArchiveExporting;
-    public bool ShowResumeArchive => ArchiveResultVisible && !resultSuccess && !endInterruptedResult;
+    public bool ShowResumeArchive => ArchiveResultVisible && !resultSuccess && !endInterruptedResult && storedResult == null;
     public bool CanContinueAfterArchive => CanCloseArchiveResult && ShowResumeArchive && resultCanResume && resultJournal != null &&
         (resultFromStartup || (selected is { IsActive: true } && ShowArchiveSettings));
     public string ArchiveResumeHint => !resultCanResume
@@ -110,12 +113,17 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     public async Task ExportArchiveResultAsync(System.IO.Stream output)
     {
         if (!CanExportArchiveResult) return;
-        var journal = resultJournal!;
+        var journal = resultJournal;
+        var archived = storedResult;
         var progress = resultProgress!;
         ArchiveExporting = true;
         SetArchiveExportError("");
         NotifyRunControls();
-        try { await Task.Run(() => journal.ExportReport(output, progress, resultOutcome, resultSuccess)); }
+        try
+        {
+            if (archived?.Bytes is byte[] bytes) await output.WriteAsync(bytes);
+            else if (journal != null) await Task.Run(() => journal.ExportReport(output, progress, resultOutcome, resultSuccess));
+        }
         finally { ArchiveExporting = false; NotifyRunControls(); }
     }
 
@@ -138,6 +146,8 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         try { CloseResultJournal(); }
         catch (Exception ex) { SetArchiveExportError("Recovery record retained. " + ex.Message); }
         resultProgress = null;
+        storedResult = null;
+        StoredArchiveNotice = "";
         endInterruptedResult = false;
         startupCheck = null;
         ArchiveResultVisible = false;
@@ -145,6 +155,29 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
         NotifyValues(nameof(CanArchive));
         if (refresh) _ = RefreshAsync();
     }
+    public async Task OpenArchivedResultAsync(Project project)
+    {
+        if (ShowArchiveScreen || !project.IsArchived || !project.ArchiveResultAvailable || project.Roots.Length != 1) return;
+        var report = await Task.Run(() => ArchiveResultFile.Read(project.Roots[0], includeBytes: true));
+        if (!ReferenceEquals(project, selected) || ShowArchiveScreen) return;
+        storedResult = report;
+        StoredArchiveNotice = project.ArchiveIncomplete ? "Saved result only. Current archive is incomplete or could not be verified." : "";
+        resultProgress = report.Progress;
+        resultSuccess = report.Completed;
+        resultOutcome = report.Outcome;
+        resultFromStartup = false;
+        resultCanResume = false;
+        endInterruptedResult = false;
+        ArchiveRunName = report.Names;
+        ArchiveProjectFolder = report.Source;
+        ArchiveDestinationFolder = project.Roots[0];
+        ArchiveCompletedPercent = report.Progress.CompletedPercent;
+        SetRunProgress(report.Progress);
+        SetArchiveExportError("");
+        ArchiveResultVisible = true;
+        NotifyRunControls();
+    }
+
     public async Task ContinueArchiveAsync(Func<Infrastructure.ResolveAdapter.ResolveLibrarySwitch, Task<bool>>? confirmLibrarySwitch,
         Func<string, Task>? showArchiveError)
     {
@@ -260,6 +293,16 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             resultFromStartup = true;
             resultCanResume = false;
             resultOutcome = prior.Outcome ?? "Archive ended; existing files retained.";
+            try
+            {
+                var savedResult = journal.PersistArchiveResult(resultProgress, resultOutcome, completed, allowStaging: !completed);
+                if (completed && !savedResult) throw new System.IO.IOException("Completed archive result folder is unavailable.");
+            }
+            catch (Exception ex)
+            {
+                resultOutcome += "\nArchive result not saved to package: " + ex.Message;
+                if (completed) { resultSuccess = false; endInterruptedResult = false; }
+            }
             ArchiveRunName = savedArchive == null ? "Interrupted archive" : string.Join(", ", savedArchive.Projects.Select(p => p.Name));
             ArchiveProjectFolder = savedArchive == null ? "Unknown" : string.Join(", ", savedArchive.Projects.SelectMany(p => p.Roots).Distinct());
             ArchiveDestinationFolder = prior.Destination ?? prior.Staging ?? (savedArchive == null ? "Unknown" : System.IO.Path.Combine(savedArchive.Archive, savedArchive.Options.FolderName));
@@ -388,7 +431,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
     private void NotifyRunControls() => NotifyValues(nameof(ArchiveRunName), nameof(ArchiveProjectFolderLabel), nameof(ArchiveDestinationFolderLabel), nameof(ArchiveStopping), nameof(CanCancelArchive), nameof(ArchiveCancelLabel),
         nameof(ArchiveResultVisible), nameof(ShowArchiveScreen), nameof(ShowArchiveActivity), nameof(ArchiveCompletedPercent), nameof(ArchiveCompletedLabel), nameof(ArchiveIncompleteLabel),
         nameof(ArchiveExporting), nameof(CanExportArchiveResult), nameof(CanContinueAfterArchive),
-        nameof(CanCloseArchiveResult), nameof(ShowResumeArchive), nameof(ArchiveResumeHint));
+        nameof(CanCloseArchiveResult), nameof(ShowResumeArchive), nameof(ArchiveResumeHint), nameof(StoredArchiveNotice), nameof(HasStoredArchiveNotice));
     public bool CanArchive => startupDatabaseError == null && ShowArchiveSettings && !ArchiveCapacityBlocked && !ShowArchiveScreen && settings != null && selected?.Roots.Length == 1 &&
         (!ShowSharedProjectSettings || (SelectedSharedProjects.Length > 0 && SharedProjectChoices.Length > 1 &&
             SharedProjectChoices.All(c => c.Project.Roots.Length == 1)));
@@ -542,6 +585,7 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             if (resumeRequested && prior == null) throw new System.IO.IOException("No matching interrupted archive was found.");
             run.Begin(signature, chosen.Length, options.Move, prior, resume);
             startedRun = true;
+            run.SaveCatalogDetails(chosen);
             hadRun = true;
             run.Start("Library");
             var adapter = ArchiveResolveFactory(library, chosen);
@@ -577,6 +621,17 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
             finalProgress = run.ReadProgress().AsResult(result.Warning ?? result.NameWarning);
             verifiedResult = result.Warning == null || result.SourceRemoved;
             run.PrepareResult(verifiedResult, outcomeMessage);
+            try
+            {
+                if (!run.PersistArchiveResult(finalProgress, outcomeMessage, verifiedResult, allowStaging: false, expectedFolder: result.Folder))
+                    throw new System.IO.IOException("Archive result folder is unavailable.");
+            }
+            catch (Exception ex)
+            {
+                verifiedResult = false;
+                outcomeMessage += "\nArchive result could not be saved; journal retained: " + ex.Message;
+                run.PrepareResult(false, outcomeMessage);
+            }
             startedRun = false;
             SetArchiveProgress(outcomeMessage);
             ClosePanel();
@@ -604,6 +659,11 @@ public sealed class ProjectArchiverViewModel(SettingsService? settings = null, F
                         verifiedResult = false;
                         resultCanResume = run.CanResumeCurrent();
                         run.PrepareResult(false, outcomeMessage ?? "Interrupted");
+                        if (!resultCanResume)
+                        {
+                            try { run.PersistArchiveResult(finalProgress, outcomeMessage, false, allowStaging: false); }
+                            catch (Exception ex) { outcomeMessage += "\nArchive result not saved to package: " + ex.Message; }
+                        }
                     }
                     if (hadRun)
                     {

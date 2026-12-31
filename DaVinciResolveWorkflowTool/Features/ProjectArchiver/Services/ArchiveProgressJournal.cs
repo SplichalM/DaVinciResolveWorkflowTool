@@ -558,17 +558,67 @@ internal sealed class ArchiveProgressJournal : IDisposable
         Event("Run", success ? "Result" : "Review", detail);
     }
 
+    internal void SaveCatalogDetails(IEnumerable<DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models.ProjectArchiverDataModel> projects)
+        => Event("Catalog", "Metadata", JsonSerializer.Serialize(projects.Select(ArchivedProjectDetails.From).ToArray()));
+
+    internal bool PersistArchiveResult(ArchiveRunProgress result, string? outcome, bool success, bool allowStaging, string? expectedFolder = null)
+    {
+        Flush();
+        string? staging, destination, identity, request;
+        using (var command = Command("SELECT staging,destination,stagingIdentity,request FROM runs WHERE id=$id", ("$id", Run)))
+        using (var reader = command.ExecuteReader())
+        {
+            if (!reader.Read()) return false;
+            string? Get(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
+            staging = Get(0); destination = Get(1); identity = Get(2); request = Get(3);
+        }
+        var folder = destination != null && Directory.Exists(destination) ? destination : allowStaging && staging != null && Directory.Exists(staging) ? staging : null;
+        if (folder == null) return false;
+        if (expectedFolder != null && !ArchiveFileTransfer.Paths.Equals(folder, expectedFolder)) throw new IOException("Archive result outcome folder differs from the journal.");
+        if (request == null) throw new IOException("Archive result has no verified request.");
+        using var json = JsonDocument.Parse(request);
+        var parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(json.RootElement.GetProperty("Archive").GetString()!));
+        if (!ArchiveFileTransfer.Paths.Equals(Path.GetDirectoryName(folder), parent)) throw new IOException("Archive result target is outside the configured archive folder.");
+        ArchiveFileTransfer.Check(folder);
+        var expected = identity == null ? null : JsonSerializer.Deserialize<PhysicalIdentity>(identity);
+        if (expected == null && (OperatingSystem.IsWindows() || expectedFolder == null)) throw new IOException("Archive result folder identity is unavailable.");
+        if (expected != null && !expected.Directory) throw new IOException("Invalid archive result folder identity.");
+        PhysicalPathSafety.Require(folder, expected);
+        var final = Path.Combine(folder, ArchiveResultFile.Name);
+        if (ArchiveNames.ExistsPortable(folder, ArchiveResultFile.Name))
+        {
+            if (File.Exists(final) && ArchiveResultFile.Read(folder).RunId == Run) return true;
+            throw new IOException("An existing archive result was not overwritten.");
+        }
+        var temporary = Path.Combine(parent, ".workflow-result-" + Guid.NewGuid().ToString("N") + ".tmp");
+        using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            ExportReport(stream, result, outcome, success); stream.Flush(true);
+        }
+        PhysicalPathSafety.Require(folder, expected);
+        File.Move(temporary, final); // Never overwrite unknown archive content.
+        return true;
+    }
+
     internal void ExportReport(Stream output, ArchiveRunProgress result, string? outcome, bool success)
     {
         Flush();
         using var writer = new Utf8JsonWriter(output, new JsonWriterOptions { Indented = true });
         writer.WriteStartObject();
         writer.WriteNumber("schemaVersion", 1);
+        writer.WriteString("archiveTool", ArchiveResultFile.Tool);
         writer.WriteString("generatedUtc", Now);
         writer.WriteBoolean("archiveCompleted", success);
         writer.WriteNumber("completedPercent", result.CompletedPercent);
         writer.WriteNumber("incompletePercent", 100 - result.CompletedPercent);
         writer.WriteString("outcome", outcome);
+        writer.WritePropertyName("catalogProjects");
+        using (var metadata = Command("SELECT detail FROM events WHERE runId=$id AND step='Catalog' AND state='Metadata' ORDER BY sequence DESC LIMIT 1", ("$id", Run)))
+        {
+            var value = metadata.ExecuteScalar() as string;
+            if (value != null) { using var data = JsonDocument.Parse(value); data.RootElement.WriteTo(writer); }
+            else { writer.WriteStartArray(); writer.WriteEndArray(); }
+        }
         writer.WritePropertyName("run");
         WriteRows(writer, "SELECT id,request,startedUtc,state,staging,destination,scratch,quarantine,error,stagingIdentity,requiresReview FROM runs WHERE id=$id");
         writer.WritePropertyName("steps");

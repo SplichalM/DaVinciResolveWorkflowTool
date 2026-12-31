@@ -471,7 +471,42 @@ public sealed class ArchiveExecutionTests
         var result = Path.Combine(f.Archive, "Saved archive");
         Assert.AreEqual(copiedBefore, PhysicalPathSafety.Identity(Path.Combine(result, "Materials", "main.mov")));
         Assert.IsTrue(File.Exists(f.Media)); Assert.IsFalse(resolve.Removed);
-        model.CloseArchiveResult(); model.Dispose();
+        var reportFile = Path.Combine(result, ArchiveResultFile.Name);
+        Assert.IsTrue(File.Exists(reportFile));
+        var archived = ArchivedProjects.Scan(f.Archive).Projects.Single();
+        Assert.IsTrue(archived.ArchiveResultAvailable);
+        Assert.IsFalse(archived.ExternalArchive);
+        Assert.IsFalse(archived.ArchiveIncomplete);
+        Assert.AreEqual("Saved new name", archived.ArchivedResolveName);
+        Assert.AreEqual(string.Empty, archived.CardFolderLabel);
+        byte[] reportBytes = File.ReadAllBytes(reportFile);
+        model.CloseArchiveResult(); model.ToggleDetails(archived);
+        await model.OpenArchivedResultAsync(archived);
+        Assert.IsTrue(model.ArchiveResultVisible);
+        Assert.IsTrue(model.CanExportArchiveResult);
+        Assert.IsFalse(model.ShowResumeArchive);
+        using var export = new MemoryStream(); await model.ExportArchiveResultAsync(export);
+        CollectionAssert.AreEqual(reportBytes, export.ToArray());
+        model.CloseArchiveResult();
+        model.Dispose();
+        // Missing original result stays visible as an external archive. New-catalog checks never write to it.
+        var externalFolder = Directory.CreateDirectory(Path.Combine(f.Archive, "External fixture")).FullName;
+        File.WriteAllText(Path.Combine(externalFolder, "document.txt"), "old file");
+        var external = ArchivedProjects.Scan(f.Archive).Projects.Single(p => p.Name == "External fixture");
+        Assert.AreEqual("External Archive", external.CardFolderLabel);
+        Assert.IsTrue(external.ArchiveCardWarning);
+        Assert.AreEqual("Not archived with Workflow Tool", external.ArchiveDetailNotice);
+        Assert.AreEqual("old file", File.ReadAllText(Path.Combine(externalFolder, "document.txt")));
+        File.WriteAllText(Path.Combine(result, "Materials", "main.mov"), "changed length");
+        var damaged = ArchivedProjects.Scan(f.Archive).Projects.Single(p => p.Name == "Saved archive");
+        Assert.IsTrue(damaged.ArchiveIncomplete);
+        Assert.IsTrue(damaged.ArchiveResultAvailable);
+        Assert.AreEqual("Incomplete Archive", damaged.CardFolderLabel);
+        File.WriteAllText(reportFile, "broken JSON");
+        var brokenReport = ArchivedProjects.Scan(f.Archive).Projects.Single(p => p.Name == "Saved archive");
+        Assert.IsTrue(brokenReport.ArchiveIncomplete);
+        Assert.IsFalse(brokenReport.ArchiveResultAvailable);
+        Assert.IsFalse(brokenReport.ExternalArchive);
     }
 
     [TestMethod]
