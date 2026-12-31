@@ -92,6 +92,10 @@
   <SolidColorBrush x:Key="PanelSurfaceBrush" Color="{StaticResource PanelSurfaceColor}"/>
   <Color x:Key="PopupSurfaceColor">#26272C</Color>
   <SolidColorBrush x:Key="PopupSurfaceBrush" Color="{StaticResource PopupSurfaceColor}"/>
+  <Color x:Key="ArchiveBlockedButtonColor">#502420</Color>
+  <SolidColorBrush x:Key="ArchiveBlockedButtonBrush" Color="{StaticResource ArchiveBlockedButtonColor}"/>
+  <Color x:Key="ArchiveBlockedBorderColor">#66342D</Color>
+  <SolidColorBrush x:Key="ArchiveBlockedBorderBrush" Color="{StaticResource ArchiveBlockedBorderColor}"/>
   <Color x:Key="PrimaryButtonBorderColor">#AA473B</Color>
   <SolidColorBrush x:Key="PrimaryButtonBorderBrush" Color="{StaticResource PrimaryButtonBorderColor}"/>
   <Color x:Key="PrimaryButtonHighlightColor">#D97563</Color>
@@ -148,4 +152,6 @@
   <Color x:Key="PrimaryButtonGradientTopColor">#984338</Color>
   <Color x:Key="ToggleCheckedSurfaceColor">#303136</Color>
   <SolidColorBrush x:Key="ToggleCheckedSurfaceBrush" Color="{StaticResource ToggleCheckedSurfaceColor}"/>
+  <Color x:Key="ArchiveCompleteColor">#82B78A</Color>
+  <SolidColorBrush x:Key="ArchiveCompleteBrush" Color="{StaticResource ArchiveCompleteColor}"/>
 </ResourceDictionary>

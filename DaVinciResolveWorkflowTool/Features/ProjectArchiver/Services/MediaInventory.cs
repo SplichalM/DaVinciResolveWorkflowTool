@@ -39,18 +39,13 @@ internal sealed class MediaInventory
         var relative = Path.GetRelativePath(root, path);
         return !Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
-    private static void Check(string path)
-    {
-        ProjectSnapshot.CheckPath(path);
-        for (var dir = Directory.GetParent(path); dir != null; dir = dir.Parent) ProjectSnapshot.CheckPath(dir.FullName);
-    }
+    private static void Check(string path) => _ = PhysicalPathSafety.ResolveReference(path, out _);
     private static bool Error(Exception e) => e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or OverflowException;
-    private static string Normalize(string name) => name.Replace(" ", "", StringComparison.Ordinal).ToUpperInvariant();
     private static List<string> Named(string root, params string[] names)
     {
         Check(root);
-        var wanted = names.Select(Normalize).ToHashSet();
-        return Directory.EnumerateDirectories(root).Where(p => wanted.Contains(Normalize(Path.GetFileName(p)))).ToList();
+        var wanted = names.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return Directory.EnumerateDirectories(root).Where(p => wanted.Contains(Path.GetFileName(p))).ToList();
     }
     private static bool ExistsDirectory(string path)
     {
@@ -61,24 +56,14 @@ internal sealed class MediaInventory
     private static bool SameId(string a, string b) => string.Equals(a.Replace("-", "").Trim('{', '}'), b.Replace("-", "").Trim('{', '}'), StringComparison.OrdinalIgnoreCase);
     private static string? ProjectChild(string root, Project project)
     {
-        var child = Directory.EnumerateDirectories(root).FirstOrDefault(p => SameId(Path.GetFileName(p), project.Id));
-        if (child != null) Check(child);
-        return child;
+        var children = Directory.EnumerateDirectories(root).Where(p => SameId(Path.GetFileName(p), project.Id)).ToArray();
+        if (children.Length != 1) return null;
+        Check(children[0]);
+        return children[0];
     }
     private static IEnumerable<string> Walk(string root, CancellationToken token)
     {
-        if (token.IsCancellationRequested) yield break;
-        Check(root);
-        if (ProjectVolume.Read(root).HasNestedMount(root)) throw new IOException("Nested mount");
-        var pending = new Stack<string>(); pending.Push(root);
-        while (pending.TryPop(out var dir))
-            foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
-            {
-                if (token.IsCancellationRequested) yield break;
-                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Reparse point");
-                if (entry is DirectoryInfo) pending.Push(entry.FullName);
-                else yield return entry.FullName;
-            }
+        foreach (var entry in PhysicalPathSafety.EnumerateTree(root, token)) yield return entry.Logical;
     }
     internal static MediaInventory Read(Project project, Project[] catalog, CancellationToken token)
     {
@@ -87,22 +72,26 @@ internal sealed class MediaInventory
         var files = new Dictionary<string, Entry>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         if (project.Roots.Length != 1) { result.Complete = false; return result; }
         string root = Path.GetFullPath(project.Roots[0]);
-        var required = new HashSet<string>(project.MediaPoolPaths.Select(Path.GetFullPath), files.Comparer);
+        var required = new HashSet<string>(project.AllMediaPaths.Select(Path.GetFullPath), files.Comparer);
         var roots = new List<(string Path, MediaKind Kind)>();
         var optimizedDirectories = new List<string>();
         for (int i = 1; i <= 3; i++) result.known[i] = true;
         try
         {
-            var proxy = project.OfflineProxyPath is string pp && Path.IsPathFullyQualified(pp) ? new List<string> { pp } : Named(root, "ProxyMedia", "Proxy Media");
-            var caches = project.OfflineCachePath is string cp && Path.IsPathFullyQualified(cp) ? new List<string> { cp } : Named(root, "CacheClip", "CacheClips", "Cache Clip");
-            var optim = Named(root, "OptimizedMedia", "Optimized Media");
+            List<string> Roots(string? configured, string[] names) =>
+                configured is string p && Path.IsPathFullyQualified(p) &&
+                ArchiveFileTransfer.ValidInternalConfiguration(root, Path.GetFullPath(p), names)
+                    ? [p] : Named(root, names);
+            var proxy = Roots(project.OfflineProxyPath, ArchiveFileTransfer.ProxyNames);
+            var caches = Roots(project.OfflineCachePath, ArchiveFileTransfer.CacheNames);
+            var optim = Named(root, ArchiveFileTransfer.OptimizedNames);
             foreach (var p in proxy)
             {
                 if (token.IsCancellationRequested) return result;
                 if (!ExistsDirectory(p)) continue;
                 Check(p);
                 var owned = ProjectChild(p, project);
-                roots.Add((owned ?? p, MediaKind.Proxy));
+                roots.Add((Inside(root, p) ? p : owned ?? p, MediaKind.Proxy));
             }
             foreach (var cache in caches)
             {
@@ -110,7 +99,7 @@ internal sealed class MediaInventory
                 if (!ExistsDirectory(cache)) continue;
                 Check(cache);
                 var owned = ProjectChild(cache, project);
-                roots.Add((owned ?? cache, MediaKind.RenderCache));
+                roots.Add((Inside(root, cache) ? cache : owned ?? cache, MediaKind.RenderCache));
                 optim.AddRange(Named(cache, "OptimizedMedia", "Optimized Media"));
                 if (owned != null) optim.AddRange(Named(owned, "OptimizedMedia", "Optimized Media"));
             }
@@ -118,7 +107,7 @@ internal sealed class MediaInventory
             {
                 Check(p);
                 optimizedDirectories.Add(p);
-                roots.Add((ProjectChild(p, project) ?? p, MediaKind.Optimized));
+                roots.Add((Inside(root, p) ? p : ProjectChild(p, project) ?? p, MediaKind.Optimized));
             }
         }
         catch (Exception e) when (Error(e)) { result.known[1] = result.known[2] = result.known[3] = false; }
@@ -136,7 +125,10 @@ internal sealed class MediaInventory
                     var full = Path.GetFullPath(path);
                     var kind = Classify(full);
                     if (kind != MediaKind.Mandatory && !required.Contains(full))
-                        files[full] = new(new FileInfo(full).Length, kind, Inside(root, full));
+                        {
+                        var actual = PhysicalPathSafety.ResolveReference(full, out _);
+                        files[actual] = new(new FileInfo(actual).Length, kind, Inside(root, full));
+                    }
                 }
             }
             catch (Exception e) when (Error(e))

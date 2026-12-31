@@ -1,0 +1,112 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:CompileBindings="False" x:Class="DaVinciResolveWorkflowTool.Views.ArchiveProgressPanel">
+  <UserControl.Styles>
+    <Style Selector="TextBlock.archiveStep"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Style>
+    <Style Selector="TextBlock.archiveStep.complete"><Setter Property="Foreground" Value="{DynamicResource ArchiveCompleteBrush}"/></Style>
+    <Style Selector="TextBlock.archiveStep.running"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Style>
+    <Style Selector="TextBlock.archiveStep.warning"><Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/></Style>
+    <Style Selector="TextBlock.archiveStep.skipped"><Setter Property="Foreground" Value="{DynamicResource OptionTextBrush}"/></Style>
+    <Style Selector="Border.stepRow"><Setter Property="Background" Value="{DynamicResource InputSurfaceBrush}"/></Style>
+    <Style Selector="Border.stepRow.running"><Setter Property="Background" Value="{DynamicResource ToggleCheckedSurfaceBrush}"/></Style>
+    <Style Selector="ScrollViewer#ArchiveStepsScroll ScrollBar:vertical"><Setter Property="AllowAutoHide" Value="False"/></Style>
+    <Style Selector="Button.archiveMomentary /template/ Border#TopEdge"><Setter Property="Background" Value="{DynamicResource MutedIconBrush}"/></Style>
+    <Style Selector="Button.primary.archiveMomentary /template/ Border#TopEdge"><Setter Property="Background" Value="{DynamicResource PanelDividerBrush}"/></Style>
+    <Style Selector="Button.archiveMomentary:pressed /template/ Border#TopEdge, Button.primary.archiveMomentary:pressed /template/ Border#TopEdge"><Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/></Style>
+  </UserControl.Styles>
+  <Grid Background="{DynamicResource WindowSurfaceBrush}" Margin="24">
+    <Border IsVisible="{Binding !StartupRecoveryVisible}" BorderBrush="{DynamicResource MetricBorderBrush}" Background="{DynamicResource MetricSurfaceBrush}"
+            BorderThickness="1" CornerRadius="10" MaxWidth="790" Padding="24"
+            HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+      <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="15">
+        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="5">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center" IsVisible="{Binding ShowArchiveActivity}">
+            <TextBlock Text="Archiving project:" Classes="heading" FontSize="26" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="1" Text="{Binding ArchiveRunName}" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="26" FontWeight="Normal"
+                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ArchiveRunName}" VerticalAlignment="Center"/>
+          </Grid>
+          <TextBlock Text="Archiving project" Classes="heading" FontSize="26" VerticalAlignment="Center" IsVisible="{Binding ArchiveResultVisible}"/>
+          <TextBlock Grid.Column="1" IsVisible="{Binding ShowArchiveActivity}" Text="{Binding ArchivePercentLabel}" FontSize="32" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <StackPanel Grid.Column="1" IsVisible="{Binding ArchiveResultVisible}" Orientation="Horizontal" Spacing="22" VerticalAlignment="Center">
+            <TextBlock Text="{Binding ArchiveCompletedLabel}" Foreground="{DynamicResource ArchiveCompleteBrush}" FontSize="23" FontWeight="SemiBold"/>
+            <TextBlock Text="{Binding ArchiveIncompleteLabel}" Foreground="{DynamicResource SelectionAccentBrush}" FontSize="23" FontWeight="SemiBold"/>
+          </StackPanel>
+          <TextBlock Grid.Row="1" Grid.ColumnSpan="2" IsVisible="{Binding ArchiveResultVisible}" Text="{Binding ArchiveRunName}"
+                     Foreground="{DynamicResource TextPrimaryBrush}" FontSize="26" FontWeight="Normal" TextWrapping="NoWrap"
+                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ArchiveRunName}"/>
+          <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Spacing="3">
+            <TextBlock Text="{Binding ArchiveProjectFolderLabel}" Foreground="{DynamicResource OptionTextBrush}" FontSize="15" TextWrapping="Wrap" ToolTip.Tip="{Binding ArchiveProjectFolderLabel}"/>
+            <TextBlock Text="{Binding ArchiveDestinationFolderLabel}" Foreground="{DynamicResource OptionTextBrush}" FontSize="15" TextWrapping="Wrap" ToolTip.Tip="{Binding ArchiveDestinationFolderLabel}"/>
+            <TextBlock IsVisible="{Binding HasStoredArchiveNotice}" Text="{Binding StoredArchiveNotice}" Foreground="{DynamicResource SelectionAccentBrush}" FontSize="14" TextWrapping="Wrap"/>
+          </StackPanel>
+        </Grid>
+        <StackPanel Grid.Row="1" IsVisible="{Binding ShowArchiveActivity}" Spacing="7">
+          <ProgressBar Minimum="0" Maximum="100" Value="{Binding ArchivePercent}" Height="9"
+                       Foreground="{DynamicResource SelectionAccentBrush}" Background="{DynamicResource MutedSurfaceBrush}"/>
+          <TextBlock Text="{Binding ArchiveProgress}" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" MinHeight="20"/>
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" IsVisible="{Binding HasArchiveResultSummary}" MaxHeight="100" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <TextBlock Text="{Binding ArchiveResultSummary}" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="14" TextWrapping="Wrap"/>
+        </ScrollViewer>
+        <Border Grid.Row="2" Background="{DynamicResource WindowSurfaceBrush}" BorderBrush="{DynamicResource MetricBorderBrush}" BorderThickness="1"
+                CornerRadius="7" Padding="9,9,4,9">
+          <ScrollViewer Name="ArchiveStepsScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
+            <ItemsControl ItemsSource="{Binding ArchiveSteps}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Classes="stepRow" Classes.running="{Binding Running}" CornerRadius="5" Margin="0,0,6,4" Padding="10,7" MinHeight="34">
+                    <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="12">
+                      <TextBlock Classes="archiveStep" Classes.complete="{Binding Complete}" Classes.running="{Binding Running}" Classes.skipped="{Binding Skipped}" Classes.warning="{Binding Warning}"
+                                 Text="{Binding Counter}" FontSize="15" VerticalAlignment="Center"/>
+                      <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                        <TextBlock Classes="archiveStep" Classes.complete="{Binding Complete}" Classes.running="{Binding Running}" Classes.skipped="{Binding Skipped}" Classes.warning="{Binding Warning}"
+                                   Text="{Binding Label}" FontSize="15" TextWrapping="Wrap"/>
+                        <TextBlock IsVisible="{Binding HasDetail}" Text="{Binding Detail}" Foreground="{DynamicResource SelectionAccentBrush}" FontSize="13" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <Border Grid.Column="2" Width="3" Height="19" CornerRadius="1.5" Background="{DynamicResource ArchiveCompleteBrush}" IsVisible="{Binding Complete}"/>
+                      <Border Grid.Column="2" Width="3" Height="19" CornerRadius="1.5" Background="{DynamicResource SelectionAccentBrush}" IsVisible="{Binding Running}"/>
+                      <Border Grid.Column="2" Width="3" Height="19" CornerRadius="1.5" Background="{DynamicResource SelectionAccentBrush}" IsVisible="{Binding Warning}"/>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Border>
+        <Grid Grid.Row="3" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+          <TextBlock Classes="muted" IsVisible="{Binding ShowArchiveActivity}" Text="Cancel finishes the current file or safe Resolve operation and keeps copied data."
+                     TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12"/>
+          <Button Grid.Column="1" IsVisible="{Binding ShowArchiveActivity}" Content="{Binding ArchiveCancelLabel}" IsEnabled="{Binding CanCancelArchive}" Click="CancelClicked"
+                  Classes="primary archiveMomentary" MinWidth="112" HorizontalAlignment="Right"/>
+          <StackPanel IsVisible="{Binding ArchiveResultVisible}" Orientation="Horizontal" Spacing="8">
+            <Button Classes="archiveMomentary" Content="Export Result" Click="ExportResultClicked" IsEnabled="{Binding CanExportArchiveResult}" MinWidth="130" HorizontalAlignment="Left"/>
+            <TextBlock IsVisible="{Binding HasArchiveExportError}" Text="{Binding ArchiveExportError}" Foreground="{DynamicResource SelectionAccentBrush}" TextWrapping="Wrap" FontSize="13"/>
+          </StackPanel>
+          <StackPanel Grid.Column="1" IsVisible="{Binding ArchiveResultVisible}" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <TextBlock IsVisible="{Binding ShowResumeArchive}" Text="{Binding ArchiveResumeHint}" Classes="muted" FontSize="12"
+                       TextWrapping="Wrap" MaxWidth="220" VerticalAlignment="Center"/>
+            <Button IsVisible="{Binding ShowResumeArchive}" Content="Continue" IsEnabled="{Binding CanContinueAfterArchive}" Click="ResumeClicked"
+                    Classes="primary archiveMomentary" MinWidth="112"/>
+            <Button Content="Close" IsEnabled="{Binding CanCloseArchiveResult}" Click="CloseResultClicked" Classes="primary archiveMomentary" MinWidth="112"/>
+          </StackPanel>
+        </Grid>
+      </Grid>
+    </Border>
+    <Border IsVisible="{Binding StartupRecoveryVisible}" BorderBrush="{DynamicResource MetricBorderBrush}"
+            Background="{DynamicResource MetricSurfaceBrush}" BorderThickness="1" CornerRadius="10" MaxWidth="790"
+            HorizontalAlignment="Stretch" VerticalAlignment="Center" Padding="24">
+      <StackPanel Spacing="16">
+        <TextBlock Classes="heading" FontSize="26" Text="{Binding StartupRecoveryTitle}"/>
+        <TextBlock FontSize="24" Text="{Binding StartupRecoveryProjects}" TextWrapping="Wrap"/>
+        <TextBlock Classes="muted" FontSize="15" Text="{Binding StartupRecoveryPaths}" TextWrapping="Wrap"/>
+        <Border Height="1" Background="{DynamicResource PanelDividerBrush}"/>
+        <TextBlock FontSize="15" Text="{Binding StartupRecoveryMessage}" TextWrapping="Wrap"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="9">
+          <Button Content="End Archive" Classes="primary archiveMomentary" IsVisible="{Binding !CanDismissStartupError}" IsEnabled="{Binding CanEndStartup}" Click="EndStartupClicked"/>
+          <Button Content="Continue" Classes="primary archiveMomentary" IsVisible="{Binding !CanDismissStartupError}" IsEnabled="{Binding CanResumeStartup}" Click="ResumeStartupClicked"/>
+          <Button Content="Close" Classes="archiveMomentary" IsVisible="{Binding CanDismissStartupError}" Click="DismissStartupClicked"/>
+        </StackPanel>
+      </StackPanel>
+    </Border>
+  </Grid>
+</UserControl>

@@ -17,5 +17,6 @@
     <AvaloniaResource Include="Assets\Fonts\*.ttf" />
     <AvaloniaResource Include="Assets\Icons\*" />
     <PackageReference Include="ZstdSharp.Port" Version="0.8.7" />
+    <None Update="Infrastructure\ResolveAdapter\ResolveArchive.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" TargetPath="ResolveArchive.py" />
   </ItemGroup>
 </Project>

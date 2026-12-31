@@ -18,6 +18,39 @@
     <Style Selector="ListBoxItem:selected /template/ Border.project">
       <Setter Property="BorderBrush" Value="{DynamicResource ProjectAccentBrush}"/>
     </Style>
+    <Style Selector="ListBoxItem:pointerover TextBlock.sharedLabel, ListBoxItem:selected TextBlock.sharedLabel">
+      <Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/>
+    </Style>
+    <Style Selector="ToggleButton.sharedProject">
+      <Setter Property="Background" Value="{DynamicResource OptionSurfaceBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource OptionBorderBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource OptionTextBrush}"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="SharedChoiceSurface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="1" CornerRadius="7" Margin="0,1">
+            <Grid ColumnDefinitions="Auto,*">
+              <Border Name="SharedChoiceMark" Width="3" Margin="5,5,0,5" CornerRadius="1.5" Background="{DynamicResource FocusBorderBrush}"/>
+              <ContentPresenter Grid.Column="1" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                Margin="8,5" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+            </Grid>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ToggleButton.sharedProject:checked">
+      <Setter Property="Background" Value="{DynamicResource ToggleCheckedSurfaceBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource SelectedOptionTextBrush}"/>
+    </Style>
+    <Style Selector="ToggleButton.sharedProject:checked /template/ Border#SharedChoiceMark">
+      <Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/>
+    </Style>
+    <Style Selector="ToggleButton.sharedProject:pointerover /template/ Border#SharedChoiceSurface, ToggleButton.sharedProject:focus /template/ Border#SharedChoiceSurface">
+      <Setter Property="BorderBrush" Value="{DynamicResource OptionHoverBorderBrush}"/>
+    </Style>
     <Style Selector="Button.catalogTab">
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="Padding" Value="14,5"/>
@@ -53,6 +86,18 @@
     <Style Selector="TextBlock.optionalSize"><Setter Property="Opacity" Value="0.35"/></Style>
     <Style Selector="TextBlock.optionalSize.enabled"><Setter Property="Opacity" Value="1"/><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Style>
     <Style Selector="Button.archiveAction:disabled"><Setter Property="Opacity" Value="1"/><Setter Property="Background" Value="{DynamicResource SelectionAccentBrush}"/><Setter Property="Foreground" Value="{DynamicResource PrimaryButtonTextBrush}"/></Style>
+    <Style Selector="Button.archiveAction.capacityBlocked:disabled">
+      <Setter Property="Background" Value="{DynamicResource ArchiveBlockedButtonBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ArchiveBlockedBorderBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource OptionTextBrush}"/>
+    </Style>
+    <Style Selector="Button.archiveAction.capacityBlocked:disabled /template/ Border#Surface">
+      <Setter Property="Background" Value="{DynamicResource ArchiveBlockedButtonBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ArchiveBlockedBorderBrush}"/>
+    </Style>
+    <Style Selector="Button.archiveAction.capacityBlocked:disabled /template/ Border#TopEdge">
+      <Setter Property="Background" Value="{DynamicResource PanelDividerBrush}"/>
+    </Style>
     <Style Selector="TextBlock.external">
       <Setter Property="Foreground" Value="{DynamicResource SelectionAccentBrush}"/>
     </Style>
@@ -67,7 +112,13 @@
       </ComboBox>
       <Button Grid.Column="2" Content="Refresh" Click="RefreshClicked"/>
     </Grid>
-    <TextBlock Grid.Row="1" Text="{Binding Status}" TextWrapping="Wrap"/>
+    <StackPanel Grid.Row="1" Spacing="6">
+      <TextBlock Text="{Binding Status}" TextWrapping="Wrap"/>
+      <Grid IsVisible="{Binding ShowArchiveProgress}" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+        <TextBlock Text="{Binding ArchiveProgress}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+        <Button Grid.Column="1" Content="Cancel" IsVisible="{Binding ArchiveRunning}" Click="CancelArchiveClicked"/>
+      </Grid>
+    </StackPanel>
     <Grid Grid.Row="2" ColumnSpacing="12">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="2*"/>
@@ -95,7 +146,7 @@
                   <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="4">
                     <TextBlock Classes="muted" Text="{Binding ResolutionLabel}" TextWrapping="Wrap"/>
                     <TextBlock Grid.Row="1" Classes="muted" Text="{Binding FpsLabel}" TextWrapping="Wrap"/>
-                    <TextBlock Grid.Column="1" Classes="micro" Text="{Binding CardFolderLabel}"
+                    <TextBlock Grid.Column="1" Classes="micro sharedLabel" Classes.external="{Binding ArchiveCardWarning}" Text="{Binding CardFolderLabel}"
                                HorizontalAlignment="Right"/>
                     <TextBlock Grid.Column="1" Grid.Row="1" Text="{Binding Size}" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Normal" FontSize="15"
@@ -141,33 +192,58 @@
               <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Capacity.ProjectsText}" ToolTip.Tip="{Binding Capacity.ProjectsHint}" TextAlignment="Right" TextWrapping="Wrap" Foreground="{DynamicResource CapacityAccentBrush}"/>
             </Grid>
           </Grid>
-          <TextBlock Classes="muted" Text="Archive settings" IsVisible="{Binding ShowArchiveSettings}" VerticalAlignment="Center"/>
+          <TextBlock Classes="muted" Text="{Binding TransferSettingsTitle}" IsVisible="{Binding ShowTransferSettings}" VerticalAlignment="Center"/>
           <TextBlock Classes="muted" Text="Details" IsVisible="{Binding ShowDetails}" VerticalAlignment="Center" HorizontalAlignment="Left"/>
           <Button HorizontalAlignment="Right" AutomationProperties.Name="Close" ToolTip.Tip="Close" IsVisible="{Binding HasSelection}"
                   Width="30" Height="30" UseLayoutRounding="False" MinHeight="30" Padding="0" Click="CloseClicked">
             <PathIcon Width="11" Height="11" UseLayoutRounding="False" HorizontalAlignment="Center" VerticalAlignment="Center"
                       Data="M0,2 L2,0 8,6 14,0 16,2 10,8 16,14 14,16 8,10 2,16 0,14 6,8 Z"/>
           </Button>
-          <ScrollViewer Name="ArchiveSettingsPanel" Grid.Row="1" IsVisible="{Binding ShowArchiveSettings}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
+          <ScrollViewer Name="ArchiveSettingsPanel" Grid.Row="1" IsVisible="{Binding ShowTransferSettings}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
             <StackPanel Spacing="10" Margin="0,6,8,0">
+              <StackPanel Name="NamingSettings" IsVisible="{Binding ShowNamingSettings}" Spacing="10">
               <Button Name="ChangeNameToggle" Content="Change Project Name" Classes.active="{Binding ChangeProjectName}" Click="ChangeNameClicked" HorizontalAlignment="Left"/>
               <TextBox Name="ArchiveName" IsVisible="{Binding ChangeProjectName}" PlaceholderText="{Binding FolderNamePlaceholder}" Text="{Binding NewProjectName, Mode=TwoWay}"/>
-              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Match Names" VerticalAlignment="Center"/><Button Grid.Column="1" Content="{Binding UnifyNamesLabel}" Classes.active="{Binding MatchNamesActive}" Click="CycleNamesClicked"/></Grid>
-              <Border Height="1" Background="{DynamicResource PanelDividerBrush}"/>
+              <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Match Names" VerticalAlignment="Center"/><Button Name="MatchNamesToggle" Grid.Column="1" Content="{Binding UnifyNamesLabel}" Classes.active="{Binding MatchNamesActive}" Click="CycleNamesClicked"/></Grid>
+              </StackPanel>
+              <StackPanel Name="OptionalMediaSettings" IsVisible="{Binding ShowArchiveSettings}" Spacing="10">
+              <Border Height="1" IsVisible="{Binding ShowNamingSettings}" Background="{DynamicResource PanelDividerBrush}"/>
               <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"><Button Name="ProxyToggle" Content="Proxy Media" Classes.active="{Binding IncludeProxy}" Click="ProxyClicked" HorizontalAlignment="Left"/><TextBlock Grid.Column="1" Classes="optionalSize" Classes.enabled="{Binding IncludeProxy}" Text="{Binding ProxyDisplay}" VerticalAlignment="Center"/><Button Name="ProxyInfoButton" Grid.Column="2" Content="i" Classes.active="{Binding ProxyInfo}" Click="ProxyInfoClicked" Width="30" Height="30" MinHeight="30" Padding="0"/></Grid>
               <TextBlock Name="ProxyInfoText" IsVisible="{Binding ProxyInfo}" TextWrapping="Wrap" Text="Lightweight copies generated using Generate Proxy Media for smoother editing. They can be regenerated if the originals exist."/>
               <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"><Button Content="Render Cache" Classes.active="{Binding IncludeCache}" Click="CacheClicked" HorizontalAlignment="Left"/><TextBlock Grid.Column="1" Classes="optionalSize" Classes.enabled="{Binding IncludeCache}" Text="{Binding RenderCacheDisplay}" VerticalAlignment="Center"/><Button Grid.Column="2" Content="i" Classes.active="{Binding CacheInfo}" Click="CacheInfoClicked" Width="30" Height="30" MinHeight="30" Padding="0"/></Grid>
               <TextBlock IsVisible="{Binding CacheInfo}" TextWrapping="Wrap" Text="Precomputed effects generated by Smart or User Cache. They can be regenerated if the originals exist."/>
               <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"><Button Content="Optimized Media" Classes.active="{Binding IncludeOptimized}" Click="OptimizedClicked" HorizontalAlignment="Left"/><TextBlock Grid.Column="1" Classes="optionalSize" Classes.enabled="{Binding IncludeOptimized}" Text="{Binding OptimizedDisplay}" VerticalAlignment="Center"/><Button Grid.Column="2" Content="i" Classes.active="{Binding OptimizedInfo}" Click="OptimizedInfoClicked" Width="30" Height="30" MinHeight="30" Padding="0"/></Grid>
               <TextBlock IsVisible="{Binding OptimizedInfo}" TextWrapping="Wrap" Text="Internally transcoded source files created with Generate Optimized Media. They are less portable and can be regenerated if the originals exist."/>
+              </StackPanel>
+              <StackPanel Name="SharedProjectSettingsPanel" IsVisible="{Binding ShowSharedProjectSettings}" Spacing="8">
+                <Border Height="1" Background="{DynamicResource PanelDividerBrush}"/>
+                <TextBlock Text="Shared Project Settings" Classes="muted" Foreground="{DynamicResource SelectionAccentBrush}"/>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                  <TextBlock Text="Project Selection" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                  <Button Name="SharedStrategyToggle" Grid.Column="1" Content="{Binding SharedStrategyLabel}"
+                          Classes="active" Click="SharedStrategyClicked"/>
+                </Grid>
+                <ItemsControl Name="SharedProjectList" IsVisible="{Binding ShowSharedSelection}" ItemsSource="{Binding SharedProjectChoices}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <ToggleButton Classes="sharedProject" IsChecked="{Binding IsSelected, Mode=TwoWay}" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Name}">
+                        <TextBlock Text="{Binding Name}" TextWrapping="Wrap"/>
+                      </ToggleButton>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Name="SharedRetentionWarning" IsVisible="{Binding ShowSharedRetentionWarning}"
+                           Foreground="{DynamicResource SelectionAccentBrush}" TextWrapping="Wrap"
+                           Text="The shared project folder will not be removed because it is still used by unselected projects."/>
+              </StackPanel>
             </StackPanel>
           </ScrollViewer>
-          <StackPanel Grid.Row="2" IsVisible="{Binding ShowArchiveSettings}" Spacing="8" Margin="0,8,0,0">
+          <StackPanel Grid.Row="2" IsVisible="{Binding ShowTransferSettings}" Spacing="8" Margin="0,8,0,0">
             <Border Name="ArchiveDestinationPanel" Classes="metric" Padding="8">
               <StackPanel Spacing="5">
                 <TextBlock Classes="muted" Text="{Binding ArchiveUsage.Heading}" TextTrimming="CharacterEllipsis"/>
                 <Grid ColumnDefinitions="76,*" ColumnSpacing="10">
-                  <Viewbox Width="76" Height="76" Stretch="Uniform" VerticalAlignment="Center">
+                  <Viewbox Name="ArchiveCapacityGauge" Width="76" Height="76" Stretch="Uniform" VerticalAlignment="Center">
                     <Grid Width="200" Height="200">
                       <Ellipse Margin="1" StrokeThickness="34" Stroke="{DynamicResource PanelSurfaceBrush}"/>
                       <Path Data="{Binding ArchiveUsage.UsedArc}" StrokeThickness="34" Stroke="{DynamicResource CapacityAccentBrush}"/>
@@ -187,20 +263,44 @@
                 </Grid>
               </StackPanel>
             </Border>
-            <Grid ColumnDefinitions="*,Auto">
-            <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
-              <TextBlock Name="PlannedArchiveName" Text="{Binding PlannedArchiveName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding PlannedArchiveName}"/>
-              <TextBlock Text="{Binding ArchiveTotalDisplay}" ToolTip.Tip="{Binding ArchiveTotalHint}"/>
-            </StackPanel>
-            <Button Name="ArchiveAction" Grid.Column="1" Classes="primary archiveAction" Content="Archive Project" IsEnabled="False" ToolTip.Tip="Archiving is not implemented yet"/>
+            <TextBlock Name="PlannedArchiveName" Text="{Binding PlannedArchiveName}" TextWrapping="Wrap" ToolTip.Tip="{Binding PlannedArchiveName}"/>
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+              <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Center">
+                <TextBlock Name="ArchiveTotalSize" Text="{Binding ArchiveTotalDisplay}" FontSize="26" ToolTip.Tip="{Binding ArchiveTotalHint}"/>
+              </Viewbox>
+              <Button Name="ArchiveModeToggle" Grid.Column="1" IsVisible="{Binding ShowArchiveSettings}" Content="{Binding ArchiveModeLabel}" Classes.active="{Binding MoveArchive}" Click="ArchiveModeClicked" Width="60" Padding="8,5" ToolTip.Tip="Copy keeps the original; Move removes it only after successful verification."/>
+            <Button Name="ArchiveAction" Grid.Column="2" Classes="primary archiveAction" Classes.capacityBlocked="{Binding ArchiveCapacityBlocked}" Content="{Binding TransferActionLabel}" IsEnabled="{Binding CanArchive}" Click="ArchiveClicked" ToolTip.Tip="{Binding TransferActionHint}"/>
+            <Border Name="BlockedArchiveFeedback" Grid.Column="2" Background="Transparent" IsVisible="{Binding ArchiveCapacityBlocked}"
+                    PointerPressed="BlockedArchivePressed" ToolTip.Tip="{Binding ArchiveCapacityWarning}" Cursor="No"/>
             </Grid>
           </StackPanel>
           <ScrollViewer Grid.Row="1" IsVisible="{Binding ShowDetails}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" AllowAutoHide="False">
             <Grid DataContext="{Binding SelectedProject}">
-            <StackPanel IsVisible="{Binding IsArchived}" Spacing="8" Margin="0,0,8,0">
+            <StackPanel IsVisible="{Binding IsArchived}" Spacing="4" Margin="0,0,8,0">
+              <Button Content="Archive Result" IsVisible="{Binding ArchiveResultAvailable}" Click="ArchiveResultClicked" HorizontalAlignment="Left"/>
+              <TextBlock IsVisible="{Binding ShowArchiveDetailNotice}" Text="{Binding ArchiveDetailNotice}" Foreground="{DynamicResource SelectionAccentBrush}" TextWrapping="Wrap"/>
+              <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
-              <TextBlock Classes="muted" Text="Archive folder"/>
-              <ItemsControl ItemsSource="{Binding Roots}"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+              <TextBlock Text="{Binding ArchivedResolveName}" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding Id}" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding CreatedLabel}" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding ModifiedLabel}" TextWrapping="Wrap"/>
+              <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
+              <TextBlock Text="{Binding TimelineLabel}"/>
+              <TextBlock Text="{Binding TimelinePathLabel}"/>
+              <TextBlock Text="{Binding UniqueMediaPathLabel}"/>
+              <TextBlock Text="{Binding ExternalPathLabel}"/>
+              <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
+              <TextBlock Classes="muted" Text="{Binding ResolutionDetail}" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding FpsDetail}" TextWrapping="Wrap"/>
+              <TextBlock Classes="muted" Text="{Binding MonitoringLabel}" TextWrapping="Wrap"/>
+              <TextBlock IsVisible="{Binding HasUnverifiedDependencies}" Foreground="{DynamicResource SelectionAccentBrush}" Text="Unverified dependencies" TextWrapping="Wrap"/>
+              <Border Classes="metric" Margin="0,6,0,0"><StackPanel Spacing="4">
+                <TextBlock Classes="muted" Text="Project File(s)"/>
+                <TextBlock Text="{Binding ProjectFileFolder}" TextWrapping="Wrap"/>
+                <TextBlock Classes="muted" Text="Archive folder"/>
+                <ItemsControl ItemsSource="{Binding Roots}"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+              </StackPanel></Border>
             </StackPanel>
             <StackPanel IsVisible="{Binding IsActive}" Spacing="4" Margin="0,0,8,0">
               <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
@@ -209,8 +309,9 @@
               <TextBlock Text="{Binding ModifiedLabel}" TextWrapping="Wrap"/>
               <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
               <TextBlock Text="{Binding TimelineLabel}"/>
-              <TextBlock Text="{Binding MediaCount, StringFormat='Unique timeline paths   {0}'}"/>
-              <TextBlock Classes.external="{Binding HasExternalPaths}" Text="{Binding ExternalCount, StringFormat='External paths   {0}'}"/>
+              <TextBlock Classes.external="{Binding IncompleteTimelinePaths}" Text="{Binding TimelinePathLabel}"/>
+              <TextBlock Classes.external="{Binding IncompleteMediaPaths}" Text="{Binding UniqueMediaPathLabel}"/>
+              <TextBlock Classes.external="{Binding ExternalPathWarning}" Text="{Binding ExternalPathLabel}"/>
               <Border Height="1" Margin="0,5" Background="{DynamicResource PanelDividerBrush}"/>
               <TextBlock Classes="muted" Text="{Binding ResolutionDetail}" TextWrapping="Wrap"/>
               <TextBlock Classes="muted" Text="{Binding FpsDetail}" TextWrapping="Wrap"/>

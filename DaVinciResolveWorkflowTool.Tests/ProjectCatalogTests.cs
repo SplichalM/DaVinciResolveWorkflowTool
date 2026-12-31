@@ -52,6 +52,171 @@ public sealed class ProjectCatalogTests
         command.ExecuteNonQuery();
     }
 
+    private static void Pool(string db, params string[] media)
+    {
+        Execute(db, """
+            CREATE TABLE Sm2MpMedia(Sm2MpMedia_id INTEGER, Video INTEGER);
+            CREATE TABLE BtVideoInfo(BtVideoInfo_id INTEGER, EmbeddedAudio INTEGER, Clip BLOB);
+            CREATE TABLE BtAudioInfo(BtAudioInfo_id INTEGER, Sm2MpMedia_id INTEGER, Clip BLOB);
+            """);
+        for (int i = 0; i < media.Length; i++)
+        {
+            var blob = MediaPoolPathsTests.Blob(Path.GetDirectoryName(media[i])!, Path.GetFileName(media[i]));
+            Execute(db, $"INSERT INTO Sm2MpMedia VALUES ({i+1},{i+1}); INSERT INTO BtVideoInfo VALUES ({i+1},NULL,X'{Convert.ToHexString(blob)}')");
+        }
+    }
+
+    [TestMethod]
+    public void OnlyProvenPrivateTransferCopiesAreExcludedFromMembership()
+    {
+        var scratch = Directory.CreateTempSubdirectory("resolve-archive-");
+        try
+        {
+            var cleanup = Directory.CreateDirectory(Path.Combine(scratch.FullName, "cleanup-test"));
+            var cache = Directory.CreateDirectory(Path.Combine(cleanup.FullName, "CacheClip")).FullName;
+            var gallery = Directory.CreateDirectory(Path.Combine(cleanup.FullName, "Gallery")).FullName;
+            var folder = Path.Combine(Library, "Users", "guest", "Projects", "__WorkflowTool_ArchiveTransfer_" + new string('a',32), "copy");
+            var copy = new ProjectArchiverDataModel("copy", "id", [Root], 1, 0, 1, null)
+                { ProjectFileFolder = folder, OfflineCachePath = cache, OfflineGalleryPath = gallery };
+            Assert.IsTrue(ProjectArchiverService.IsProvenPrivateTransfer(copy, Library));
+            Assert.IsFalse(ProjectArchiverService.IsProvenPrivateTransfer(copy with { ProjectFileFolder = folder.Replace("__WorkflowTool_ArchiveTransfer_", "UserProject_") }, Library));
+            Assert.IsFalse(ProjectArchiverService.IsProvenPrivateTransfer(copy with { OfflineGalleryPath = Root }, Library));
+            Assert.IsFalse(ProjectArchiverService.IsProvenPrivateTransfer(copy with { OfflineCachePath = null }, Library));
+        }
+        finally { scratch.Delete(true); }
+    }
+
+    [TestMethod]
+    public void CountsUnusedPoolMediaAndKeepsTimelineCountSeparate()
+    {
+        var unused = Path.Combine(temp.FullName, "unused.mov");
+        var otherRoot = Path.Combine(Work, "Other", "interview.mov");
+        var db = Fixture("Edit", Clip, unused);
+        Pool(db, Clip, unused, otherRoot, otherRoot);
+        var p = new ProjectArchiverService().Scan(Library, Work).Projects.Single();
+        Assert.AreEqual(2, p.MediaCount);
+        Assert.AreEqual(3, p.UniqueMediaCount);
+        Assert.AreEqual(2, p.ExternalCount);
+        Assert.AreEqual(Root, p.Roots.Single());
+        Assert.IsTrue(p.MediaPoolComplete);
+        CollectionAssert.AreEquivalent(new[] { Clip, unused, otherRoot }, p.AllMediaPaths);
+    }
+
+    [TestMethod]
+    public void CommonExternalMediaDoesNotMakeDifferentProjectFoldersShared()
+    {
+        var common = Path.Combine(temp.FullName, "Downloads", "logo.png");
+        var first = Fixture("First", Clip, common);
+        Pool(first, Clip, common);
+        var other = Path.Combine(Work, "Other", "b.mov");
+        foreach (var path in new[] { Clip, common, other })
+        { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, "synthetic"); }
+        var second = Fixture("Second", other, common);
+        Execute(second, "UPDATE SM_Project SET SM_Project_id='p2'");
+        Pool(second, other, common);
+        var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
+        Assert.HasCount(2, projects);
+        Assert.IsTrue(projects.All(p => !p.Shared && p.ExternalCount == 1));
+        foreach (var project in projects)
+            ArchiveExecution.CheckShared(project, Work, Library, default);
+    }
+
+    [TestMethod]
+    public void MissingExternalReferencesDoNotBlockAnIndependentProjectMove()
+    {
+        File.WriteAllText(Clip, "synthetic");
+        var first = Fixture("First", Clip); Pool(first, Clip);
+        var other = Path.Combine(Work, "Other", "b.mov");
+        Directory.CreateDirectory(Path.GetDirectoryName(other)!); File.WriteAllText(other, "synthetic");
+        var missing = Path.Combine(temp.FullName, "Removed media", "missing.mov");
+        var second = Fixture("Second", other, missing);
+        Execute(second, "UPDATE SM_Project SET SM_Project_id='p2'"); Pool(second, other, missing);
+        var projects = new ProjectArchiverService().Scan(Library, Work).Projects;
+        ArchiveExecution.CheckShared(projects.Single(p => p.Name == "First"), Work, Library, default);
+        Assert.IsFalse(PhysicalPathSafety.ReferenceMayUseRoot(Root, missing));
+        Assert.IsTrue(PhysicalPathSafety.ReferenceMayUseRoot(Root, Path.Combine(Root, "missing.mov")));
+        Assert.ThrowsExactly<FileNotFoundException>(() => PhysicalPathSafety.ResolveReference(missing, out _));
+    }
+
+    [TestMethod]
+    public void ExistingAndMissingReferencesThroughAnAliasIntoProjectStayProtected()
+    {
+        File.WriteAllText(Clip, "synthetic");
+        var alias = Path.Combine(temp.FullName, "alias");
+        ArchiveExecutionTests.CreateJunction(alias, Root);
+        try
+        {
+            Assert.IsTrue(PhysicalPathSafety.ReferenceMayUseRoot(Root, Path.Combine(alias, "raw", "a.mov")));
+            Assert.IsTrue(PhysicalPathSafety.ReferenceMayUseRoot(Root, Path.Combine(alias, "raw", "missing.mov")));
+        }
+        finally { Directory.Delete(alias); }
+    }
+
+    [TestMethod]
+    public void IncompletePoolIsNoneButVerifiedEmptyPoolIsZero()
+    {
+        var db = Fixture("Edit", Clip);
+        var service = new ProjectArchiverService();
+        var unknown = service.Scan(Library, Work).Projects.Single();
+        Assert.AreEqual("Unique media paths   None", unknown.UniqueMediaPathLabel);
+        Assert.AreEqual("External paths   None", unknown.ExternalPathLabel);
+        Assert.IsTrue(unknown.IncompleteMediaPaths && unknown.ExternalPathWarning);
+        Pool(db);
+        var complete = service.Scan(Library, Work).Projects.Single();
+        Assert.AreEqual("Unique media paths   1", complete.UniqueMediaPathLabel);
+        Assert.AreEqual("External paths   0", complete.ExternalPathLabel);
+        Assert.IsFalse(complete.IncompleteMediaPaths || complete.ExternalPathWarning);
+    }
+
+    [TestMethod]
+    public void FailedTimelineInventoryRemainsVisibleFromMediaPoolButShowsNone()
+    {
+        var db = Fixture("Edit", Clip);
+        Pool(db, Clip);
+        Execute(db, "ALTER TABLE Sm2TiItem RENAME COLUMN MediaFilePath TO Unknown");
+        var project = new ProjectArchiverService().Scan(Library, Work).Projects.Single();
+        Assert.AreEqual("Unique timeline paths   None", project.TimelinePathLabel);
+        Assert.AreEqual("Unique media paths   None", project.UniqueMediaPathLabel);
+        Assert.AreEqual(Root, project.Roots.Single());
+        Assert.IsTrue(project.IncompleteTimelinePaths && project.IncompleteMediaPaths);
+    }
+
+    [TestMethod]
+    public void PoolOnlyProjectIsSharedAndBlocksSingleMove()
+    {
+        var db = Fixture("Edit", Clip);
+        Pool(db, Clip);
+        var service = new ProjectArchiverService();
+        var original = service.Scan(Library, Work).Projects.Single();
+        ArchiveExecution.CheckShared(original, Work, Library, default);
+        var second = Fixture("New Project");
+        Execute(second, "DELETE FROM Sm2Timeline; UPDATE SM_Project SET SM_Project_id='p2'");
+        Pool(second, Clip);
+        var projects = service.Scan(Library, Work).Projects;
+        Assert.HasCount(2, projects);
+        Assert.IsTrue(projects.All(p => p.Shared));
+        var emptyTimeline = projects.Single(p => p.Id == "p2");
+        Assert.AreEqual(0L, emptyTimeline.Timelines);
+        Assert.AreEqual(0, emptyTimeline.MediaCount);
+        Assert.AreEqual(1, emptyTimeline.UniqueMediaCount);
+        Assert.AreEqual(Root, emptyTimeline.Roots.Single());
+        Assert.ThrowsExactly<IOException>(() => ArchiveExecution.CheckShared(original, Work, Library, default));
+    }
+
+    [TestMethod]
+    public void UnmappedIncompletePoolBlocksMove()
+    {
+        var db = Fixture("Edit", Clip);
+        Pool(db, Clip);
+        var service = new ProjectArchiverService();
+        var original = service.Scan(Library, Work).Projects.Single();
+        var hidden = Fixture("Hidden", Path.Combine(temp.FullName, "outside.mov"));
+        Execute(hidden, "UPDATE SM_Project SET SM_Project_id='p2'");
+        Assert.HasCount(1, service.Scan(Library, Work).Projects);
+        Assert.HasCount(2, service.Scan(Library, Work, includeUnmapped: true).Projects);
+        Assert.ThrowsExactly<IOException>(() => ArchiveExecution.CheckShared(original, Work, Library, default));
+    }
+
     [TestMethod]
     public void FiltersBySegmentNormalizesAndKeepsSharedProjects()
     {
@@ -224,7 +389,8 @@ public sealed class ProjectCatalogTests
         Assert.AreEqual("", model.NewProjectName);
         model.SelectCard(archived);
         Assert.IsFalse(model.ShowArchiveSettings);
-        Assert.IsTrue(model.ShowDetails);
+        Assert.IsTrue(model.ShowRestoreSettings);
+        Assert.IsFalse(model.ShowDetails);
         await model.SetModeAsync(true);
         Assert.IsFalse(model.HasSelection);
         model.Dispose();

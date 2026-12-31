@@ -8,7 +8,7 @@ namespace DaVinciResolveWorkflowTool.Tests;
 [TestClass]
 public class MediaPoolPathsTests
 {
-    private static byte[] Blob(string directory, string name)
+    internal static byte[] Blob(string directory, string name)
     {
         var d = Encoding.UTF8.GetBytes(directory);
         var n = Encoding.UTF8.GetBytes(name);
@@ -16,6 +16,56 @@ public class MediaPoolPathsTests
         using var compressor = new Compressor();
         byte[] message = [10, (byte)d.Length, ..d, 18, (byte)n.Length, ..n];
         return [..Convert.FromHexString("00000002000000d181"), ..compressor.Wrap(message).ToArray()];
+    }
+
+    [TestMethod]
+    public void ExistingLiteralBracketAndPercentNamesAreNotImageSequences()
+    {
+        var temp = Directory.CreateTempSubdirectory("literal-media-");
+        try
+        {
+            using var db = new SqliteConnection("Data Source=:memory:"); db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "CREATE TABLE Sm2MpMedia(Sm2MpMedia_id INTEGER, Video INTEGER, EmbeddedAudio INTEGER); " +
+                "CREATE TABLE BtVideoInfo(BtVideoInfo_id INTEGER, Clip BLOB); CREATE TABLE BtAudioInfo(BtAudioInfo_id INTEGER, Sm2MpMedia_id INTEGER, Clip BLOB); " +
+                "INSERT INTO Sm2MpMedia VALUES(1,NULL,NULL); INSERT INTO Sm2MpMedia VALUES(2,NULL,NULL); " +
+                "INSERT INTO BtAudioInfo VALUES(1,1,$first); INSERT INTO BtAudioInfo VALUES(2,2,$second);";
+            const string first = "Music [Official Video].mp3", second = "100% mix.wav";
+            File.WriteAllText(Path.Combine(temp.FullName, first), "synthetic");
+            File.WriteAllText(Path.Combine(temp.FullName, second), "synthetic");
+            cmd.Parameters.AddWithValue("$first", Blob(temp.FullName, first));
+            cmd.Parameters.AddWithValue("$second", Blob(temp.FullName, second));
+            cmd.ExecuteNonQuery();
+            var inventory = MediaPoolPaths.Read(db, default);
+            Assert.IsTrue(inventory.Complete);
+            CollectionAssert.AreEquivalent(new[] { Path.Combine(temp.FullName, first), Path.Combine(temp.FullName, second) }, inventory.Paths);
+            cmd.Parameters.Clear(); cmd.CommandText = "UPDATE BtAudioInfo SET Clip=$pattern WHERE BtAudioInfo_id=2";
+            cmd.Parameters.AddWithValue("$pattern", Blob(temp.FullName, "frame_%04d.png")); cmd.ExecuteNonQuery();
+            Assert.IsFalse(MediaPoolPaths.Read(db, default).Complete);
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [TestMethod]
+    public void ReadsEmbeddedAudioFromMediaRowAndRejectsDanglingReferences()
+    {
+        using var db = new SqliteConnection("Data Source=:memory:"); db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "CREATE TABLE Sm2MpMedia(Sm2MpMedia_id INTEGER, Video INTEGER, EmbeddedAudio INTEGER); " +
+            "CREATE TABLE BtVideoInfo(BtVideoInfo_id INTEGER, Clip BLOB); CREATE TABLE BtAudioInfo(BtAudioInfo_id INTEGER, Sm2MpMedia_id INTEGER, Clip BLOB); " +
+            "INSERT INTO Sm2MpMedia VALUES(1,1,2); INSERT INTO BtVideoInfo VALUES(1,$video); INSERT INTO BtAudioInfo VALUES(2,NULL,$audio);";
+        var root = Path.GetTempPath();
+        cmd.Parameters.AddWithValue("$video", Blob(root, "first.mov"));
+        cmd.Parameters.AddWithValue("$audio", Blob(root, "embedded.wav"));
+        cmd.ExecuteNonQuery();
+        var inventory = MediaPoolPaths.Read(db, default);
+        Assert.IsTrue(inventory.Complete);
+        CollectionAssert.AreEquivalent(new[] { Path.Combine(root, "first.mov"), Path.Combine(root, "embedded.wav") }, inventory.Paths);
+        cmd.Parameters.Clear(); cmd.CommandText = "UPDATE Sm2MpMedia SET EmbeddedAudio=404"; cmd.ExecuteNonQuery();
+        Assert.IsFalse(MediaPoolPaths.Read(db, default).Complete);
+        // Current Resolve layouts may expose the column even when no media row uses it.
+        cmd.CommandText = "UPDATE Sm2MpMedia SET EmbeddedAudio=NULL"; cmd.ExecuteNonQuery();
+        Assert.IsTrue(MediaPoolPaths.Read(db, default).Complete);
     }
 
     [TestMethod]

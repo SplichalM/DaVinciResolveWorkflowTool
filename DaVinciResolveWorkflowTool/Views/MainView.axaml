@@ -20,13 +20,13 @@
       <Button Classes="caption" Click="MaximizeClicked" ToolTip.Tip="Maximize or restore">
         <PathIcon Width="12" Height="12" Foreground="{DynamicResource ControlIconBrush}" Data="M3,3 H21 V21 H3 Z M5,5 V19 H19 V5 Z"/>
       </Button>
-      <Button Classes="caption close" Click="CloseClicked" ToolTip.Tip="Close">
+      <Button Classes="caption close" IsEnabled="{Binding !ProjectArchiver.ArchiveRunning}" Click="CloseClicked" ToolTip.Tip="Close">
         <PathIcon Width="12" Height="12" Foreground="{DynamicResource ControlIconBrush}" Data="M5,3 L12,10 L19,3 L21,5 L14,12 L21,19 L19,21 L12,14 L5,21 L3,19 L10,12 L3,5 Z"/>
       </Button>
     </StackPanel>
   </Grid>
  </Border>
-     <TabControl Grid.Row="1" TabStripPlacement="Bottom" SelectedIndex="{Binding SelectedIndex, Mode=TwoWay}"
+     <TabControl Grid.Row="1" IsVisible="{Binding !ProjectArchiver.ShowArchiveScreen}" TabStripPlacement="Bottom" SelectedIndex="{Binding SelectedIndex, Mode=TwoWay}"
        TemplateApplied="NavigationTemplateApplied" SelectionChanged="NavigationSelectionChanged"
        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
        <TabControl.PageTransition>
@@ -71,6 +71,7 @@
        <TabItem><TabItem.Header><StackPanel Orientation="Vertical" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center"><PathIcon Classes="navIcon" Width="21" Height="21" Data="{StaticResource ProjectArchiverIcon}" HorizontalAlignment="Center"/><TextBlock Classes="navLabel" Text="Project Archiver" VerticalAlignment="Center" HorizontalAlignment="Center"/></StackPanel></TabItem.Header><views:ProjectArchiverView DataContext="{Binding ProjectArchiver}"/></TabItem>
        <TabItem><TabItem.Header><StackPanel Orientation="Vertical" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center"><PathIcon Classes="navIcon" Width="21" Height="21" Data="{StaticResource SettingsIcon}" HorizontalAlignment="Center"/><TextBlock Classes="navLabel" Text="Settings" VerticalAlignment="Center" HorizontalAlignment="Center"/></StackPanel></TabItem.Header><views:SettingsView DataContext="{Binding Settings}"/></TabItem>
      </TabControl>
+     <views:ArchiveProgressPanel Grid.Row="1" DataContext="{Binding ProjectArchiver}" IsVisible="{Binding ShowArchiveScreen}"/>
      <Border Grid.RowSpan="2" Background="Transparent" Tag="North" Cursor="TopSide" Height="5" VerticalAlignment="Top" Margin="9,0,9,0" PointerPressed="ResizeEdgePressed"/>
      <Border Grid.RowSpan="2" Background="Transparent" Tag="South" Cursor="BottomSide" Height="5" VerticalAlignment="Bottom" Margin="9,0,9,0" PointerPressed="ResizeEdgePressed"/>
      <Border Grid.RowSpan="2" Background="Transparent" Tag="West" Cursor="LeftSide" Width="5" HorizontalAlignment="Left" Margin="0,9,0,9" PointerPressed="ResizeEdgePressed"/>

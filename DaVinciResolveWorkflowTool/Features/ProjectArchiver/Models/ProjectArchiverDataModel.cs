@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Linq;
 
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Models;
 
@@ -28,6 +29,17 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
             DateTimeStyles.None, out var date) ? date : null;
 
     public bool IsArchived { get; init; }
+    public bool HasUnverifiedDependencies { get; init; }
+    public bool ArchiveReportPresent { get; init; }
+    public bool ArchiveResultAvailable { get; init; }
+    public bool ArchiveIncomplete { get; init; }
+    public bool ExternalArchive => IsArchived && !ArchiveReportPresent;
+    public bool ArchiveCardWarning => IsArchived ? ExternalArchive || ArchiveIncomplete || HasUnverifiedDependencies : HasUnverifiedDependencies;
+    public string ArchiveDetailNotice => ExternalArchive ? "Not archived with Workflow Tool" :
+        !ArchiveResultAvailable ? "Archive result is damaged or unavailable" : ArchiveIncomplete ? "Incomplete archive. Review Archive Result." : "";
+    public bool ShowArchiveDetailNotice => IsArchived && ArchiveDetailNotice.Length != 0;
+    public string? ArchivedResolveName { get; init; }
+    public string? ResolveProjectName => IsArchived ? ArchivedResolveName : Name;
     public bool IsActive => !IsArchived;
     public bool Shared { get; init; }
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
@@ -58,13 +70,25 @@ public sealed record ProjectArchiverDataModel(string Name, string Id, string[] R
         PropertyChanged?.Invoke(this, new(nameof(CanOpen)));
     }
 
-    public string CardFolderLabel => Shared ? "Shared" : string.Empty;
+    public string CardFolderLabel => IsArchived ? (ExternalArchive ? "External Archive" : ArchiveIncomplete ? "Incomplete Archive" : HasUnverifiedDependencies ? "Dependencies" : string.Empty) : HasUnverifiedDependencies ? "Dependencies" : Shared ? "Shared" : string.Empty;
 
     public string ProjectFileFolder { get; init; } = string.Empty;
     public string? OfflineCachePath { get; init; }
     public string? OfflineProxyPath { get; init; }
     public string? OfflineGalleryPath { get; init; }
+    public string? OfflineOptimizedPath { get; init; }
+    public string[] TimelinePaths { get; init; } = [];
+    public bool TimelinePathsComplete { get; init; } = true;
+    public bool IncompleteTimelinePaths => !TimelinePathsComplete;
+    public string TimelinePathLabel => $"Unique timeline paths   {(TimelinePathsComplete ? MediaCount.ToString(CultureInfo.InvariantCulture) : "None")}";
     public string[] MediaPoolPaths { get; init; } = [];
+    public string[] AllMediaPaths => TimelinePaths.Concat(MediaPoolPaths).Distinct(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
+    public int UniqueMediaCount => AllMediaPaths.Length;
+    public string UniqueMediaPathLabel => $"Unique media paths   {(MediaPoolComplete ? UniqueMediaCount.ToString(CultureInfo.InvariantCulture) : "None")}";
+    public string ExternalPathLabel => $"External paths   {(MediaPoolComplete ? ExternalCount.ToString(CultureInfo.InvariantCulture) : "None")}";
+    public bool IncompleteMediaPaths => !MediaPoolComplete;
+    public bool ExternalPathWarning => !MediaPoolComplete || HasExternalPaths;
     public bool MediaPoolComplete { get; init; }
     public long? ExternalBytes { get; private set; }
     public bool ExternalComplete { get; private set; }
