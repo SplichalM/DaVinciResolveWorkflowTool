@@ -11,7 +11,7 @@ using Microsoft.Data.Sqlite;
 namespace DaVinciResolveWorkflowTool.Features.ProjectArchiver.Services;
 
 public sealed record ArchiveRecovery(string Id, string Request, string? Staging, string? Destination, string? Scratch,
-    string? Quarantine, string? StagingIdentity, bool Unsafe, bool NativeSessionStillRunning, string Details, string State = "Review", string? Outcome = null);
+    string? Quarantine, string? StagingIdentity, bool Unsafe, bool NativeSessionStillRunning, string Details, string State = "Review", string? Outcome = null, bool ReuseAfterRelink = false);
 
 internal sealed record ArchiveChecksumReceipt(string Path, long? ExpectedLength, long? ActualLength,
     string? ExpectedSha256, string? ActualSha256, bool Verified, string? Detail = null);
@@ -79,6 +79,10 @@ internal sealed class ArchiveProgressJournal : IDisposable
     internal Action<ArchiveRunProgress>? ProgressChanged { get; set; }
     internal string? ResumeStaging { get; private set; }
     private string? resumeIdentity;
+    private string? resumeRelinkRun;
+    private string? previousDrp;
+    private string? previousResult;
+    private Dictionary<string, string>? previousHashes;
     internal string DatabasePath { get; }
     private static readonly (string Key, string Kind, bool Dynamic)[] Steps =
     [
@@ -271,13 +275,25 @@ internal sealed class ArchiveProgressJournal : IDisposable
                 AND NOT EXISTS (SELECT 1 FROM events AS ended WHERE ended.runId=started.runId AND ended.step='Library'
                     AND ended.sequence>started.sequence AND ended.state IN ('Complete','Skipped'))
                 """, ("$id", existing)) != 0;
+        // A single, completed relink followed by a manifest failure is still before publication
+        // and source removal. Only reuse the verified copies; export and relink again from source.
+        bool reuseAfterRelink = OperatingSystem.IsWindows() && staging != null && destination != null &&
+            stagingIdentity != null && quarantine == null && !unsafeLibrary &&
+            Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name='RelinkProjects' AND state='Complete' AND targetCount=1 AND currentCount=1", ("$id", existing)) == 1 &&
+            Scalar("SELECT count(*) FROM events WHERE runId=$id AND step='VerifyFinalFiles' AND state='Complete'", ("$id", existing)) == 1 &&
+            Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name='Manifest' AND state IN ('Running','Unverified','Failed')", ("$id", existing)) == 1 &&
+            Scalar("SELECT count(*) FROM steps WHERE runId=$id AND ((name='Publish' AND state<>'Pending') OR (name='MovePreflight' AND state NOT IN ('Pending','Skipped')))", ("$id", existing)) == 0 &&
+            Scalar("SELECT count(*) FROM steps WHERE runId=$id AND kind='Irreversible' AND state NOT IN ('Pending','Skipped')", ("$id", existing)) == 0 &&
+            Scalar("SELECT count(*) FROM files WHERE runId=$id", ("$id", existing)) > 0 &&
+            Scalar("SELECT count(*) FROM files WHERE runId=$id AND (state<>'Copied' OR sha256 IS NULL OR length(sha256)<>64)", ("$id", existing)) == 0;
         // Persist the pre-recovery observations before resetting volatile checks.
         bool unsafeRun = unsafeLibrary || Scalar("""
             SELECT count(*) FROM steps WHERE runId=$id AND
             ((kind='Irreversible' AND state NOT IN ('Pending','Skipped')) OR
              (kind IN ('Native','Mutation') AND name<>'PlaceArchive' AND state IN ('Running','Unverified','Failed')) OR
-             (name IN ('Publish','RelinkProjects') AND state='Complete'))
-            """, ("$id", existing)) != 0 || (!legacyLookupRejected && Scalar("SELECT requiresReview FROM runs WHERE id=$id", ("$id", existing)) != 0);
+             (name='Publish' AND state='Complete') OR
+             (name='RelinkProjects' AND state='Complete' AND $reuse=0))
+            """, ("$id", existing), ("$reuse", reuseAfterRelink ? 1 : 0)) != 0 || (!legacyLookupRejected && Scalar("SELECT requiresReview FROM runs WHERE id=$id", ("$id", existing)) != 0);
         // A directory rename is recoverable only when one exact physical folder still exists,
         // with the original identity and incomplete marker. Never overwrite another destination.
         if (!unsafeRun && Scalar("SELECT count(*) FROM steps WHERE runId=$id AND name='PlaceArchive' AND state<>'Pending'", ("$id", existing)) != 0)
@@ -326,7 +342,7 @@ internal sealed class ArchiveProgressJournal : IDisposable
             }
             finally { batch = null; }
         }
-        return new(existing, request!, staging, destination, scratch, quarantine, stagingIdentity, unsafeRun, sameNative, details.ToString(), state ?? "Review", error);
+        return new(existing, request!, staging, destination, scratch, quarantine, stagingIdentity, unsafeRun, sameNative, details.ToString(), state ?? "Review", error, reuseAfterRelink && !unsafeRun);
     }
 
     internal void CheckIntegrity()
@@ -391,6 +407,8 @@ internal sealed class ArchiveProgressJournal : IDisposable
                     throw new IOException("Recovery record changed.");
             ResumeStaging = resume ? prior!.Staging : null;
             resumeIdentity = resume ? prior!.StagingIdentity : null;
+            resumeRelinkRun = resume && prior!.ReuseAfterRelink ? prior.Id : null;
+            previousDrp = null; previousResult = null; previousHashes = null;
             Execute("INSERT INTO runs(id,request,startedUtc,state,staging,stagingIdentity) VALUES($id,$request,$time,'Running',$staging,$identity)",
                 ("$id", Run), ("$request", request), ("$time", Now), ("$staging", ResumeStaging), ("$identity", resumeIdentity));
             for (int i = 0; i < Steps.Length; ++i)
@@ -445,11 +463,90 @@ internal sealed class ArchiveProgressJournal : IDisposable
             var parent = Path.GetDirectoryName(f.Relative);
             while (!string.IsNullOrEmpty(parent)) { directories.Add(parent); parent = Path.GetDirectoryName(parent); }
         }
+        if (resumeRelinkRun != null)
+        {
+            // Legacy completed relinks have no durable DRP checksum. Retain the old export,
+            // but never trust it for Move: verify the exact previous transfer and regenerate it.
+            previousHashes = new(ArchiveFileTransfer.Paths);
+            using (var command = Command("SELECT source,relativePath,length,sourceIdentity,sha256 FROM files WHERE runId=$id AND state='Copied'", ("$id", resumeRelinkRun)))
+            using (var reader = command.ExecuteReader())
+            {
+                var expectedFiles = plan.Files.ToDictionary(f => f.Relative, ArchiveFileTransfer.Paths);
+                while (reader.Read())
+                {
+                    var relative = reader.GetString(1);
+                    if (!expectedFiles.TryGetValue(relative, out var file) || !ArchiveFileTransfer.Paths.Equals(file.Source, reader.GetString(0)) ||
+                        file.Length != reader.GetInt64(2) || reader.IsDBNull(3) || JsonSerializer.Serialize(file.Identity) != reader.GetString(3) ||
+                        reader.IsDBNull(4) || reader.GetString(4).Length != 64 || !actual.TryGetValue(relative, out var item) || item.Directory || item.Length != file.Length)
+                        throw new IOException("Previously verified archive plan changed; existing data was retained.");
+                    previousHashes.Add(relative, reader.GetString(4));
+                }
+            }
+            if (previousHashes.Count != plan.Files.Length) throw new IOException("Previously verified archive file list changed.");
+            if (actual.TryGetValue(ArchiveResultFile.Name, out var resultEntry))
+            {
+                if (resultEntry.Directory) throw new IOException("Previous result is not a regular file.");
+                var previous = ArchiveResultFile.Read(ResumeStaging);
+                if (previous.RunId != resumeRelinkRun || previous.Completed || previous.EmbeddedManifest != null)
+                    throw new IOException("Previous result is not the incomplete run's report; retained.");
+                previousResult = Path.Combine(ResumeStaging, ArchiveResultFile.Name);
+                files.Add(ArchiveResultFile.Name);
+            }
+            var extra = actual.Where(e => !e.Value.Directory && !files.Contains(e.Key)).ToArray();
+            if (extra.Length != 1 || Path.GetDirectoryName(extra[0].Key) is not "" ||
+                !Path.GetExtension(extra[0].Key).Equals(".drp", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Previous archive export is missing or ambiguous; all files were retained.");
+            previousDrp = Path.Combine(ResumeStaging, extra[0].Key);
+            ArchiveExecution.ValidateDrp(previousDrp);
+            files.Add(extra[0].Key);
+            // Resolve can create empty standard directories during its previous control import.
+            foreach (var e in actual.Where(e => e.Value.Directory && !directories.Contains(e.Key)))
+                if (e.Key is "Capture" or "Gallery" && !actual.Keys.Any(k => k.StartsWith(e.Key + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+                    directories.Add(e.Key);
+        }
         if (!actual.TryGetValue(ArchiveExecution.IncompleteMarker, out var marker) || marker.Directory || marker.Length != 0 ||
             actual.Any(e => e.Value.Directory ? !directories.Contains(e.Key) : !files.Contains(e.Key)))
             throw new IOException("Previous incomplete archive contains unexpected files or directories; it was retained.");
         PhysicalPathSafety.Require(ResumeStaging, expected);
         return ResumeStaging;
+    }
+
+    internal void RetainPreviousRelinkExport(string archiveRoot, CancellationToken token)
+    {
+        if (previousDrp == null) return;
+        token.ThrowIfCancellationRequested();
+        var expected = JsonSerializer.Deserialize<PhysicalIdentity>(resumeIdentity!) ?? throw new IOException("Missing previous archive identity.");
+        PhysicalPathSafety.Require(ResumeStaging!, expected);
+        ArchiveFileTransfer.Check(previousDrp);
+        var identity = PhysicalPathSafety.Read(previousDrp).Identity;
+        PhysicalPathSafety.RequireSingleLink(previousDrp, identity);
+        ArchiveExecution.ValidateDrp(previousDrp);
+        var backup = Path.Combine(archiveRoot, ".archive-relink-backup-" + Guid.NewGuid().ToString("N"));
+        if (Directory.Exists(backup) || File.Exists(backup)) throw new IOException("Previous export backup location already exists.");
+        Directory.CreateDirectory(backup);
+        ArchiveFileTransfer.Check(backup);
+        PhysicalPathSafety.RequireSameVolume(PhysicalPathSafety.Read(archiveRoot).Identity, PhysicalPathSafety.Read(backup).Identity, backup);
+        var retained = Path.Combine(backup, Path.GetFileName(previousDrp));
+        PhysicalPathSafety.Require(ResumeStaging!, expected);
+        PhysicalPathSafety.Require(previousDrp, identity);
+        File.Move(previousDrp, retained);
+        PhysicalPathSafety.Require(retained, identity);
+        Event("Recovery", "PreviousExportRetained", retained);
+        if (previousResult != null)
+        {
+            var previous = ArchiveResultFile.Read(ResumeStaging!);
+            if (previous.RunId != resumeRelinkRun || previous.Completed || previous.EmbeddedManifest != null)
+                throw new IOException("Previous incomplete report changed; retained.");
+            var reportIdentity = PhysicalPathSafety.Read(previousResult).Identity;
+            PhysicalPathSafety.RequireSingleLink(previousResult, reportIdentity);
+            var reportBackup = Path.Combine(backup, ArchiveResultFile.Name);
+            PhysicalPathSafety.Require(ResumeStaging!, expected);
+            PhysicalPathSafety.Require(previousResult, reportIdentity);
+            File.Move(previousResult, reportBackup);
+            PhysicalPathSafety.Require(reportBackup, reportIdentity);
+            Event("Recovery", "PreviousReportRetained", reportBackup);
+        }
+        previousDrp = null; previousResult = null;
     }
 
     internal void StartLibraryCheck()
@@ -540,6 +637,8 @@ internal sealed class ArchiveProgressJournal : IDisposable
 
     internal void Copied(ArchiveFile file, string sha256)
     {
+        if (previousHashes != null && (!previousHashes.TryGetValue(file.Relative, out var expected) || expected != sha256))
+            throw new IOException("Previously verified file content changed; existing data was retained: " + file.Relative);
         // Batch receipts for tiny files; a crash can lose the last batch, which must be reverified.
         batch ??= connection.BeginTransaction();
         if (Execute("UPDATE files SET state='Copied',sha256=$hash WHERE runId=$id AND relativePath=$path AND state='Pending'",

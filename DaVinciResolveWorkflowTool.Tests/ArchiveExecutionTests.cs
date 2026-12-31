@@ -594,6 +594,82 @@ public sealed class ArchiveExecutionTests
     }
 
     [TestMethod]
+    public async Task RecoveryAfterCompletedRelinkReusesVerifiedFilesAndRegeneratesExport()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        var options = new ArchiveOptions("Moved", "Original project", false, false, false, true);
+        var resolve = new FakeResolve(f);
+        var signature = System.Text.Json.JsonSerializer.Serialize(new { Archive = f.Archive });
+        using var cancel = new CancellationTokenSource();
+        using (var journal = new ArchiveProgressJournal(db, () => []))
+        {
+            journal.Begin(signature, 1, true);
+            journal.Start("Library"); journal.Done("Library"); journal.Start("Selection"); journal.Done("Selection");
+            journal.ProgressChanged = progress => { if (progress.Steps.Single(s => s.Key == "Manifest").Running) cancel.Cancel(); };
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => new ArchiveExecution(resolve).ExecuteAsync(f.Project,
+                f.Work, f.Archive, "", options, null, cancel.Token, false, journal));
+            var failed = journal.ReadProgress().AsResult("Manifest interrupted");
+            journal.PrepareResult(false, "Manifest interrupted");
+            Assert.IsTrue(journal.PersistArchiveResult(failed, "Manifest interrupted", false, allowStaging: false));
+        }
+        var final = Path.Combine(f.Archive, "Moved");
+        var before = PhysicalPathSafety.Read(Path.Combine(final, "Materials", "main.mov")).Identity;
+        // Resolve-created empty working folders are not part of the transfer plan.
+        Directory.CreateDirectory(Path.Combine(final, "Capture"));
+        Directory.CreateDirectory(Path.Combine(final, "Gallery"));
+        Assert.IsFalse(resolve.Removed);
+        using var next = new ArchiveProgressJournal(db, () => []);
+        var prior = next.Recover()!;
+        Assert.IsFalse(prior.Unsafe);
+        Assert.IsTrue(prior.ReuseAfterRelink);
+        next.Begin(signature, 1, true, prior, resume: true);
+        next.Start("Library"); next.Done("Library"); next.Start("Selection"); next.Done("Selection");
+        var result = await new ArchiveExecution(resolve).ExecuteAsync(f.Project, f.Work, f.Archive, "", options, null, default, false, next);
+        Assert.IsTrue(result.SourceRemoved, result.Warning);
+        Assert.AreEqual(before, PhysicalPathSafety.Read(Path.Combine(final, "Materials", "main.mov")).Identity);
+        Assert.IsTrue(File.Exists(Path.Combine(final, "project.drp")));
+        Assert.HasCount(1, Directory.GetFiles(final, "*.drp"));
+        var retained = Directory.GetDirectories(f.Archive, ".archive-relink-backup-*").Single();
+        Assert.IsTrue(File.Exists(Path.Combine(retained, "project.drp")));
+        Assert.IsTrue(File.Exists(Path.Combine(retained, ArchiveResultFile.Name)));
+    }
+
+    [TestMethod]
+    public async Task RecoveryAfterRelinkRefusesChangedCopiedBytesAndNeverRemovesSource()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Fixture();
+        var db = Path.Combine(f.Archive, "test-progress.db");
+        var options = new ArchiveOptions("Moved", "Original project", false, false, false, true);
+        var resolve = new FakeResolve(f);
+        using var cancel = new CancellationTokenSource();
+        using (var journal = new ArchiveProgressJournal(db, () => []))
+        {
+            journal.Begin("synthetic", 1, true);
+            journal.Start("Library"); journal.Done("Library"); journal.Start("Selection"); journal.Done("Selection");
+            journal.ProgressChanged = progress => { if (progress.Steps.Single(s => s.Key == "Manifest").Running) cancel.Cancel(); };
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => new ArchiveExecution(resolve).ExecuteAsync(f.Project,
+                f.Work, f.Archive, "", options, null, cancel.Token, false, journal));
+        }
+        var final = Path.Combine(f.Archive, "Moved");
+        var target = Path.Combine(final, "Materials", "main.mov");
+        File.WriteAllText(target, "fake"); // same length, changed bytes
+        using var next = new ArchiveProgressJournal(db, () => []);
+        var prior = next.Recover()!;
+        Assert.IsTrue(prior.ReuseAfterRelink);
+        next.Begin("synthetic", 1, true, prior, resume: true);
+        next.Start("Library"); next.Done("Library"); next.Start("Selection"); next.Done("Selection");
+        await Assert.ThrowsExactlyAsync<IOException>(() => new ArchiveExecution(resolve).ExecuteAsync(f.Project,
+            f.Work, f.Archive, "", options, null, default, false, next));
+        Assert.IsFalse(resolve.Removed);
+        Assert.AreEqual("fake", File.ReadAllText(target));
+        Assert.AreEqual("main", File.ReadAllText(f.Media));
+        Assert.IsTrue(File.Exists(Path.Combine(final, "project.drp")));
+    }
+
+    [TestMethod]
     public async Task CancelAfterNativeDeletionRetainsOriginalWorkingFiles()
     {
         if (!OperatingSystem.IsWindows()) return;

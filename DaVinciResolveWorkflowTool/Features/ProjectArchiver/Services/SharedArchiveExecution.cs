@@ -136,6 +136,7 @@ internal sealed class SharedArchiveExecution(IArchiveResolve resolve, Func<strin
             staging = plan.Destination;
             run?.Done("PlaceArchive");
             token.ThrowIfCancellationRequested();
+            run?.RetainPreviousRelinkExport(archiveRoot, token);
             run?.Start("RelinkProjects");
 
             var exports = new List<ExportedProject>();
