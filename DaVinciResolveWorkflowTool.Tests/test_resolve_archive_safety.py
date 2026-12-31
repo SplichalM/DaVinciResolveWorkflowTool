@@ -257,6 +257,95 @@ class CleanupSafetyTests(unittest.TestCase):
         for path in self.pm.project.settings.values():
             self.assertTrue(pathlib.Path(path).is_relative_to(self.scratch.name))
 
+    def recovery(self):
+        import json
+        records = list(pathlib.Path(self.scratch.name).glob("isolated-removal-*/original-project-settings.json"))
+        self.assertEqual(len(records), 1)
+        return json.loads(records[0].read_text(encoding="utf-8"))
+
+    def test_refused_removal_restores_paths_and_proxy_after_reopen(self):
+        original = dict(self.pm.project.settings)
+        def refuse(name):
+            self.assertEqual(self.recovery()["State"], "DeletePending")
+            self.assertEqual(self.pm.project.proxy, "")
+            self.assertNotEqual(self.pm.project.settings, original)
+            return False
+        self.pm.DeleteProject = refuse
+        with self.assertRaisesRegex(RuntimeError, "restored and verified"):
+            self.remove_shared()
+        self.assertEqual(self.pm.project.settings, original)
+        self.assertEqual(self.pm.project.proxy, "shared-proxy.mov")
+        self.assertEqual(self.pm.projects, ["temporary", "another-project"])
+        self.assertEqual(self.recovery()["State"], "Restored")
+        self.assertEqual(self.recovery()["OriginalSettings"], original)
+        self.assertEqual(self.recovery()["OriginalProxyLinks"], {SOURCE_ID: "shared-proxy.mov"})
+        self.assertGreaterEqual(self.pm.loads, 4)
+
+    def test_successful_response_without_removal_rolls_back(self):
+        original = dict(self.pm.project.settings)
+        self.pm.DeleteProject = lambda name: True
+        with self.assertRaisesRegex(RuntimeError, "restored and verified"):
+            self.remove_shared()
+        self.assertEqual(self.pm.project.settings, original)
+        self.assertEqual(self.pm.project.proxy, "shared-proxy.mov")
+        self.assertEqual(self.recovery()["State"], "Restored")
+
+    def test_exception_after_delete_attempt_with_original_remaining_rolls_back(self):
+        original = dict(self.pm.project.settings)
+        def fail(name):
+            raise OSError("API call failed")
+        self.pm.DeleteProject = fail
+        with self.assertRaisesRegex(RuntimeError, "restored and verified"):
+            self.remove_shared()
+        self.assertEqual(self.pm.project.settings, original)
+        self.assertEqual(self.pm.project.proxy, "shared-proxy.mov")
+
+    def test_unavailable_inventory_never_confirms_removal_and_retains_recovery(self):
+        original = dict(self.pm.project.settings)
+        def ambiguous(name):
+            self.pm.GetProjectListInCurrentFolder = lambda: None
+            return True
+        self.pm.DeleteProject = ambiguous
+        with self.assertRaisesRegex(RuntimeError, "recovery:"):
+            self.remove_shared()
+        self.assertIn("temporary", self.pm.projects)
+        rec = self.recovery()
+        self.assertEqual(rec["State"], "RecoveryRequired")
+        self.assertEqual(rec["OriginalSettings"], original)
+        self.assertEqual(rec["OriginalProxyLinks"], {SOURCE_ID: "shared-proxy.mov"})
+
+    def test_unexpected_disappearing_project_never_counts_as_success(self):
+        def wrong(name):
+            self.pm.projects.remove("another-project")
+            return True
+        self.pm.DeleteProject = wrong
+        with self.assertRaisesRegex(RuntimeError, "recovery:"):
+            self.remove_shared()
+        self.assertEqual(self.recovery()["State"], "RecoveryRequired")
+        self.assertIn("temporary", self.pm.projects)
+
+    def test_rollback_failure_retains_original_recovery_record(self):
+        original = dict(self.pm.project.settings)
+        def refuse(name):
+            self.pm.project.refuse = True
+            return False
+        self.pm.DeleteProject = refuse
+        with self.assertRaisesRegex(RuntimeError, "recovery:"):
+            self.remove_shared()
+        rec = self.recovery()
+        self.assertEqual(rec["State"], "RecoveryRequired")
+        self.assertEqual(rec["OriginalSettings"], original)
+        self.assertEqual(rec["OriginalProxyLinks"], {SOURCE_ID: "shared-proxy.mov"})
+
+    def test_recovery_record_exists_before_first_setting_mutation(self):
+        setter = self.pm.project.SetSetting
+        def verify_before(key, value):
+            self.assertEqual(self.recovery()["State"], "Prepared")
+            return setter(key, value)
+        self.pm.project.SetSetting = verify_before
+        self.remove_shared()
+        self.assertEqual(self.recovery()["State"], "Deleted")
+
     def test_source_move_without_cache_setting_never_deletes_project(self):
         del self.pm.project.settings["perfCacheClipsLocation"]
         with self.assertRaises(RuntimeError):

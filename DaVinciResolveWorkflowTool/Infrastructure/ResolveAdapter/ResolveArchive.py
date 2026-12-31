@@ -1086,23 +1086,23 @@ def verify_source_database(request):
     require(actual.lower() == expected.lower(), "Original Resolve project changed after export")
 
 def remove_isolated(pm, request):
-    """Remove only a verified project from the library, isolating working paths first."""
+    """Remove only a verified project, with durable original-setting recovery information."""
     check_current(pm, request)
     if isinstance(pm, GuardedManager):
-        verify_source_database(request)  # Just before loading the original; no native mutations before this check.
+        verify_source_database(request)
     project = locate(pm, request)
     if isinstance(pm, GuardedManager):
         expected_paths = require(request.get("ExpectedWorkingPaths"), "Original working folder settings are unverified")
         require(read_working_paths(project) == expected_paths, "Original Resolve working folder settings changed")
     project_id = identity(project)
-    require(project_id and project_id == wanted(request) and project.GetName() == request["SourceName"],
-            "Wrong source project")
+    name = request["SourceName"]
+    require(project_id == wanted(request) and project.GetName() == name, "Wrong source project")
     database = require(pm.GetCurrentDatabase(), "Resolve project library unavailable")
     folder = pm.GetCurrentFolder()
-    settings = project.GetSetting() or {}
-    original = {}
-    isolated = {}
-    links = {}
+    names = exact_names(pm.GetProjectListInCurrentFolder())
+    require(name in names, "Original project is missing from the verified inventory")
+    settings = require(project.GetSetting(), "Cannot read original settings")
+    original, isolated, links = {}, {}, {}
     for aliases, leaf, mandatory in [
         (("perfCacheClipsLocation", "cacheClipPath", "cacheFilesLocation", "cacheFileLocation"), "CacheClip", True),
         (("colorGalleryStillsLocation", "galleryStillsPath", "galleryStillLocation", "galleryStillsLocation"), "Gallery", True),
@@ -1114,8 +1114,6 @@ def remove_isolated(pm, request):
         for key in keys:
             original[key] = project.GetSetting(key)
             require(isinstance(original[key], str), "Cannot preserve original working folder setting")
-            # Aliases of the same setting may address one native property.
-            # Give them the same private target so all readbacks must agree.
             isolated[key] = leaf
     for clip, _, proxy in clips(project):
         if proxy:
@@ -1123,21 +1121,57 @@ def remove_isolated(pm, request):
             require(clip_id and clip_id not in links, "Cannot safely identify original proxy metadata")
             links[clip_id] = proxy
     scratch = tempfile.mkdtemp(prefix="isolated-removal-", dir=request["Scratch"])
-    deletion_started = False
+    recovery_path = os.path.join(scratch, "original-project-settings.json")
+    # Persist before the very first native mutation. The parent preserves scratch
+    # on failed or uncertain native outcomes, including a helper crash.
+    recovery = {"ProjectId": project_id, "ProjectName": name, "Database": database,
+                "Folder": folder, "SourceFolder": request.get("SourceFolder"),
+                "LibraryPath": request.get("LibraryPath"), "OriginalSettings": original,
+                "OriginalProxyLinks": links, "Inventory": sorted(names)}
+    def record(state):
+        tmp = recovery_path + "." + uuid.uuid4().hex + ".tmp"
+        with open(tmp, "x", encoding="utf-8") as file:
+            json.dump(dict(recovery, State=state), file, ensure_ascii=True)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(tmp, recovery_path)
 
-    def verify_current():
-        current = require(pm.GetCurrentProject(), "Source project is not open")
-        require(identity(current) == project_id and current.GetName() == request["SourceName"] and
-                pm.GetCurrentFolder() == folder, "Source project changed")
+    def verify_context():
+        require(pm.GetCurrentDatabase() == database and pm.GetCurrentFolder() == folder,
+                "Resolve library or source folder changed")
         guard(pm)
 
+    def verify_inventory(expected):
+        verify_context()
+        require(exact_names(pm.GetProjectListInCurrentFolder()) == expected,
+                "Resolve project inventory changed or could not be verified")
+
+    def verify_current():
+        verify_context()
+        current = require(pm.GetCurrentProject(), "Source project is not open")
+        require(identity(current) == project_id and current.GetName() == name, "Source project changed")
+        return current
+
     def reopen():
-        require(pm.GetCurrentDatabase() == database, "Resolve project library changed")
+        verify_inventory(names)
+        check_current(pm, request, allow_source=True)
         p = locate(pm, request)
-        require(identity(p) == project_id and p.GetName() == request["SourceName"] and
-                pm.GetCurrentFolder() == folder, "Source project identity or folder changed")
+        require(identity(p) == project_id and p.GetName() == name, "Source project identity changed")
+        verify_current()
         return p
 
+    def verify_restored(p):
+        require(all(p.GetSetting(k) == v for k, v in original.items()),
+                "Original working folders could not be verified after restoration")
+        observed = {}
+        for clip, _, proxy in clips(p):
+            if proxy:
+                clip_id = clip.GetUniqueId()
+                require(clip_id and clip_id not in observed, "Original proxy identity is ambiguous")
+                observed[clip_id] = norm(proxy)
+        require(observed == {k: norm(v) for k, v in links.items()}, "Original proxy links could not be verified after restoration")
+
+    record("Prepared")
     try:
         # Only native settings and proxy metadata are touched; never remove source media.
         for key, leaf in isolated.items():
@@ -1155,7 +1189,6 @@ def remove_isolated(pm, request):
         verify_current()
         require(pm.SaveProject(), "Could not save isolated source project settings")
         require(pm.CloseProject(project), "Could not close source project")
-        project = None
         project = reopen()
         require(all(norm(project.GetSetting(k) or "") == v for k, v in isolated.items()),
                 "Resolve did not retain isolated working folders")
@@ -1163,48 +1196,60 @@ def remove_isolated(pm, request):
         verify_current()
         require(pm.CloseProject(project), "Could not close source project before deletion")
         project = None
-        require(pm.GetCurrentDatabase() == database and pm.GetCurrentFolder() == folder,
-                "Resolve context changed before source project removal")
+        verify_inventory(names)
         check_current(pm, request)
-        deletion_started = True
+        # A crash from this point onwards is ambiguous; never retry the deletion blindly.
+        record("DeletePending")
+        verify_inventory(names)
+        check_current(pm, request)
         require(pm.DeleteProject(request["SourceName"]), "Resolve did not remove the source project")
-        require(request["SourceName"] not in (pm.GetProjectListInCurrentFolder() or []),
-                "Source project remains in Resolve")
+        verify_inventory(names - {name})
+        record("Deleted")
     except Exception as exc:
-        # Restore the original metadata only when deletion was definitely not attempted.
-        if not deletion_started:
-            try:
-                require(pm.GetCurrentDatabase() == database, "Resolve library changed during rollback")
-                project = project if project and identity(project) == project_id else reopen()
+        # Even if the native delete call already ran, restore only if the exact
+        # original inventory remains, and the same project UUID can be reopened.
+        try:
+            verify_inventory(names)
+            current = pm.GetCurrentProject()
+            if current and current.GetName() == name and identity(current) == project_id:
+                project = verify_current()
+            else:
+                project = reopen()
+            for key, value in original.items():
                 verify_current()
-                for key, value in original.items():
+                require(project.SetSetting(key, value), "Could not restore a project setting")
+                guard(pm)
+            restored = set()
+            for clip, _, current_proxy in clips(project):
+                clip_id = clip.GetUniqueId() if links else None
+                if clip_id in links:
                     verify_current()
-                    require(project.SetSetting(key, value), "Could not restore a project setting")
-                    guard(pm)
-                restored = set()
-                for clip, _, _ in clips(project):
-                    clip_id = clip.GetUniqueId() if links else None
-                    if clip_id in links:
-                        verify_current()
+                    if norm(current_proxy or "") != norm(links[clip_id]):
                         require(clip.LinkProxyMedia(links[clip_id]), "Could not restore proxy metadata")
                         guard(pm)
-                        require(norm(clip.GetClipProperty("Proxy Media Path") or "") == norm(links[clip_id]),
-                                "Proxy restoration could not be verified")
-                        restored.add(clip_id)
-                require(restored == set(links), "Could not restore all proxy links")
-                verify_current()
-                require(pm.SaveProject(), "Could not save restored project settings")
-                require(pm.CloseProject(project), "Could not close restored project")
-                project = None
-            except Exception as rollback:
-                raise RuntimeError(str(exc) + "; original settings could not be fully restored: " + str(rollback))
-        raise
-    finally:
-        if project and identity(project) == project_id:
-            # Do not close a different edit if the currently open project changed.
-            current = pm.GetCurrentProject()
-            if current and identity(current) == project_id and current.GetName() == request["SourceName"]:
-                pm.CloseProject(project)
+                    restored.add(clip_id)
+            require(restored == set(links), "Could not restore all proxy links")
+            verify_restored(project)
+            verify_current()
+            require(pm.SaveProject(), "Could not save restored project settings")
+            require(pm.CloseProject(project), "Could not close restored project")
+            project = reopen()
+            verify_restored(project)
+            verify_current()
+            require(pm.CloseProject(project), "Could not close verified restored project")
+            verify_inventory(names)
+            record("Restored")
+        except Exception as rollback:
+            # Keep durable information and stop; never remove other files if the
+            # original project identity or the native result is ambiguous.
+            try:
+                record("RecoveryRequired")
+            except Exception:
+                pass
+            raise RuntimeError(str(exc) + "; original settings could not be fully restored: " + str(rollback) +
+                               "; recovery: " + recovery_path) from exc
+        raise RuntimeError(str(exc) + "; original settings and proxy links restored and verified.") from exc
+
 
 def run(request):
     import DaVinciResolveScript as dvr
